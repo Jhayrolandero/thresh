@@ -14,40 +14,46 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import { readDraftDestination, readProposerSecret } from "../data/draft-env";
+import { createJupiterClient } from "../data/jupiter-client";
 import { SquadDraftRepository } from "../data/squad-draft-repository";
-import { createDraftSender, createSquadsReader, proposerKeypair } from "../data/squads-chain";
-import { MAINNET_READ_ONLY_LINE } from "../domain/proposer-permission";
+import { createDraftSender, createSquadsReader, proposerKeypair, simulateVaultMessage } from "../data/squads-chain";
 import { isOpen, type ChatRule, type DraftOutcome, type VoteDraft } from "../domain/vote-draft";
 import { brokenRuleInput } from "./broken-rule-source";
 import { checkDraftAvailability, draftVote, fromStored, settlePending, type Availability, type DraftDeps, type DraftTreasury } from "./draft-vote";
+import { holdingsView } from "./holdings-view";
 
 export type Target = { address: string; network: SolanaNetwork };
 
-const READ_FAILED_LINE = "Couldn't read the Squads on devnet just now, so drafting is unavailable. Try again in a moment.";
+const readFailedLine = (network: SolanaNetwork) => `Couldn't read the Squads on ${network} just now, so drafting is unavailable. Try again in a moment.`;
 
-/** Real clients: devnet RPC from env, the proposer key (if set), the database. Built per call. */
-function serverDeps(): DraftDeps & { store: SquadDraftRepository } {
+/**
+ * Real clients for one network: its RPC from env, its proposer key (if set;
+ * the key is picked by network in draft-env.ts), Jupiter on mainnet, the
+ * database. Built per call.
+ */
+function serverDeps(network: SolanaNetwork): DraftDeps & { store: SquadDraftRepository } {
   const db = createServerDb();
-  const connection = new Connection(readSolanaRpcUrl("devnet"), "confirmed");
-  const secret = readProposerSecret();
+  const connection = new Connection(readSolanaRpcUrl(network), "confirmed");
+  const secret = readProposerSecret(network);
   return {
     reader: createSquadsReader(connection),
-    sender: secret ? createDraftSender(connection, proposerKeypair(secret)) : null,
+    sender: secret ? createDraftSender(connection, proposerKeypair(secret), { network }) : null,
     store: new SquadDraftRepository(db),
     destination: readDraftDestination(),
+    jupiter: network === "mainnet" ? createJupiterClient({ fetch }) : null,
+    simulateVault: (plan) => simulateVaultMessage(connection, plan),
     onStoreFailure: (draft) => console.error(`squad draft not marked submitted (stays pending): ${draft.proposalPda}`),
   };
 }
 
 const toDraftTreasury = (t: WatchedTreasury): DraftTreasury => ({ id: t.id, network: t.network, address: t.address, multisig: t.multisigAddress });
 
-/** Whether the Rules tab offers "Draft a vote" for this treasury, and why not. Never throws. */
+/** Whether the Rules tab offers "Draft a vote" for this treasury (devnet or mainnet), and why not. Never throws. */
 export async function getDraftAvailability(treasury: WatchedTreasury): Promise<Availability> {
-  if (treasury.network !== "devnet") return { available: false, reason: MAINNET_READ_ONLY_LINE };
   try {
-    return await checkDraftAvailability(serverDeps(), toDraftTreasury(treasury));
+    return await checkDraftAvailability(serverDeps(treasury.network), toDraftTreasury(treasury));
   } catch {
-    return { available: false, reason: READ_FAILED_LINE };
+    return { available: false, reason: readFailedLine(treasury.network) };
   }
 }
 
@@ -60,7 +66,7 @@ export async function getDraftAvailability(treasury: WatchedTreasury): Promise<A
 export async function getOpenDrafts(treasury: WatchedTreasury, ruleIds: string[], threshold: number): Promise<Record<string, VoteDraft>> {
   if (ruleIds.length === 0) return {};
   try {
-    const deps = serverDeps();
+    const deps = serverDeps(treasury.network);
     const rows = await deps.store.listByTreasury(treasury.id);
     const entries = await Promise.all(
       ruleIds.map(async (ruleId) => {
@@ -70,7 +76,9 @@ export async function getOpenDrafts(treasury: WatchedTreasury, ruleIds: string[]
         const row = landed ?? mine.find((r) => r.status === "submitted");
         if (!row) return null;
         const proposal = await deps.reader.readProposal(row.multisig, row.transactionIndex);
-        return proposal && isOpen(proposal.status) ? ([ruleId, fromStored(row, threshold, proposal)] as const) : null;
+        if (!proposal || !isOpen(proposal.status)) return null;
+        const memo = await deps.reader.vaultMemo(row.multisig, row.transactionIndex).catch(() => null);
+        return [ruleId, fromStored(row, { threshold, proposal, network: treasury.network, vault: treasury.address, memo })] as const;
       }),
     );
     return Object.fromEntries(entries.filter((e) => e !== null));
@@ -87,19 +95,19 @@ const refused = (reason: string): DraftOutcome => ({ status: "refused", reason }
  * on the same data as the Rules tab, and only a broken one gets a vote.
  */
 export async function draftVoteForRule(target: Target, ruleId: string): Promise<DraftOutcome> {
-  if (target.network !== "devnet") return refused(MAINNET_READ_ONLY_LINE);
   const db = createServerDb();
   const treasury = await new TreasuryRepository(db).get(target.address, target.network);
   if (!treasury) return refused("This treasury isn't watched, so it has no rules to draft a vote for.");
   const rule = (await new RuleRepository(db).listByTreasury(treasury.id)).find((r) => r.id === ruleId);
   if (!rule) return refused("That rule no longer exists.");
   const parsed = parseCheck(rule.check);
-  const snapshot = await ruleSnapshotFrom(getCachedSources(treasury.address, treasury.network), {
-    needsHistory: parsed.ok && needsHistory(parsed.check),
-  });
+  const sources = getCachedSources(treasury.address, treasury.network);
+  const snapshot = await ruleSnapshotFrom(sources, { needsHistory: parsed.ok && needsHistory(parsed.check) });
   const input = brokenRuleInput(rule, snapshot);
   if (!input.ok) return refused(input.reason);
-  return draftVote(serverDeps(), toDraftTreasury(treasury), input.input);
+  // Mainnet sizes the swap on the same balances the rule was checked on.
+  const holdings = treasury.network === "mainnet" ? await sources.holdings.then((h) => holdingsView(h, treasury.network)).catch(() => null) : null;
+  return draftVote(serverDeps(treasury.network), toDraftTreasury(treasury), input.input, holdings);
 }
 
 /**

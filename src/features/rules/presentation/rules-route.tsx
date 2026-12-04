@@ -56,7 +56,7 @@ export async function RulesRoute({
   );
 }
 
-/** Squads votes: available only on a devnet Squads where Thresh can propose; the open ones show under their rule. */
+/** Squads votes: available on a Squads (devnet or mainnet) where Thresh can propose and nothing more; the open ones show under their rule. */
 async function draftingFor(rules: NonNullable<Awaited<ReturnType<typeof getServerTreasuryRules>>>): Promise<DraftingView> {
   const availability = await getDraftAvailability(rules.treasury);
   if (!availability.available) return availability;

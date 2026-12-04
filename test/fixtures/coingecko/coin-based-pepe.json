@@ -1,0 +1,12 @@
+{
+  "id": "based-pepe",
+  "symbol": "pepe",
+  "name": "Based Pepe",
+  "detail_platforms": {
+    "base": {
+      "decimal_place": 18,
+      "contract_address": "0x52b492a33e447cdb854c7fc19f1e57e8bfa1777d",
+      "geckoterminal_url": "https://www.geckoterminal.com/base/tokens/0x52b492a33e447cdb854c7fc19f1e57e8bfa1777d"
+    }
+  }
+}

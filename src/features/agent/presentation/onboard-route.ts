@@ -3,7 +3,9 @@ import { z } from "zod";
 
 import type { CompileResult } from "@/features/rules/application/compile-rule";
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
+import { createTokenResolver } from "@/features/rules/application/resolve-swap-token";
 import { suggestRules } from "@/features/rules/application/server-rules";
+import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/server-client";
 import { readServerHoldings } from "@/features/treasury/data/coingecko/server-holdings";
 import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rpc";
 import { draftVoteForRule, listRulesAt } from "@/features/vote-drafts/application/server-vote-drafts";
@@ -101,6 +103,7 @@ export function createServerOnboardingDeps(): OnboardingDeps {
     // The run's signal cancels it too (deadline, or the user left).
     getHoldings: readServerHoldings,
     votes: { listRules: listRulesAt, draft: draftVoteForRule },
+    resolveToken: createTokenResolver(createServerCoinGeckoClient()),
   };
 }
 

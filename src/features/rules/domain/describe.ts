@@ -1,4 +1,4 @@
-import type { Check, MetricOp, Term } from "./check";
+import type { Check, MetricOp, OnBreak, Term } from "./check";
 import { FAMILIES, PAYMENT_OUT, SIGNALS, formatReading, type Family } from "./signals";
 
 const OP_WORDS: Record<MetricOp, string> = {
@@ -23,7 +23,14 @@ function describeTerm(term: Term): string {
  */
 export function describeCheck(check: Check): string {
   const joined = check.terms.map(describeTerm).join(check.mode === "all" ? ", and " : ", or ");
-  return `I'll check that ${joined}.`;
+  const action = check.onBreak ? ` ${describeAction(check.onBreak)}` : "";
+  return `I'll check that ${joined}.${action}`;
+}
+
+/** "If it breaks: Thresh drafts a vote to swap 50% of SOL into JUP." Written from the action alone. */
+export function describeAction(action: OnBreak): string {
+  const amount = "percent" in action.amount ? `${action.amount.percent}% of ${action.from}` : `${action.amount.units} ${action.from}`;
+  return `If it breaks: Thresh drafts a vote to swap ${amount} into ${action.to.symbol}.`;
 }
 
 /** The families a check touches, in registry order: the Rules tab filters on these. */

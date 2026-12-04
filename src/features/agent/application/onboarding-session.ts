@@ -1,4 +1,5 @@
-import { interpretCompile, type CompileResult, type CompileRuleInput } from "@/features/rules/application/compile-rule";
+import { interpretCompile, resolveAction, type CompileResult, type CompileRuleInput } from "@/features/rules/application/compile-rule";
+import type { TokenResolver } from "@/features/rules/application/resolve-swap-token";
 import { CoinGeckoRateLimitError } from "@/features/treasury/data/coingecko/errors";
 import { SolanaRpcRateLimitError } from "@/features/treasury/data/solana/errors";
 import { inspectSolanaAccount } from "@/features/treasury/data/solana/inspect-account";
@@ -39,6 +40,8 @@ export type OnboardingDeps = {
   votes?: VoteChatDeps;
   /** CoinGecko balances for a mainnet wallet. Only called for mainnet. The signal cancels the request. */
   getHoldings: (address: string, signal: AbortSignal) => Promise<HoldingsSummary>;
+  /** Resolves the token a rule's swap action names (CoinGecko); without it such a rule is refused with the reason. */
+  resolveToken?: TokenResolver;
   now?: () => number;
 };
 
@@ -97,6 +100,7 @@ export function createOnboardingSession(
   const attempted = new Set<string>();
   const key = (network: SolanaNetwork, address: string) => `${network}:${address}`;
   const proposals: CompileResult[] = [];
+  let compiling = 0;
   /** Rules list_rules returned this turn, by id: the only ids draft_vote accepts. */
   const listedRules = new Map<string, ChatRule>();
   const votes: ChatVote[] = [];
@@ -266,11 +270,18 @@ export function createOnboardingSession(
    * checked here (schema, numbers from the message). No row: the rule shows
    * as a card under the answer. Coins are checked against the holdings later.
    */
-  function compileRule(input: CompileRuleInput): CompileResult | Refusal {
-    if (proposals.length >= MAX_PROPOSALS) return { refused: `At most ${MAX_PROPOSALS} rules per message.` };
-    const result = interpretCompile(input, { sourceText: texts.latest, heldCoins: null });
-    proposals.push(result);
-    return result;
+  async function compileRule(input: CompileRuleInput): Promise<CompileResult | Refusal> {
+    // Counted before the token lookup, so parallel calls can't pass the cap together.
+    if (compiling + proposals.length >= MAX_PROPOSALS) return { refused: `At most ${MAX_PROPOSALS} rules per message.` };
+    compiling += 1;
+    try {
+      const swapTo = await untilStopped(resolveAction(input, deps.resolveToken), signal);
+      const result = interpretCompile(input, { sourceText: texts.latest, heldCoins: null, swapTo });
+      proposals.push(result);
+      return result;
+    } finally {
+      compiling -= 1;
+    }
   }
 
   /**
@@ -287,7 +298,7 @@ export function createOnboardingSession(
   }
 
   /**
-   * Drafts a Squads vote (devnet) for a rule list_rules returned, at most one
+   * Drafts a Squads vote (devnet or mainnet) for a rule list_rules returned, at most one
    * per message. Not cut short by the run's deadline: a vote that was sent
    * finishes and is stored, so asking again finds it open.
    */
@@ -299,7 +310,7 @@ export function createOnboardingSession(
     try {
       outcome = await deps.votes.draft(rule.treasury, ruleId);
     } catch (error) {
-      return { error: error instanceof DraftTransactionError ? `Drafting failed on devnet: ${error.message}` : "Drafting failed (network or database). Do not say a vote exists." };
+      return { error: error instanceof DraftTransactionError ? `Drafting failed on ${rule.treasury.network}: ${error.message}` : "Drafting failed (network or database). Do not say a vote exists." };
     }
     if (outcome.status === "refused") return { status: "refused", reason: outcome.reason };
     votes.push(outcome);
@@ -307,7 +318,9 @@ export function createOnboardingSession(
     return {
       status: outcome.status,
       proposal: { number: draft.transactionIndex, status: draft.proposal?.status ?? "unknown", votes: `${draft.proposal?.approvals ?? "?"} of ${draft.threshold}` },
-      note: "The page shows the proposal card with its explorer link: do not write links or addresses.",
+      network: draft.network,
+      does: draft.swap ? `swap inside the vault: sell ${draft.swap.sell} for ~${draft.swap.receive}` : draft.action === "memo" ? "memo only: executing it moves nothing" : draft.transfer ? "stand-in SOL transfer out of the vault" : "see the proposal card",
+      note: "The page shows the proposal card with its links: do not write links or addresses.",
     };
   }
 

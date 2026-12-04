@@ -44,6 +44,11 @@ describe("telegramText", () => {
     );
   });
 
+  it("says a mainnet vote trades real funds", () => {
+    const text = telegramText({ ...alert, facts: { kind: "rule_broken", ruleId: "r", ruleText: "x", now: "", detail: "", vote: { status: "drafted" } } }, { ...links, voteWarning: "mainnet · approving trades real funds inside the vault" });
+    expect(text).toContain(`Review the draft vote (mainnet · approving trades real funds inside the vault): ${links.voteUrl}`);
+  });
+
   it("says why there is no vote", () => {
     const text = telegramText({ ...alert, facts: { kind: "rule_broken", ruleId: "r", ruleText: "x", now: "", detail: "", vote: { status: "none", reason: "mainnet is read-only" } } }, { ...links, voteUrl: null });
     expect(text).toContain("No vote was drafted: mainnet is read-only");
@@ -60,10 +65,16 @@ describe("toAlertView", () => {
   const base = { id: "a", kind: "rule_broken" as const, title: "t", body: "b", source: "s", createdAt: new Date(5000) };
 
   it("links a draft vote on devnet Explorer and carries the reason when there is none", () => {
-    const withVote = toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "drafted" } }, draft: { signature: "sig", proposalPda: "pda" } });
-    expect(withVote).toMatchObject({ createdAt: 5000, voteUrl: "https://explorer.solana.com/tx/sig?cluster=devnet", voteNote: null });
-    const without = toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "none", reason: "mainnet" } }, draft: null });
+    const withVote = toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "drafted" } }, draft: { signature: "sig", proposalPda: "pda" } }, "devnet");
+    expect(withVote).toMatchObject({ createdAt: 5000, voteUrl: "https://explorer.solana.com/tx/sig?cluster=devnet", voteNote: null, voteWarning: null });
+    const without = toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "none", reason: "mainnet" } }, draft: null }, "devnet");
     expect(without).toMatchObject({ voteUrl: null, voteNote: "mainnet" });
-    expect(toAlertView({ ...base, kind: "payment_out", facts: { kind: "payment_out" }, draft: null }).voteNote).toBeNull();
+    expect(toAlertView({ ...base, kind: "payment_out", facts: { kind: "payment_out" }, draft: null }, "devnet").voteNote).toBeNull();
+  });
+
+  it("links a mainnet vote on mainnet Explorer, with the real-funds warning", () => {
+    const withVote = toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "drafted" } }, draft: { signature: "sig", proposalPda: "pda" } }, "mainnet");
+    expect(withVote).toMatchObject({ voteUrl: "https://explorer.solana.com/tx/sig", voteWarning: "mainnet · approving trades real funds inside the vault" });
+    expect(toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "none", reason: "x" } }, draft: null }, "mainnet").voteWarning).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ import type { Rule } from "@/features/rules/domain/rule";
 import { SIGNALS } from "@/features/rules/domain/signals";
 import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
 
-import type { BrokenRuleInput, ShareCapFact } from "../domain/broken-rule";
+import type { BrokenRuleInput, ShareCapFact, StableFloorFact } from "../domain/broken-rule";
 
 export type BrokenRuleResult = { ok: true; input: BrokenRuleInput } | { ok: false; reason: string };
 
@@ -18,7 +18,17 @@ export function brokenRuleInput(rule: Rule, snapshot: RuleSnapshot): BrokenRuleR
   if (!parsed.ok) return { ok: false, reason: "This rule's stored check can't be read, so it gets no vote." };
   const result = evaluateCheck(parsed.check, snapshot);
   if (result.status !== "broken") return { ok: false, reason: `This rule isn't broken right now (${result.status}), so there is nothing to draft.` };
-  return { ok: true, input: { ruleId: rule.id, ruleText: rule.text, now: result.now, shareCap: shareCapFact(parsed.check, snapshot) } };
+  return {
+    ok: true,
+    input: {
+      ruleId: rule.id,
+      ruleText: rule.text,
+      now: result.now,
+      shareCap: shareCapFact(parsed.check, snapshot),
+      stableFloor: stableFloorFact(parsed.check, snapshot),
+      onBreak: parsed.check.onBreak ?? null,
+    },
+  };
 }
 
 /**
@@ -33,6 +43,22 @@ export function shareCapFact(check: Check, snapshot: RuleSnapshot): ShareCapFact
     if ("unknown" in reading || !reading.subject) continue;
     const over = term.op === "<" ? reading.value >= term.threshold : reading.value > term.threshold;
     if (over) return { coin: reading.subject, sharePct: reading.value, limitPct: term.threshold };
+  }
+  return null;
+}
+
+/**
+ * The stablecoin minimum a check broke, with the share now: a metric term on
+ * stable_share with a lower limit (> or >=) whose reading is under it. Null
+ * when the check has none.
+ */
+export function stableFloorFact(check: Check, snapshot: RuleSnapshot): StableFloorFact | null {
+  for (const term of check.terms) {
+    if (term.type !== "metric" || term.signal !== "stable_share" || (term.op !== ">" && term.op !== ">=")) continue;
+    const reading = SIGNALS.stable_share.read(snapshot, term, "lower");
+    if ("unknown" in reading) continue;
+    const under = term.op === ">" ? reading.value <= term.threshold : reading.value < term.threshold;
+    if (under) return { sharePct: reading.value, minPct: term.threshold };
   }
   return null;
 }

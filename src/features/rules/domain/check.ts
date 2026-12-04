@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
+
 import { ANY_COIN, PAYMENT_FIELD_NAMES, PAYMENT_OUT, SIGNAL_NAMES, SIGNALS, WINDOWS } from "./signals";
 
 /**
@@ -10,6 +12,11 @@ import { ANY_COIN, PAYMENT_FIELD_NAMES, PAYMENT_OUT, SIGNAL_NAMES, SIGNALS, WIND
  *  - payments term: holds when no payment out in the last 24h matches every
  *    condition, e.g. amount_usd > 2000 and to_new_address = true.
  * Signal and field names come from the registry (signals.ts).
+ * A check may carry one action for when it breaks (onBreak, optional, so
+ * every stored version-1 check still reads the same): swap part of one coin
+ * the treasury holds into another Solana token, inside the vault. Thresh then
+ * drafts a Squads vote for that swap; members approve it (mainnet only, devnet
+ * keeps its stand-in transfer).
  */
 export const CHECK_VERSION = 1;
 
@@ -58,10 +65,32 @@ export const paymentsTermSchema = z.object({
 
 export const termSchema = z.discriminatedUnion("type", [metricTermSchema, paymentsTermSchema]);
 
+/** A token to swap into, resolved to its Solana mainnet mint (CoinGecko) when the rule was compiled. */
+export const swapTokenSchema = z.object({
+  symbol: z.string().trim().min(1).max(20),
+  mint: z.string().refine(isSolanaAddress, "not a Solana address"),
+  decimals: z.number().int().min(0).max(18),
+});
+
+/** How much to swap: a share of the position (percent, 0-100) or a fixed number of tokens (a decimal string). */
+export const swapAmountSchema = z.union([
+  z.object({ percent: z.number().gt(0).max(100) }).strict(),
+  z.object({ units: z.string().regex(/^\d+(\.\d+)?$/, "a plain decimal number").refine((u) => Number(u) > 0, "more than zero") }).strict(),
+]);
+
+export const onBreakSchema = z.object({
+  kind: z.literal("swap"),
+  /** A ticker the treasury holds. */
+  from: z.string().trim().min(1).max(20),
+  to: swapTokenSchema,
+  amount: swapAmountSchema,
+});
+
 export const checkSchema = z.object({
   version: z.literal(CHECK_VERSION),
   mode: z.enum(["all", "any"]),
   terms: z.array(termSchema).min(1).max(MAX_TERMS),
+  onBreak: onBreakSchema.optional(),
 });
 
 export type MetricTerm = z.output<typeof metricTermSchema>;
@@ -69,6 +98,9 @@ export type PaymentCondition = z.output<typeof paymentConditionSchema>;
 export type PaymentsTerm = z.output<typeof paymentsTermSchema>;
 export type Term = z.output<typeof termSchema>;
 export type Check = z.output<typeof checkSchema>;
+export type OnBreak = z.output<typeof onBreakSchema>;
+export type SwapToken = z.output<typeof swapTokenSchema>;
+export type SwapAmount = z.output<typeof swapAmountSchema>;
 
 /** Tickers upper case, "any" lower case, so equal rules compare equal. */
 function normalizeTerm(term: Term): Term {
@@ -82,7 +114,12 @@ function normalizeTerm(term: Term): Term {
 /** A check from anywhere (the model, a form, the database): the parsed check, or why it is not one. */
 export function parseCheck(input: unknown): { ok: true; check: Check } | { ok: false; error: string } {
   const parsed = checkSchema.safeParse(input);
-  if (parsed.success) return { ok: true, check: { ...parsed.data, terms: parsed.data.terms.map(normalizeTerm) } };
+  if (parsed.success) {
+    const { onBreak, ...rest } = parsed.data;
+    const check: Check = { ...rest, terms: rest.terms.map(normalizeTerm) };
+    if (onBreak) check.onBreak = { ...onBreak, from: onBreak.from.toUpperCase(), to: { ...onBreak.to, symbol: onBreak.to.symbol.toUpperCase() } };
+    return { ok: true, check };
+  }
   const issue = parsed.error.issues[0];
   return { ok: false, error: `${issue.path.join(".") || "check"}: ${issue.message}` };
 }

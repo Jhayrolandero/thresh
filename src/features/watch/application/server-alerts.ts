@@ -21,7 +21,7 @@ export async function getServerAlerts(target: { address: string; network: Solana
   const treasury = await new TreasuryRepository(db).get(target.address, target.network);
   if (!treasury) return { status: "unwatched" };
   const [rows, state] = await Promise.all([new AlertRepository(db).listWithDrafts(treasury.id, limit), new WatchStateRepository(db).get(treasury.id)]);
-  return { status: "ok", alerts: rows.map(toAlertView), lastTickAt: state?.lastTickAt?.getTime() ?? null };
+  return { status: "ok", alerts: rows.map((row) => toAlertView(row, target.network)), lastTickAt: state?.lastTickAt?.getTime() ?? null };
 }
 
 /** The newest alerts for the dashboard; null when the treasury is not watched or the database can't be read (the dashboard then falls back to its own payments list). */

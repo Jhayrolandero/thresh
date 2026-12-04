@@ -11,6 +11,7 @@ const VAULT = "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn";
 const RULE: ChatRule = { id: "r-1", text: "Keep SOL under 40%", status: "broken", now: "SOL 100%", treasury: { address: VAULT, network: "devnet" } };
 const DRAFT: VoteDraft = {
   ruleId: "r-1",
+  network: "devnet",
   multisig: "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc",
   transactionIndex: 3,
   proposalPda: "p",
@@ -20,6 +21,8 @@ const DRAFT: VoteDraft = {
   threshold: 2,
   proposal: { status: "Active", approvals: 0, rejections: 0 },
   transfer: null,
+  swap: null,
+  action: null,
   memo: null,
 };
 

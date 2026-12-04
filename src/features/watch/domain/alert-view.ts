@@ -1,4 +1,5 @@
-import { draftLink } from "@/features/vote-drafts/domain/vote-draft";
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+import { MAINNET_VOTE_WARNING, draftLink } from "@/features/vote-drafts/domain/vote-draft";
 
 import type { AlertFacts, AlertKind } from "./alert";
 
@@ -15,6 +16,8 @@ export type AlertView = {
   voteUrl: string | null;
   /** Why no vote was drafted, for a broken rule that got none. */
   voteNote: string | null;
+  /** Said next to a mainnet vote's link: approving it trades real funds. */
+  voteWarning: string | null;
 };
 
 type AlertRowLike = {
@@ -28,7 +31,8 @@ type AlertRowLike = {
   draft: { signature: string | null; proposalPda: string } | null;
 };
 
-export function toAlertView(row: AlertRowLike): AlertView {
+/** An alert row of a treasury on this network as the app shows it. */
+export function toAlertView(row: AlertRowLike, network: SolanaNetwork): AlertView {
   const facts = row.facts as AlertFacts;
   const vote = facts.kind === "rule_broken" ? facts.vote : null;
   return {
@@ -38,7 +42,8 @@ export function toAlertView(row: AlertRowLike): AlertView {
     body: row.body,
     source: row.source,
     createdAt: row.createdAt.getTime(),
-    voteUrl: row.draft ? draftLink(row.draft.signature, row.draft.proposalPda) : null,
+    voteUrl: row.draft ? draftLink(row.draft.signature, row.draft.proposalPda, network) : null,
     voteNote: vote?.status === "none" ? vote.reason : null,
+    voteWarning: row.draft && network === "mainnet" ? MAINNET_VOTE_WARNING : null,
   };
 }

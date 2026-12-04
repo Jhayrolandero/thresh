@@ -17,7 +17,6 @@ import { latestPaymentsOut } from "@/features/treasury/domain/payments";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 import { draftVoteForRule } from "@/features/vote-drafts/application/server-vote-drafts";
 import { SquadDraftRepository } from "@/features/vote-drafts/data/squad-draft-repository";
-import { MAINNET_READ_ONLY_LINE } from "@/features/vote-drafts/domain/proposer-permission";
 
 import { AlertRepository } from "../data/alert-repository";
 import { createTelegramPoster } from "../data/telegram-poster";
@@ -32,9 +31,8 @@ import { runWatchTick, TREASURY_LEASE_MS, type TickDeps, type TickSummary } from
 /** The model gets this long to write two sentences; after that the template speaks. */
 const NARRATE_TIMEOUT_MS = 15_000;
 const HEADLINES_PER_ALERT = 2;
-const NO_VOTE_REASON = "Thresh couldn't reach Solana devnet to draft a vote just now. It will say so again if the rule is still broken on a later check.";
-
-const MAINNET_NO_VOTE_REASON = "Mainnet treasuries are read-only: Thresh drafts votes only on devnet.";
+const noVoteReason = (network: WatchedTreasury["network"]) =>
+  `Thresh couldn't reach Solana ${network} to draft a vote just now. It will say so again if the rule is still broken on a later check.`;
 
 const narrate: Narrate = async ({ instructions, prompt }) => {
   const { text } = await generateText({
@@ -78,11 +76,11 @@ async function readWorld(treasury: WatchedTreasury, rules: RuleRepository): Prom
 async function voteFor(treasury: WatchedTreasury, ruleId: string, drafts: SquadDraftRepository): Promise<VoteResult> {
   try {
     const outcome = await draftVoteForRule({ address: treasury.address, network: treasury.network }, ruleId);
-    if (outcome.status === "refused") return { status: "none", reason: outcome.reason === MAINNET_READ_ONLY_LINE ? MAINNET_NO_VOTE_REASON : outcome.reason };
+    if (outcome.status === "refused") return { status: "none", reason: outcome.reason };
     const row = (await drafts.listByTreasury(treasury.id)).find((r) => r.proposalPda === outcome.draft.proposalPda);
     return { status: outcome.status, squadDraftId: row?.id ?? null };
   } catch {
-    return { status: "none", reason: NO_VOTE_REASON };
+    return { status: "none", reason: noVoteReason(treasury.network) };
   }
 }
 

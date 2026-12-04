@@ -1,6 +1,6 @@
 # Brief: Treasury Steward (placeholder name)
 
-Size: light · Stage 1 · Status: approved by the user on 2026-12-04 ("looks good let's build"), with the open items below still to confirm · Last edit 2026-12-04
+Size: light · Stage 1 · Status: approved by the user on 2026-12-04 ("looks good let's build"), with the open items below still to confirm · Last edit 2026-12-04 (mainnet votes)
 
 Source tags: **user** = you decided it (date) · **hackathon** = the Long Tail listing · **our choice** = agreed in the sketch rounds · **to confirm** = my suggestion, not approved yet.
 
@@ -14,14 +14,14 @@ An AI agent that watches one Squads treasury, explains what changed using CoinGe
 1. **Watch a treasury.** Paste a treasury address (no wallet connection). The agent reads balances from CoinGecko and suggests starter rules.
 2. **Explain payments out.** Each new payment out gets a short explanation: what, how much, to whom, and whether that address was paid before.
 3. **Price moves + news.** A big move in a held coin is explained with CoinGecko price data and CoinGecko news.
-4. **Rule breaks + draft fix.** When a rule breaks, the agent drafts a Squads proposal on devnet for members to vote on. The vote happens in Squads.
+4. **Rule breaks + draft fix.** When a rule breaks, the agent drafts a Squads proposal on devnet for members to vote on. The vote happens in Squads. On mainnet too, where Thresh is a propose-only member of the Squad: the vote is a Jupiter swap inside the vault (user, 2026-12-04; see "Mainnet votes").
 5. **Telegram: alerts + chat.** A treasury is linked to a Telegram group. The bot posts the alerts above and answers members' questions in the group.
 
 ## Not in the MVP
 - Connect wallet (user, 2026-12-04).
 - Learning monthly spending (capability 2) and watching big holders (capability 5) (user, 2026-12-04). So the dashboard drops the runway tile, the big-holders tile, the BONK-holders rule and holder timeline items (user, 2026-12-04).
 - Payments from chat, sub-vaults, member/threshold guard, time locks (our choice: later).
-- Real swaps or any mainnet transaction (user, 2026-12-04).
+- ~~Real swaps or any mainnet transaction (user, 2026-12-04).~~ Replaced the same day (user, 2026-12-04): Thresh drafts mainnet votes, and the vote is a swap inside the vault. Still out: anything that moves money out of the vault (send, pay, bridge, withdraw), and Thresh approving or executing a vote (user, 2026-12-04).
 
 ## Screens (design source: high-fidelity boards on the canvas, user 2026-12-04)
 Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
@@ -45,6 +45,8 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 ## Rules
 - Starter kinds: coin share cap, dollar share floor, payment to a new address over an amount, payment above an amount, coin drop over X% in 24h (our choice; **to confirm** the first set).
 - Checked on every watch tick; a break makes an alert and a draft fix (our choice).
+- A rule may carry one action for when it breaks: a swap inside the vault, "If it breaks: Thresh drafts a vote to swap 50% of SOL into JUP" (user, 2026-12-04). Stored in the check as optional `onBreak: { kind: "swap", from, to, amount: {percent} | {units} }`, check version 1 unchanged (our choice, 2026-12-04: rules saved before stay valid; **to confirm**).
+- The rule compiler fills the action only when the member asked for one; the "I'll check" line says it, written from the check (user, 2026-12-04). The token to swap into is resolved to its Solana mainnet mint from CoinGecko (search, then the coin's Solana contract); an unknown or ambiguous name is refused with a reason asking for the full name or the mint (user, 2026-12-04). Any SPL token Jupiter can route is allowed (user, 2026-12-04). Send, bridge or anything else leaving the vault is declined (user, 2026-12-04).
 
 ## Data (CoinGecko, hackathon key; checked with real calls 2026-12-04)
 - Confirmed 200: wallet balances, wallet transfers, token top holders, news (coin filter), simple price + 24h change, coin market chart (30 days), global market, trending, token pools (for pool depth), onchain token price.
@@ -60,7 +62,7 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 - AI models through the adapter in `src/features/agent/`; locally CLIProxyAPI (user, 2026-12-04).
 - Neon (Postgres) for storage (user, 2026-12-04).
 - Watch loop: polling, run locally for now (user, 2026-12-04); every 5 minutes (**to confirm**).
-- Squads multisig on devnet for drafted proposals (user, 2026-12-04). The draft is a stand-in transfer, not a swap (brief rule above); the HF board shows a SOL→USDC sale (**to confirm** which).
+- Squads multisig on devnet for drafted proposals (user, 2026-12-04). On devnet the draft stays a stand-in transfer, never a swap (user, 2026-12-04); on mainnet it is a Jupiter swap inside the vault (user, 2026-12-04).
 - Local only for now (user, 2026-12-04).
 
 ## Hackathon rules that bind the build
@@ -79,14 +81,32 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 5. One Telegram group per treasury.
 6. First set of rule kinds.
 7. Watch interval (5 minutes suggested).
-8. Vote draft: stand-in transfer or swap.
+8. ~~Vote draft: stand-in transfer or swap.~~ Settled 2026-12-04 (user): a swap inside the vault on mainnet, the stand-in transfer on devnet.
 9. Squads devnet approve/execute flow (needs devnet SOL for the payer).
+10. Mainnet swap caps: at most 90% of the position, 100 bps slippage, refuse (memo-only) over 3% price impact or when the quote fails.
+11. Swap sizing allows 2% for loss on the way (the 1% slippage limit + 1% for fees, impact and price gaps), so a swap filled at its slippage limit still fixes the rule.
+12. Each Jupiter route is simulated from the vault before it is used; one that fails is skipped for a smaller route, then memo-only.
+13. `onBreak` stored in check version 1 (optional field) rather than a version 2.
 
 ## Networks (recommended option, taken after the user rejected the picker and said "okay just go on", 2026-12-04)
 
 - A watched treasury is mainnet or devnet; each stores its network.
-- Mainnet: read-only, full CoinGecko wallet data (balances, transfers, prices, news).
+- Mainnet: read-only, full CoinGecko wallet data (balances, transfers, prices, news). Exception: votes on a Squad where Thresh is a propose-only member (user, 2026-12-04; see "Mainnet votes").
 - Devnet: a demo treasury created by Thresh (Squads 2-of-3, Thresh can only propose). Balances and transfers come from Solana RPC; prices and news from CoinGecko by matching the token to its mainnet coin, labelled "devnet, valued at mainnet prices". Payments and rule breaks are staged live in the demo and votes go to the same vault.
 - Agent name: Thresh (user, 2026-12-04). Telegram bot @thresh_treasury_bot.
 - Squads devnet flow confirmed 2026-12-04: create, bot proposes, bot approval rejected on-chain (Unauthorized), 2 members approve, execute. Multisig 3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc.
 
+## Mainnet votes (user, 2026-12-04)
+
+- Thresh drafts a Squads vote on mainnet only where the on-chain check passes: its mainnet key is a member with Initiate and without Vote or Execute. Anywhere else mainnet stays read-only and says why (user, 2026-12-04).
+- Keys: `THRESH_MAINNET_PROPOSER_SECRET` on mainnet, `THRESH_PROPOSER_SECRET` on devnet, picked by network in one server-only module; RPC `SOLANA_RPC_URL` (user, 2026-12-04).
+- What the vote does: a Jupiter swap with the vault as the swapper, so the money stays in the Squad (user, 2026-12-04).
+  - Coin share over its limit: sell the excess of that coin for USDC (user, 2026-12-04).
+  - Stablecoin share under its minimum: sell the largest non-stable holding for USDC (user, 2026-12-04).
+  - A rule with its own action: that swap, which wins over the default sizing (user, 2026-12-04).
+  - Any other rule (a price drop with no action, payments): a memo-only vote with the fix in words (user, 2026-12-04).
+- Caps (our choice, **to confirm**): at most 90% of the position, 100 bps slippage, memo-only when price impact is over 3% or the quote fails. Sizing allows 2% for loss (**to confirm**). Each route is simulated from the vault first (**to confirm**).
+- Transaction: Jupiter quote + swap-instructions on the keyless lite host, wrapped SOL, lookup tables. The vault message holds setup + swap + cleanup + a Memo: "Thresh draft: <rule> broke: <now>. Sells <amount> <coin> for ~<out> USDC (Jupiter quote <time>)." If it doesn't fit one transaction: fewer route accounts, then direct routes, then a Squads transaction buffer (user, 2026-12-04).
+- The vote card shows the quote time and "price may have moved; Squads executes at the route's slippage limit". The card and alert links say "mainnet · approving trades real funds inside the vault"; links go to Solana Explorer (mainnet) and app.squads.so (user, 2026-12-04).
+- Thresh pays the proposal rent and fees: it refuses under 0.01 SOL (user, 2026-12-04). One open vote per rule, as on devnet (user, 2026-12-04). The watch loop drafts on mainnet when the check passes (user, 2026-12-04).
+- First real mainnet draft, 2026-12-04: Squad DYypFPdv…eL8 (vault 3AKLyQqJ…idi, Thresh Initiate-only, 2 of 3 humans), stable_share rule, transaction index 1, sells 0.003762 SOL for ~0.24764 USDC; Thresh's approval rejected on-chain (6004, simulated).

@@ -74,6 +74,11 @@ function AlertItem({ alert, now, last }: { alert: AlertView; now: number; last: 
               Review draft vote
             </a>
           )}
+          {alert.voteUrl && alert.voteWarning && (
+            <span data-vote-warning="" className="text-[12.5px] font-semibold text-primary">
+              {alert.voteWarning}
+            </span>
+          )}
           <Link
             href={askWhyHref(alert.title)}
             data-ask-why=""

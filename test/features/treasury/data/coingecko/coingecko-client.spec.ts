@@ -403,3 +403,36 @@ describe("errors", () => {
     expectNoKey(error);
   });
 });
+
+describe("swap-token lookups (recorded 2026-12-04)", () => {
+  it("searchCoins maps coins, tickers upper case", async () => {
+    const { client, calls } = clientServing(fixture("search-jup"));
+    const matches = await client.searchCoins("JUP");
+    expect(calls[0].url.pathname).toBe("/api/v3/search");
+    expect(calls[0].url.searchParams.get("query")).toBe("JUP");
+    expect(matches[0]).toMatchObject({ coinId: "jupiter-exchange-solana", symbol: "JUP", name: "Jupiter" });
+  });
+
+  it("getSolanaToken reads the coin's Solana mint and decimals, with the heavy sections off", async () => {
+    const { client, calls } = clientServing(fixture("coin-jupiter-exchange-solana"));
+    expect(await client.getSolanaToken("jupiter-exchange-solana")).toEqual({
+      coinId: "jupiter-exchange-solana",
+      symbol: "JUP",
+      name: "Jupiter",
+      mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      decimals: 6,
+    });
+    expect(calls[0].url.searchParams.get("market_data")).toBe("false");
+    expect(calls[0].url.searchParams.get("tickers")).toBe("false");
+  });
+
+  it("getSolanaToken is null for a coin with no Solana token", async () => {
+    const { client } = clientServing(fixture("coin-jupiter"));
+    expect(await client.getSolanaToken("jupiter")).toBeNull();
+  });
+
+  it("getSolanaTokenByMint is null on CoinGecko's 404", async () => {
+    const client = clientAnswering(() => json({ error: "coin not found" }, { status: 404 }));
+    expect(await client.getSolanaTokenByMint("W6G1dJmVNb7VhS3i9LdsQXzAtoviowTsGDZhzMnS4h3")).toBeNull();
+  });
+});
