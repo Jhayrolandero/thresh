@@ -1,0 +1,37 @@
+{
+  "recorded": "2026-12-04",
+  "source": "https://api.mainnet-beta.solana.com",
+  "method": "getAccountInfo",
+  "params": [
+    "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2",
+    {
+      "encoding": "base64",
+      "commitment": "confirmed",
+      "dataSlice": {
+        "offset": 0,
+        "length": 2048
+      }
+    }
+  ],
+  "response": {
+    "jsonrpc": "2.0",
+    "result": {
+      "context": {
+        "apiVersion": "4.4.2",
+        "slot": 477278713
+      },
+      "value": {
+        "data": [
+          "",
+          "base64"
+        ],
+        "executable": false,
+        "lamports": 1021229929,
+        "owner": "11111111111111111111111111111111",
+        "rentEpoch": 18446744073709552000,
+        "space": 0
+      }
+    },
+    "id": 1
+  }
+}

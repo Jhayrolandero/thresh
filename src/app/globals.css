@@ -97,3 +97,13 @@
     @apply font-sans;
   }
 }
+
+/* HFOnboard's skeleton shimmer (.skel), used by the agent's "thinking" row. */
+@keyframes shimmer {
+  from {
+    background-position: -200px 0;
+  }
+  to {
+    background-position: 200px 0;
+  }
+}

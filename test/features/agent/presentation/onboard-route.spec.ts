@@ -1,0 +1,104 @@
+import { DefaultChatTransport, readUIMessageStream } from "ai";
+import { describe, expect, it } from "vitest";
+
+import type { OnboardingDeps } from "@/features/agent/application/onboarding-session";
+import { UNDECIDED_DEVNET_LINE } from "@/features/agent/domain/onboarding-copy";
+import type { OnboardUIMessage } from "@/features/agent/presentation/onboard-message";
+import { createOnboardHandler } from "@/features/agent/presentation/onboard-route";
+import { createSolanaRpc } from "@/features/treasury/data/solana/solana-rpc";
+
+import { fakeRpc } from "../../treasury/data/solana/fake-rpc";
+import { failingModel, scriptedModel } from "../application/scripted-model";
+
+const PYTH_MULTISIG = "F2iVtu542e6BxB2eu224d2jyQ3CCG9zTZvkzMokfDdeW";
+
+function deps(): OnboardingDeps {
+  const rpc = (files: string[]) => createSolanaRpc({ url: "https://rpc.test", fetch: fakeRpc(files).fetch });
+  return {
+    rpc: { mainnet: rpc(["account-pyth-multisig"]), devnet: rpc([]) },
+    getHoldings: async () => {
+      throw new Error("no CoinGecko in this test");
+    },
+  };
+}
+
+/** Sends text the way the page does (DefaultChatTransport) straight into the handler; returns the last message state. */
+async function send(handler: (request: Request) => Promise<Response>, text: string): Promise<OnboardUIMessage> {
+  const transport = new DefaultChatTransport<OnboardUIMessage>({
+    api: "/api/onboard",
+    fetch: (url, init) => handler(new Request(new URL(String(url), "http://localhost"), init as RequestInit)),
+  });
+  const stream = await transport.sendMessages({
+    trigger: "submit-message",
+    chatId: "onboard",
+    messageId: undefined,
+    abortSignal: undefined,
+    messages: [{ id: "u1", role: "user", parts: [{ type: "text", text }] }],
+  });
+  let last: OnboardUIMessage | undefined;
+  for await (const message of readUIMessageStream<OnboardUIMessage>({ stream })) last = message;
+  return last!;
+}
+
+describe("onboard route handler", () => {
+  it("streams one reconciled step part per tool call, then the outcome", async () => {
+    const model = scriptedModel([
+      [{ tool: "extract_candidates", input: {} }],
+      [{ tool: "inspect_solana_account", input: { address: PYTH_MULTISIG, network: "mainnet" } }],
+      "A Squads multisig, 6 of 8.",
+    ]);
+    const handler = createOnboardHandler({ deps, model: () => model });
+    const message = await send(handler, `https://app.squads.so/squads/${PYTH_MULTISIG}/home`);
+
+    const steps = message.parts.flatMap((p) => (p.type === "data-step" ? [p.data] : []));
+    expect(steps.map((s) => [s.tool, s.status])).toEqual([
+      ["extract_candidates", "done"],
+      ["inspect_solana_account", "done"],
+    ]);
+    const outcome = message.parts.find((p) => p.type === "data-outcome");
+    expect(outcome?.type === "data-outcome" && outcome.data).toEqual({
+      agent: "answered",
+      result: {
+        kind: "squads_multisig",
+        address: PYTH_MULTISIG,
+        network: "mainnet",
+        vaultAddress: "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2",
+        summary: "A Squads multisig, 6 of 8.",
+      },
+    });
+  });
+
+  it("falls back to the checks when the model is down, in the same stream shape", async () => {
+    const handler = createOnboardHandler({ deps, model: () => failingModel() });
+    const message = await send(handler, "asdsada");
+    const outcome = message.parts.find((p) => p.type === "data-outcome");
+    expect(outcome?.type === "data-outcome" && outcome.data.agent).toBe("offline");
+  });
+
+  it("forwards why the kind is undecided (devnet unreachable after an empty mainnet)", async () => {
+    const devnetMultisig = "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc";
+    const undecidedDeps = (): OnboardingDeps => ({
+      rpc: {
+        mainnet: createSolanaRpc({ url: "https://rpc.test", fetch: fakeRpc(["account-devnet-multisig-on-mainnet"]).fetch }),
+        devnet: createSolanaRpc({ url: "https://rpc.test", fetch: async () => new Response("", { status: 503 }) }),
+      },
+      getHoldings: async () => {
+        throw new Error("no CoinGecko in this test");
+      },
+    });
+    const handler = createOnboardHandler({ deps: undecidedDeps, model: () => failingModel() });
+    const message = await send(handler, devnetMultisig);
+    const outcome = message.parts.find((p) => p.type === "data-outcome");
+    expect(outcome?.type === "data-outcome" && outcome.data).toEqual({
+      agent: "offline",
+      result: null,
+      undecidedLine: UNDECIDED_DEVNET_LINE,
+    });
+  });
+
+  it("answers 400 to a body without user text", async () => {
+    const handler = createOnboardHandler({ deps, model: () => failingModel() });
+    const response = await handler(new Request("http://localhost/api/onboard", { method: "POST", body: "{}" }));
+    expect(response.status).toBe(400);
+  });
+});

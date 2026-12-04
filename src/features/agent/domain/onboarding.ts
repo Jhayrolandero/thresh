@@ -1,0 +1,72 @@
+/**
+ * Onboarding result types: what the agent tells the page after looking at a
+ * pasted text. The kind always comes from tool results (classify-onboarding),
+ * never from the model; the model only writes the one-line summary.
+ */
+import type { AccountKind, SolanaNetwork } from "@/features/treasury/domain/solana-account";
+
+/** The agent's display name in user-facing copy (user decision, 2026-12-04). */
+export const AGENT_NAME = "Thresh";
+
+export type OnboardKind = "not_an_address" | AccountKind;
+
+export type OnboardResult = {
+  kind: OnboardKind;
+  /** The account the kind describes. */
+  address?: string;
+  /** For a Squads multisig: its vault 0, the address to watch. */
+  vaultAddress?: string;
+  network?: SolanaNetwork;
+  /** One line for the user. Written by the model when it answered with all the evidence, from the checks otherwise. */
+  summary: string;
+};
+
+export const ONBOARD_TOOLS = ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings"] as const;
+export type OnboardToolName = (typeof ONBOARD_TOOLS)[number];
+
+export type StepStatus = "running" | "done" | "failed";
+
+/** One row per tool call, streamed while it runs. */
+export type OnboardStep = {
+  /** Stable per tool + input, so updates replace the row. */
+  id: string;
+  tool: OnboardToolName;
+  /** Plain words, e.g. "Reading the account". */
+  label: string;
+  /** Short context next to the label, e.g. "GAdn…bJA2 · mainnet". */
+  target?: string;
+  status: StepStatus;
+  /** Short result, e.g. "wallet · 1.02 SOL". */
+  detail?: string;
+  ms?: number;
+  /** Who started it: the model ("agent") or the deterministic checks. */
+  by: "agent" | "checks";
+  /** Set when the row shows third-party data that needs attribution. */
+  dataSource?: "coingecko";
+};
+
+export type OnboardOutcome = {
+  /** null when a check failed and the kind could not be decided. */
+  result: OnboardResult | null;
+  /** With a null result: why it could not be decided, in one line for the user. */
+  undecidedLine?: string;
+  /** "offline": the model failed or timed out; the checks ran without it. */
+  agent: "answered" | "offline";
+};
+
+export type WatchTarget = { address: string; network: SolanaNetwork };
+
+/** Where "Watch this treasury" goes: the wallet itself, or a multisig's vault. Null when there is nothing to watch. */
+export function watchTarget(result: OnboardResult | null): WatchTarget | null {
+  if (!result) return null;
+  const network = result.network ?? "mainnet";
+  if (result.kind === "wallet" && result.address) return { address: result.address, network };
+  if (result.kind === "squads_multisig" && result.vaultAddress) return { address: result.vaultAddress, network };
+  return null;
+}
+
+/** The treasury page for a target; devnet treasuries carry ?network=devnet. */
+export function watchHref(target: WatchTarget): string {
+  const path = `/t/${target.address}`;
+  return target.network === "mainnet" ? path : `${path}?network=${target.network}`;
+}

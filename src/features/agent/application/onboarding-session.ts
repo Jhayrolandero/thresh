@@ -1,0 +1,280 @@
+import { CoinGeckoRateLimitError } from "@/features/treasury/data/coingecko/errors";
+import { SolanaRpcRateLimitError } from "@/features/treasury/data/solana/errors";
+import { inspectSolanaAccount } from "@/features/treasury/data/solana/inspect-account";
+import type { SolanaRpc } from "@/features/treasury/data/solana/solana-rpc";
+import { squadsActivity } from "@/features/treasury/data/solana/squads-activity";
+import { extractCandidates, type AddressCandidate } from "@/features/treasury/domain/address-candidates";
+import type { HoldingsSummary } from "@/features/treasury/domain/holding";
+import type { AccountInspection, SolanaNetwork, SquadsActivity } from "@/features/treasury/domain/solana-account";
+import { shortenAddress } from "@/features/treasury/domain/solana-address";
+
+import { classifyOnboarding, undecidedReason, type Classification, type UndecidedReason } from "../domain/classify-onboarding";
+import type { OnboardStep, OnboardToolName } from "../domain/onboarding";
+import { DEVNET_HOLDINGS_LINE } from "../domain/onboarding-copy";
+import {
+  STEP_LABELS,
+  type FailureReason,
+  describeActivity,
+  describeCandidates,
+  describeFailure,
+  describeHoldings,
+  describeInspection,
+} from "../domain/step-text";
+
+export type OnboardingDeps = {
+  rpc: Record<SolanaNetwork, SolanaRpc>;
+  /** CoinGecko balances for a mainnet wallet. Only called for mainnet. The signal cancels the request. */
+  getHoldings: (address: string, signal: AbortSignal) => Promise<HoldingsSummary>;
+  now?: () => number;
+};
+
+/** A tool run cut short because the run was stopped (deadline or the caller went away). */
+export class OnboardingStoppedError extends Error {
+  constructor() {
+    super("The onboarding run was stopped.");
+    this.name = "OnboardingStoppedError";
+  }
+}
+
+type By = OnboardStep["by"];
+
+/** What a tool returns when asked for something outside the rules; no row, no network call. */
+export type Refusal = { refused: string };
+/** A call that does not apply (e.g. balances of a token mint) or has no data (devnet): an answer, not an error. */
+export type Skip = { skipped: string };
+
+const WATCHABLE = new Set(["wallet", "squads_multisig"]);
+
+/**
+ * One onboarding run: the candidates from the user's text, every tool call
+ * (each a row, run at most once per input), and the evidence they produced.
+ * The model and the deterministic checks share it, so a fallback reuses
+ * whatever the model already ran. Tools only accept addresses that came from
+ * the user's text (or a vault derived from one), never one the model made up.
+ * The signal stops the session: every network call is cancelled, running rows
+ * fail as "ran out of time", and no new call starts.
+ */
+export function createOnboardingSession(
+  text: string,
+  deps: OnboardingDeps,
+  onStep: (step: OnboardStep) => void = () => {},
+  signal: AbortSignal = new AbortController().signal,
+) {
+  const now = deps.now ?? Date.now;
+  const candidates = extractCandidates(text);
+  const candidateSet = new Set(candidates.map((c) => c.address));
+  const rows = new Map<string, OnboardStep>();
+  const runs = new Map<string, Promise<unknown>>();
+  const inspections = new Map<string, AccountInspection>();
+  const key = (network: SolanaNetwork, address: string) => `${network}:${address}`;
+
+  function emit(step: OnboardStep) {
+    rows.set(step.id, step);
+    onStep(step);
+  }
+
+  /** Runs once per id; emits running, then done or failed. */
+  function track<T>(
+    row: { id: string; tool: OnboardToolName; target?: string; by: By; dataSource?: OnboardStep["dataSource"] },
+    run: () => Promise<T>,
+    describe: (value: T) => string,
+  ): Promise<T> {
+    const existing = runs.get(row.id);
+    if (existing) return existing as Promise<T>;
+    if (signal.aborted) return Promise.reject(new OnboardingStoppedError());
+
+    const startedAt = now();
+    const base = { ...row, label: STEP_LABELS[row.tool] };
+    emit({ ...base, status: "running" });
+    // Raced against the signal: a dependency that ignores it still cannot hold the run.
+    const promise = untilStopped(run(), signal).then(
+      (value) => {
+        emit({ ...base, status: "done", detail: describe(value), ms: now() - startedAt });
+        return value;
+      },
+      (error: unknown) => {
+        emit({ ...base, status: "failed", detail: describeFailure(row.tool, failureReason(error)), ms: now() - startedAt });
+        throw error;
+      },
+    );
+    runs.set(row.id, promise);
+    return promise;
+  }
+
+  function extract(by: By): Promise<AddressCandidate[]> {
+    return track({ id: "extract", tool: "extract_candidates", by }, async () => candidates, describeCandidates);
+  }
+
+  async function inspectOn(address: string, network: SolanaNetwork, by: By): Promise<AccountInspection> {
+    const inspection = await track(
+      { id: `inspect:${key(network, address)}`, tool: "inspect_solana_account", target: `${shortenAddress(address)} · ${network}`, by },
+      () => inspectSolanaAccount(deps.rpc[network], network, address, signal),
+      describeInspection,
+    );
+    inspections.set(key(network, address), inspection);
+    return inspection;
+  }
+
+  /**
+   * Inspects on the given network. On mainnet, an address with no account is
+   * also checked on devnet (its own row), and the devnet account is returned
+   * when there is one: treasuries can live on either network. If devnet
+   * cannot be read, this throws: "nothing on either network" needs both
+   * answers.
+   */
+  async function inspect(address: string, network: SolanaNetwork, by: By): Promise<AccountInspection | Refusal> {
+    if (!candidateSet.has(address)) return { refused: "Only addresses found in the user's message can be inspected." };
+    const first = await inspectOn(address, network, by);
+    let found = first;
+    if (network === "mainnet" && first.kind === "empty_account") {
+      const devnet = await inspectOn(address, "devnet", by);
+      if (devnet.kind !== "empty_account") found = devnet;
+    }
+    if (found.network === "devnet") await reportNoDevnetBalances(found, by);
+    return found;
+  }
+
+  /**
+   * A watchable devnet account gets its "no balances" row with the inspection,
+   * so the model needs no get_holdings round trip for it (CoinGecko has no
+   * devnet wallet data; nothing is called).
+   */
+  async function reportNoDevnetBalances(inspection: AccountInspection, by: By): Promise<void> {
+    const target = inspection.kind === "wallet" ? inspection.address : inspection.multisig?.vaultAddress;
+    if (target) await balancesOf(target, "devnet", by);
+  }
+
+  /**
+   * Squads activity of a candidate. Waits for its inspection (the same run
+   * when inspect_solana_account was called alongside), follows it to the
+   * network the account is on, and runs only for a wallet: anything else is
+   * a skip with no row and no network call.
+   */
+  async function activity(address: string, network: SolanaNetwork, by: By): Promise<SquadsActivity | Skip | Refusal> {
+    const found = await inspect(address, network, by);
+    if (isRefusal(found)) return found;
+    if (found.kind !== "wallet") {
+      return { skipped: `It is a ${found.kind}, not a wallet: Squads activity is only checked for wallets.` };
+    }
+    return track(
+      { id: `activity:${key(found.network, address)}`, tool: "squads_activity", target: shortenAddress(address), by },
+      () => squadsActivity(deps.rpc[found.network], found.network, address, { signal }),
+      describeActivity,
+    );
+  }
+
+  /** Wallets and multisig vaults found so far, with their network: the only addresses balances are read for. */
+  function holdingsTargets(): Map<string, SolanaNetwork> {
+    const targets = new Map<string, SolanaNetwork>();
+    for (const inspection of inspections.values()) {
+      if (inspection.kind === "wallet") targets.set(inspection.address, inspection.network);
+      if (inspection.multisig) targets.set(inspection.multisig.vaultAddress, inspection.network);
+    }
+    return targets;
+  }
+
+  /**
+   * Balances of a candidate (waits for its inspection: a wallet's own, a
+   * Squads multisig's vault, nothing for other kinds), or of a wallet or
+   * vault an inspection already found.
+   */
+  async function holdings(address: string, by: By): Promise<HoldingsSummary | Skip | Refusal> {
+    if (candidateSet.has(address)) {
+      const found = await inspect(address, "mainnet", by);
+      if (isRefusal(found)) return found;
+      const target = found.kind === "wallet" ? found.address : found.multisig?.vaultAddress;
+      if (!target) return { skipped: `It is a ${found.kind}: balances are read only for a wallet or a Squads multisig's vault.` };
+      return balancesOf(target, found.network, by);
+    }
+    const network = holdingsTargets().get(address);
+    if (!network) return { refused: "Balances are read only for a wallet or a multisig vault that inspect_solana_account found." };
+    return balancesOf(address, network, by);
+  }
+
+  function balancesOf(address: string, network: SolanaNetwork, by: By): Promise<HoldingsSummary | Skip> {
+    const row = { id: `holdings:${key(network, address)}`, tool: "get_holdings" as const, target: shortenAddress(address), by };
+    if (network !== "mainnet") {
+      // CoinGecko has no devnet wallet data: say so instead of calling it.
+      return track(row, async (): Promise<Skip> => ({ skipped: DEVNET_HOLDINGS_LINE }), () => DEVNET_HOLDINGS_LINE);
+    }
+    return track({ ...row, dataSource: "coingecko" }, () => deps.getHoldings(address, signal), describeHoldings);
+  }
+
+  /**
+   * The deterministic checks: inspect candidates in text order (mainnet,
+   * then devnet when mainnet has no account) until a watchable one turns up.
+   * With details, also read Squads activity and balances for it. Reuses any
+   * run the model already made; never throws.
+   */
+  async function runChecks({ details }: { details: boolean }): Promise<void> {
+    if (signal.aborted) return;
+    const by: By = "checks";
+    await extract(by);
+    let primary: AccountInspection | null = null;
+    for (const { address } of candidates) {
+      const found = await settle(inspect(address, "mainnet", by));
+      if (found && WATCHABLE.has(found.kind)) {
+        primary = found;
+        break;
+      }
+    }
+    if (!details || !primary) return;
+    if (primary.kind === "wallet") {
+      await Promise.all([settle(activity(primary.address, primary.network, by)), settle(holdings(primary.address, by))]);
+    } else if (primary.multisig) {
+      await settle(holdings(primary.multisig.vaultAddress, by));
+    }
+  }
+
+  return {
+    candidates,
+    extract,
+    inspect,
+    activity,
+    holdings,
+    runChecks,
+    classify: (): Classification | null => classifyOnboarding({ candidates, inspections: [...inspections.values()] }),
+    undecidedReason: (): UndecidedReason => undecidedReason({ candidates, inspections: [...inspections.values()] }),
+    steps: (): OnboardStep[] => [...rows.values()],
+  };
+}
+
+export type OnboardingSession = ReturnType<typeof createOnboardingSession>;
+
+/** A failed or refused run counts as "no evidence" for the checks. */
+async function settle<T>(promise: Promise<T | Refusal>): Promise<T | null> {
+  try {
+    const value = await promise;
+    return isRefusal(value) ? null : value;
+  } catch {
+    return null;
+  }
+}
+
+function failureReason(error: unknown): FailureReason {
+  if (error instanceof OnboardingStoppedError) return "timed_out";
+  if (error instanceof SolanaRpcRateLimitError || error instanceof CoinGeckoRateLimitError) return "rate_limited";
+  return "failed";
+}
+
+/** Settles with the promise, or rejects with OnboardingStoppedError as soon as the signal aborts. */
+function untilStopped<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(new OnboardingStoppedError());
+    signal.addEventListener("abort", stop, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", stop);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", stop);
+        reject(error);
+      },
+    );
+  });
+}
+
+export function isRefusal(value: unknown): value is Refusal {
+  return typeof value === "object" && value !== null && "refused" in value;
+}

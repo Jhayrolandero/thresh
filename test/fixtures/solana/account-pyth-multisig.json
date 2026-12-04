@@ -1,0 +1,37 @@
+{
+  "recorded": "2026-12-04",
+  "source": "https://api.mainnet-beta.solana.com",
+  "method": "getAccountInfo",
+  "params": [
+    "F2iVtu542e6BxB2eu224d2jyQ3CCG9zTZvkzMokfDdeW",
+    {
+      "encoding": "base64",
+      "commitment": "confirmed",
+      "dataSlice": {
+        "offset": 0,
+        "length": 2048
+      }
+    }
+  ],
+  "response": {
+    "jsonrpc": "2.0",
+    "result": {
+      "context": {
+        "apiVersion": "4.4.2",
+        "slot": 477278714
+      },
+      "value": {
+        "data": [
+          "4HR5ukShT+xRd1GuarWgJjRpbpmfP/x1tdMESXc1Fl96/O+9fHKWjHsL/33bUcn07iU53qqhTsYyVoRZHUbs+3HzmwQiWqp1BgAAAAAAMwAAAAAAAAAhAAAAAAAAAAD9CAAAACm7emXRjVxLWhz1729Ypx/KPfZpICYSDaNvXq4UFnypBzIN+2jzgzXQjmqHt26dcwjI+7Vw4C0LwPt9HcVhtUZ/B1jCwPVIwh25nuTQ4mi23oiKuuhm8Kt3jqXUA7k1XlaKB1rdTNjIeMbr9Bh2AxhLAMWQqyua/6Gapvai1PCJYSa+B4PYaZ2QD406fbvgKm89grPEuOIJHfKgMFsg/JgNDt1aB4iBVutlKEnBqDU4CZZ1gCS80ZPN2uGgZeg0EhP8aBfQB5nTA+ZcZ1TYM2e/8GPs9bhY509JnzYjFaJeMY/ixJdPB/vgQn4JZNjxhf3oteHJXvV2eQrtIzJJJdVPhIBM/cpPB/vgQn4JZNjxhf3oteHJXvV2eQrtIzJJJdVPhIBM/cpPBwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "base64"
+        ],
+        "executable": false,
+        "lamports": 5943840,
+        "owner": "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf",
+        "rentEpoch": 18446744073709552000,
+        "space": 726
+      }
+    },
+    "id": 1
+  }
+}

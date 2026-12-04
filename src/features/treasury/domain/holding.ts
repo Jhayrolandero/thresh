@@ -29,3 +29,12 @@ export type WalletBalances = {
   /** True when we hold fewer holdings than holdingCount (the page cap stopped us). */
   truncated: boolean;
 };
+
+/** Wallet balances reduced to what onboarding shows: count and total, with the attribution to display. */
+export type HoldingsSummary = {
+  address: string;
+  /** Holdings CoinGecko counts for the whole wallet. */
+  holdingCount: number;
+  totalValueUsd: number;
+  attribution: string;
+};
