@@ -3,6 +3,7 @@ import { isStepCount, streamText, type LanguageModel } from "ai";
 import type { CompileResult } from "@/features/rules/application/compile-rule";
 
 import type { ChatTurn } from "../domain/chat-history";
+import type { ProposedAction } from "../domain/proposed-action";
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, PINNED_KINDS, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
 import { groupInstructions, onboardingInstructions, type GroupScope, type PromptMode } from "./onboarding-prompt";
@@ -32,6 +33,12 @@ export type RunOnboardingInput = {
    * message's own addresses are not looked at.
    */
   treasury?: GroupScope;
+  /**
+   * In a group chat (treasury set): members who are admins may ask for changes.
+   * The tools that change things only record a proposal (see OnboardingRun.actions);
+   * nothing is saved, renamed or drafted by the model. Off: the group chat answers questions only.
+   */
+  propose?: boolean;
   /** Resolved lazily, so a missing provider config also counts as "offline". */
   model: () => LanguageModel;
   onStep?: (step: OnboardStep) => void;
@@ -57,6 +64,8 @@ export type OnboardingRun = OnboardOutcome & {
   votes?: ChatVote[];
   /** Treasuries renamed this turn (rename_treasury), so the page can refresh its sidebar and header. */
   renamed?: ChatRename[];
+  /** Changes proposed in a group chat (propose on): to be confirmed before anything is changed. */
+  actions?: ProposedAction[];
   /** Model calls (LLM round trips) when the model answered; the eval keeps this at 3 or fewer. */
   modelCalls?: number;
 };
@@ -81,10 +90,10 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
 
   try {
     const earlier = (input.history ?? []).flatMap((turn) => (turn.role === "user" ? [turn.text] : []));
-    const texts = input.treasury ? { latest: "", earlier: [input.treasury.address] } : { latest: input.text, earlier };
-    // Votes are drafted from the app's chat only; a group chat (Telegram) keeps its own tools.
-    const deps = input.treasury ? { ...input.deps, votes: undefined, rename: undefined } : input.deps;
-    const session = createOnboardingSession(texts, deps, input.onStep, run.signal);
+    // A group chat never reads addresses from the message; its words only ground a rule's numbers.
+    const texts = input.treasury ? { latest: "", earlier: [input.treasury.address], groundedIn: input.text } : { latest: input.text, earlier };
+    const proposing = input.treasury && input.propose ? input.treasury : undefined;
+    const session = createOnboardingSession(texts, depsFor(input, proposing !== undefined), input.onStep, run.signal, proposing);
 
     let modelLine: string | null = null;
     let modelCalls: number | undefined;
@@ -109,24 +118,38 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     const ruleProposals = session.proposals();
     const votes = session.votes();
     const renamed = session.renamed();
+    const actions = session.actions();
     if (session.candidates.length === 0 && steps.length === 0) {
       // A plain question: no tool ran, so there is no kind, only the answer.
-      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed };
+      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed, actions };
     }
     const classification = session.classify();
-    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes, renamed };
+    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes, renamed, actions };
 
     // If the checks had to add evidence, the model answered without it: its line is not trusted.
     // Kinds with a decided sentence (nothing here, Thresh's own wallet) never use the model's wording.
     const checksAddedEvidence = steps.some((step) => step.by === "checks");
     const summary = (!offline && !checksAddedEvidence && !PINNED_KINDS.has(classification.kind) && modelLine) || summarizeResult(classification);
-    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed };
+    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions };
   } finally {
     clearTimeout(totalTimer);
     unlink();
     // Anything still in flight (a straggling fetch, a retry wait) is cancelled.
     stop();
   }
+}
+
+/**
+ * The deps the session sees. A group chat never gets the app's executors:
+ * rename is gone, and the vote tools keep only the read (list_rules). In a
+ * proposing group the draft is replaced by one that cannot run, so a bug in the
+ * tools could not draft a vote or rename anything before an admin taps Save.
+ */
+function depsFor(input: RunOnboardingInput, proposing: boolean): OnboardingDeps {
+  if (!input.treasury) return input.deps;
+  const listRules = input.deps.votes?.listRules;
+  const votes = proposing && listRules ? { listRules, draft: () => Promise.reject(new Error("a group chat only proposes votes")) } : undefined;
+  return { ...input.deps, votes, rename: undefined };
 }
 
 /** The tools for the one "check" turn: the model calls them together, in parallel, for a candidate. */
@@ -138,6 +161,8 @@ const RENAME_TOOL = "rename_treasury";
 /** A follow-up's vote tools: list the rules, then (only if asked) draft one vote. */
 const LIST_RULES_TOOL = "list_rules";
 const DRAFT_VOTE_TOOL = "draft_vote";
+/** A group chat's other proposal tool: pause, resume or delete a rule list_rules returned. */
+const CHANGE_RULE_TOOL = "change_rule";
 /** Model calls spent finding and checking an address before the answer. */
 const FORCED_STEPS = 2;
 
@@ -151,10 +176,12 @@ async function askModel(
   const forced = session.candidates.length > 0 ? FORCED_STEPS : 0;
   const listTools: (typeof LIST_RULES_TOOL)[] = session.canDraftVotes ? [LIST_RULES_TOOL] : [];
   const renameTools: (typeof RENAME_TOOL)[] = session.canRename ? [RENAME_TOOL] : [];
+  const compileTools: (typeof RULE_TOOL)[] = session.proposing ? [RULE_TOOL] : [];
+  const changeTools: (typeof CHANGE_RULE_TOOL)[] = session.proposing ? [CHANGE_RULE_TOOL] : [];
   const mode: PromptMode = forced > 0 ? "address" : session.hasAddresses ? "follow_up" : "chat";
   const result = streamText({
     model: input.model(),
-    instructions: input.treasury ? groupInstructions(input.treasury) : onboardingInstructions(mode, { votes: session.canDraftVotes, rename: session.canRename }),
+    instructions: input.treasury ? groupInstructions(input.treasury, { propose: input.propose }) : onboardingInstructions(mode, { votes: session.canDraftVotes, rename: session.canRename }),
     // The user's text goes here only, never into the instructions.
     messages: [...(input.history ?? []).map((turn) => ({ role: turn.role, content: turn.text })), { role: "user" as const, content: input.text }],
     tools: session.hasAddresses ? createOnboardingTools(session) : undefined,
@@ -169,8 +196,9 @@ async function askModel(
       if (!session.hasAddresses) return undefined;
       // A follow-up about an address from earlier: one optional round of checks (or its rules), then the
       // answer; after list_rules, one optional draft_vote before the answer.
-      if (stepNumber === 0) return { activeTools: [...CHECK_TOOLS, ...listTools, ...renameTools] };
-      if (stepNumber === 1 && session.hasListedRules()) return { activeTools: [DRAFT_VOTE_TOOL] };
+      // A proposing group chat may also compile a rule in its first call, and act on a listed rule in its second.
+      if (stepNumber === 0) return { activeTools: [...CHECK_TOOLS, ...listTools, ...renameTools, ...compileTools] };
+      if (stepNumber === 1 && session.hasListedRules()) return { activeTools: [DRAFT_VOTE_TOOL, ...changeTools] };
       return { toolChoice: "none" };
     },
     timeout: { totalMs: input.timeoutMs ?? ONBOARDING_TIMEOUT_MS },

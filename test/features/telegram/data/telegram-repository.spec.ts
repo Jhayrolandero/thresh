@@ -1,10 +1,11 @@
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import * as schema from "@/features/treasury/data/db/schema";
-import { linkCodes, telegramLinks, treasuries } from "@/features/treasury/data/db/schema";
+import { linkCodes, telegramActions, telegramLinks, treasuries } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { LinkCodeTakenError, TelegramRepository } from "@/features/telegram/data/telegram-repository";
 
@@ -119,6 +120,58 @@ describe("TelegramRepository (in-process Postgres, real migration files)", () =>
       await treasuryRepo.remove(WALLET, "mainnet");
       expect(await db.select().from(telegramLinks)).toHaveLength(0);
       expect(await db.select().from(linkCodes)).toHaveLength(0);
+    });
+  });
+
+  describe("pending actions", () => {
+    const action = { kind: "rename" as const, label: "Ops Squad" };
+    const create = (expiresInMin = 10) => repo.createAction({ treasuryId: pyth, chatId: SUPERGROUP, requestedBy: 501, action, expiresAt: at(expiresInMin) });
+
+    it("stores a proposal as pending and reads it back", async () => {
+      const made = await create();
+      expect(made).toMatchObject({ treasuryId: pyth, chatId: SUPERGROUP, requestedBy: 501, status: "pending", messageId: null, action });
+      await repo.setActionMessage(made.id, 4_000_000_000);
+      expect(await repo.getAction(made.id)).toMatchObject({ id: made.id, messageId: 4_000_000_000, status: "pending" });
+      expect(await repo.getAction("3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f")).toBeNull();
+    });
+
+    it("the first claim wins: a second tap, or the other button, gets nothing", async () => {
+      const { id } = await create();
+      expect(await repo.claimAction(id, "running", 501, at(1))).toMatchObject({ id, status: "running" });
+      expect(await repo.claimAction(id, "running", 502, at(1))).toBeNull();
+      expect(await repo.claimAction(id, "cancelled", 502, at(1))).toBeNull();
+      expect(await repo.getAction(id)).toMatchObject({ status: "running" });
+    });
+
+    it("cannot be claimed at or after its expiry, and expiring is one-way", async () => {
+      const { id } = await create(10);
+      expect(await repo.claimAction(id, "running", 501, at(10))).toBeNull();
+      expect(await repo.expireAction(id, at(9))).toBe(false);
+      expect(await repo.expireAction(id, at(11))).toBe(true);
+      expect(await repo.expireAction(id, at(11))).toBe(false);
+      expect(await repo.getAction(id)).toMatchObject({ status: "expired" });
+    });
+
+    it("finishing records how a claimed action ended, once", async () => {
+      const { id } = await create();
+      await repo.finishAction(id, "saved", at(1));
+      expect(await repo.getAction(id)).toMatchObject({ status: "pending" }); // not claimed: nothing to finish
+      await repo.claimAction(id, "running", 501, at(1));
+      await repo.finishAction(id, "saved", at(2));
+      await repo.finishAction(id, "failed", at(3));
+      expect(await repo.getAction(id)).toMatchObject({ status: "saved" });
+    });
+
+    it("goes with its treasury", async () => {
+      const { id } = await create();
+      await db.delete(treasuries).where(eq(treasuries.id, pyth));
+      expect(await repo.getAction(id)).toBeNull();
+    });
+
+    it("an action whose stored JSON is not a known change reads as missing", async () => {
+      const { id } = await create();
+      await db.update(telegramActions).set({ action: { kind: "send_money", to: "x" } }).where(eq(telegramActions.id, id));
+      expect(await repo.getAction(id)).toBeNull();
     });
   });
 });

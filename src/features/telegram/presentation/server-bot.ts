@@ -5,15 +5,27 @@ import type { Bot } from "grammy";
 import { getModel } from "@/features/agent/application/get-model";
 import { runOnboarding } from "@/features/agent/application/onboarding-agent";
 import { createServerOnboardingDeps } from "@/features/agent/presentation/onboard-route";
+import { RuleRepository } from "@/features/rules/data/rule-repository";
+import { ruleSnapshotFrom } from "@/features/rules/application/rule-snapshot";
+import { getCachedSources } from "@/features/treasury/application/server-dashboard";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
+import { draftVoteForRule } from "@/features/vote-drafts/application/server-vote-drafts";
 
-import { createAskThresh } from "../application/ask-thresh";
+import { createAskThresh, type HeldCoins } from "../application/ask-thresh";
+import { createCallbackHandler } from "../application/handle-callback";
+import { executeAction } from "../application/execute-action";
 import { createMessageHandler } from "../application/handle-message";
 import { TelegramRepository } from "../data/telegram-repository";
 import { readBotToken } from "../data/telegram-env";
 import { createChatLimiter } from "../domain/chat-limiter";
 import { createBot } from "./create-bot";
+
+/** The coins the treasury holds, read on the dashboard's own sources; null when holdings can't be read (devnet has none). */
+const heldCoins: HeldCoins = async (treasury) => {
+  const snapshot = await ruleSnapshotFrom(getCachedSources(treasury.address, treasury.network), { needsHistory: false });
+  return snapshot.holdings.status === "ok" ? new Set(snapshot.holdings.data.coins.map((c) => c.symbol)) : null;
+};
 
 /** The real bot: Neon, the real model and Solana and CoinGecko clients. Long polling runs it locally; a webhook route can wrap the same bot at deploy time. */
 export function createServerBot(): Bot {
@@ -24,8 +36,13 @@ export function createServerBot(): Bot {
   const ask = createAskThresh({
     run: runOnboarding,
     runInput: { deps: createServerOnboardingDeps(), model: () => getModel("fast") },
+    heldCoins,
   });
+  const executeDeps = { manage: { treasuries, rules: new RuleRepository(db) }, treasuries, draftVote: draftVoteForRule };
   return createBot(readBotToken(), {
-    build: (api, bot) => createMessageHandler({ bot, api, telegram, treasuries, ask, limiter, now: Date.now }),
+    build: (api, bot) => ({
+      message: createMessageHandler({ bot, api, telegram, treasuries, ask, limiter, now: Date.now }),
+      callback: createCallbackHandler({ api, telegram, treasuries, execute: (target, action) => executeAction(executeDeps, target, action), now: Date.now }),
+    }),
   });
 }

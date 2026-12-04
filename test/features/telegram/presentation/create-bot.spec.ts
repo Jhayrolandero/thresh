@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import type { ProposedAction } from "@/features/agent/domain/proposed-action";
+import { executeAction } from "@/features/telegram/application/execute-action";
+import { createCallbackHandler } from "@/features/telegram/application/handle-callback";
 import { createMessageHandler } from "@/features/telegram/application/handle-message";
 import { createChatLimiter } from "@/features/telegram/domain/chat-limiter";
 import { createBot } from "@/features/telegram/presentation/create-bot";
 
-import { HOOK_TIMEOUT_MS, T0, WALLET, testDatabase } from "../application/fakes";
+import { HOOK_TIMEOUT_MS, T0, WALLET, says, testDatabase } from "../application/fakes";
 
 const BOT_INFO = {
   id: 777,
@@ -27,6 +30,7 @@ describe("createBot (grammY with a fake Telegram API)", () => {
   let work: Promise<void>[];
   let bot: ReturnType<typeof createBot>;
   let answers: string[];
+  let proposal: ProposedAction | null;
 
   beforeAll(() => database.migrate(), HOOK_TIMEOUT_MS);
   beforeEach(async () => {
@@ -35,22 +39,32 @@ describe("createBot (grammY with a fake Telegram API)", () => {
     calls = [];
     work = [];
     answers = [];
+    proposal = null;
     bot = createBot("123:TEST-TOKEN", {
       botInfo: BOT_INFO as never,
-      build: (api, identity) =>
-        createMessageHandler({
+      build: (api, identity) => ({
+        message: createMessageHandler({
           bot: identity,
           api,
           telegram: database.telegram,
           treasuries: database.treasuries,
           ask: async ({ text, treasury }) => {
             answers.push(`${treasury.address}|${text}`);
-            return "It holds 3 coins.";
+            return proposal ? { text: "ignored", actions: [proposal], notes: [] } : says("It holds 3 coins.");
           },
           limiter: createChatLimiter({ now: () => T0 }),
           now: () => T0,
           background: (w) => work.push(w),
         }),
+        callback: createCallbackHandler({
+          api,
+          telegram: database.telegram,
+          treasuries: database.treasuries,
+          execute: (target, action) => executeAction({ manage: { treasuries: database.treasuries, rules: database.rules }, treasuries: database.treasuries, draftVote: async () => ({ status: "refused", reason: "not in this test" }) }, target, action),
+          now: () => T0,
+          background: (w) => work.push(w),
+        }),
+      }),
     });
     bot.api.config.use(async (_prev, method, payload) => {
       calls.push({ method, payload: payload as Record<string, unknown> });
@@ -115,5 +129,52 @@ describe("createBot (grammY with a fake Telegram API)", () => {
     await bot.handleUpdate(update({ chat: { id: 5, type: "private", first_name: "Maya" }, text: "/start" }, 2) as never);
     expect(calls).toHaveLength(1);
     expect(String(calls[0].payload.text)).toMatch(/Telegram groups/);
+  });
+
+  describe("proposals and taps", () => {
+    const admin = { id: 5, is_bot: false, first_name: "Maya", username: "maya" };
+
+    /** The bot's Telegram answers: Maya is the group's creator, a member is not. */
+    function answerTelegram(statuses: Record<number, string>) {
+      bot.api.config.use(async (_prev, method, payload) => {
+        calls.push({ method, payload: payload as Record<string, unknown> });
+        if (method === "getChatMember") return { ok: true, result: { status: statuses[(payload as { user_id: number }).user_id] ?? "member", user: admin } } as never;
+        if (method === "sendMessage") return { ok: true, result: { message_id: 901, date: 0, chat: supergroup } } as never;
+        return { ok: true, result: true } as never;
+      });
+    }
+
+    it("asks Telegram who is an admin, sends Save and Cancel as an inline keyboard, and edits the message on a tap", async () => {
+      answerTelegram({ 5: "creator" });
+      const treasury = await database.treasuries.get(WALLET, "mainnet");
+      await database.telegram.link({ treasuryId: treasury?.id ?? "", chatId: supergroup.id, chatTitle: "Studio team", now: new Date(T0) });
+      proposal = { kind: "rename", label: "Ops Squad" };
+      await bot.handleUpdate(update({ chat: supergroup, text: "@thresh_treasury_bot call this treasury Ops Squad", entities: [{ type: "mention", offset: 0, length: 20 }] }) as never);
+      await Promise.all(work);
+
+      const sent = calls.find((c) => c.method === "sendMessage" && c.payload.reply_markup);
+      expect(calls.find((c) => c.method === "getChatMember")?.payload).toMatchObject({ chat_id: supergroup.id, user_id: 5 });
+      const keyboard = (sent?.payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard;
+      expect(keyboard[0].map((b) => b.text)).toEqual(["Save", "Cancel"]);
+      expect(sent?.payload.parse_mode).toBeUndefined();
+
+      calls.length = 0;
+      await bot.handleUpdate({
+        update_id: 9,
+        callback_query: { id: "cb1", chat_instance: "x", from: admin, data: keyboard[0][0].callback_data, message: { message_id: 901, date: 0, chat: supergroup } },
+      } as never);
+      await Promise.all(work);
+
+      expect((await database.treasuries.get(WALLET, "mainnet"))?.label).toBe("Ops Squad");
+      const methods = calls.map((c) => c.method);
+      expect(methods).toEqual(["getChatMember", "answerCallbackQuery", "editMessageText"]);
+      expect(calls[2].payload).toMatchObject({ chat_id: supergroup.id, message_id: 901, text: 'Saved by @maya\nTreasury renamed to "Ops Squad"' });
+      expect(calls[2].payload.reply_markup).toBeUndefined();
+    });
+
+    it("a tap on a message the bot can no longer see just ends the spinner", async () => {
+      await bot.handleUpdate({ update_id: 10, callback_query: { id: "cb2", chat_instance: "x", from: admin, data: "ta:x:s" } } as never);
+      expect(calls.map((c) => c.method)).toEqual(["answerCallbackQuery"]);
+    });
   });
 });

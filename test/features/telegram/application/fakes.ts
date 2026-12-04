@@ -5,9 +5,13 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import * as schema from "@/features/treasury/data/db/schema";
 import { treasuries } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
+import { RuleRepository } from "@/features/rules/data/rule-repository";
 import { TelegramRepository } from "@/features/telegram/data/telegram-repository";
+import type { ProposedAction } from "@/features/agent/domain/proposed-action";
+import { interpretCompile } from "@/features/rules/application/compile-rule";
+import type { GroupAnswer } from "@/features/telegram/application/ask-thresh";
 import type { TelegramApi } from "@/features/telegram/application/handle-message";
-import type { IncomingMessage } from "@/features/telegram/domain/telegram-message";
+import type { IncomingCallback, IncomingMessage, Sender } from "@/features/telegram/domain/telegram-message";
 
 export const WALLET = "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2";
 export const BOT = { id: 777, username: "thresh_treasury_bot" };
@@ -22,6 +26,7 @@ export function testDatabase() {
   return {
     treasuries: new TreasuryRepository(db),
     telegram: new TelegramRepository(db),
+    rules: new RuleRepository(db),
     migrate: () => migrate(db, { migrationsFolder: "drizzle" }),
     reset: async () => {
       await db.delete(treasuries);
@@ -32,21 +37,71 @@ export function testDatabase() {
 
 export type Sent = { chatId: number; text: string; replyToMessageId?: number };
 
-/** A Telegram API that records what the bot sent. */
-export function fakeApi(): TelegramApi & { sent: Sent[]; typing: number[] } {
+/** What Thresh says when it proposes nothing. */
+export const says = (text: string): GroupAnswer => ({ text, actions: [], notes: [] });
+
+/** "keep at least 30% in stablecoins", compiled the way the agent's compile_rule does (no model). */
+export function stableRuleAction(): Extract<ProposedAction, { kind: "add_rule" }> {
+  const text = "keep at least 30% in stablecoins";
+  const result = interpretCompile(
+    { outcome: "rule", text, mode: "all", terms: [{ type: "metric", signal: "stable_share", op: ">=", threshold: 30 }] } as never,
+    { sourceText: text, heldCoins: null, swapTo: null },
+  );
+  if (result.status !== "compiled") throw new Error("fixture rule did not compile");
+  return { kind: "add_rule", text: result.text, check: result.check, preview: result.preview, note: result.note };
+}
+
+export const proposes = (...actions: ProposedAction[]): GroupAnswer => ({ text: "Here you go.", actions, notes: [] });
+
+export const ADMIN: Sender = { id: 501, username: "maya", name: "Maya" };
+export const OTHER_ADMIN: Sender = { id: 502, name: "Noor Ali" };
+export const MEMBER: Sender = { id: 600, username: "sam", name: "Sam" };
+
+export type SentWithButtons = { chatId: number; messageId: number; text: string; replyToMessageId?: number; save: string; cancel: string };
+export type Answered = { callbackId: string; text?: string; alert?: boolean };
+
+/** A Telegram API that records what the bot sent, edited and answered. Admins: ADMIN and OTHER_ADMIN, unless a test changes the set. */
+export function fakeApi() {
   const sent: Sent[] = [];
   const typing: number[] = [];
-  return {
-    sent,
-    typing,
+  const buttons: SentWithButtons[] = [];
+  const edits: { chatId: number; messageId: number; text: string }[] = [];
+  const answers: Answered[] = [];
+  const state = { admins: new Set([ADMIN.id, OTHER_ADMIN.id]), adminCheckFails: false, nextMessageId: 900 };
+  const api: TelegramApi = {
     async sendMessage(chatId, text, options) {
       sent.push({ chatId, text, replyToMessageId: options?.replyToMessageId });
+    },
+    async sendWithButtons(chatId, text, options) {
+      const messageId = state.nextMessageId++;
+      buttons.push({ chatId, messageId, text, replyToMessageId: options.replyToMessageId, save: options.save, cancel: options.cancel });
+      return messageId;
+    },
+    async editMessage(chatId, messageId, text) {
+      edits.push({ chatId, messageId, text });
+    },
+    async answerCallback(callbackId, text, options) {
+      answers.push({ callbackId, text, alert: options?.alert });
+    },
+    async isAdmin(_chatId, userId) {
+      if (state.adminCheckFails) throw new Error("Bad Request: not enough rights (secret detail)");
+      return state.admins.has(userId);
     },
     async sendTyping(chatId) {
       typing.push(chatId);
     },
   };
+  return Object.assign(api, { sent, typing, buttons, edits, answers, state });
 }
+
+export const tap = (data: string, from: Sender = ADMIN, over: Partial<IncomingCallback> = {}): IncomingCallback => ({
+  id: `cb-${data}-${from.id}`,
+  chatId: -1003141592653,
+  messageId: 900,
+  data,
+  from,
+  ...over,
+});
 
 export const groupMessage = (over: Partial<IncomingMessage>): IncomingMessage => ({
   chatId: -1003141592653,
@@ -55,6 +110,7 @@ export const groupMessage = (over: Partial<IncomingMessage>): IncomingMessage =>
   messageId: 42,
   text: "hello",
   entities: [],
+  from: ADMIN,
   ...over,
 });
 

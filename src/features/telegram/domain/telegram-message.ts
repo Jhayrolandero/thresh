@@ -1,6 +1,12 @@
 /** Just what the bot reads of a Telegram message: no grammY types, so a webhook can feed it too. */
 export type ChatKind = "private" | "group" | "supergroup" | "channel";
 
+/** Who sent a message or tapped a button. */
+export type Sender = { id: number; username?: string; name: string };
+
+/** "@maya" when they have a username, else the name they show. */
+export const senderLabel = (sender: Sender): string => (sender.username ? `@${sender.username}` : sender.name);
+
 export type MessageEntity = { type: string; offset: number; length: number; userId?: number };
 
 export type IncomingMessage = {
@@ -10,8 +16,21 @@ export type IncomingMessage = {
   messageId: number;
   text: string;
   entities: readonly MessageEntity[];
+  /** Who wrote it; absent for a message sent on behalf of a channel or the group itself. */
+  from?: Sender;
   /** The message this one answers, when it is a reply. */
   replyTo?: { fromUserId?: number; text?: string };
+};
+
+/** A tap on one of the bot's inline buttons. */
+export type IncomingCallback = {
+  /** Telegram's id for the tap: answered once, so the button stops spinning. */
+  id: string;
+  chatId: number;
+  /** The bot message the button is on. */
+  messageId: number;
+  data: string;
+  from: Sender;
 };
 
 export type BotIdentity = { id: number; username: string };

@@ -22,7 +22,8 @@ async function main() {
   await bot.start({
     // Messages sent while the bot was off are stale: answering them would spend agent calls on old questions.
     drop_pending_updates: true,
-    allowed_updates: ["message"],
+    // Taps on the Save and Cancel buttons of a proposed change arrive as callback queries.
+    allowed_updates: ["message", "callback_query"],
     onStart: (info) => console.log(`polling as @${info.username}`),
   });
 }

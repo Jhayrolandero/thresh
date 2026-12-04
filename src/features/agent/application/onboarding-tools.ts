@@ -5,6 +5,7 @@ import { COMPILE_RULE_DESCRIPTION, compileRuleInput } from "@/features/rules/app
 import { SOLANA_NETWORKS, type AccountInspection } from "@/features/treasury/domain/solana-account";
 
 import { DEVNET_HOLDINGS_LINE } from "../domain/onboarding-copy";
+import { RULE_CHANGES } from "../domain/proposed-action";
 import { isRefusal, type OnboardingSession } from "./onboarding-session";
 
 const LAMPORTS_PER_SOL = 1_000_000_000;
@@ -81,6 +82,7 @@ export function createOnboardingTools(session: OnboardingSession) {
 
     ...(session.canDraftVotes ? voteTools(session) : {}),
     ...(session.canRename ? renameTools(session) : {}),
+    ...(session.proposing && session.canDraftVotes ? changeRuleTools(session) : {}),
 
     get_holdings: tool({
       description: "Count and total USD value of coins, from CoinGecko. Call it in the same step as inspect_solana_account, with the same candidate address: it waits for the inspection, then reads a wallet's own balances or a squads_multisig's vault balances (the result's address is the one read). Other kinds, and devnet (CoinGecko has no devnet data), return \"skipped\", which is expected.",
@@ -90,12 +92,16 @@ export function createOnboardingTools(session: OnboardingSession) {
   };
 }
 
+/** What the group chat's tools say about themselves: they record a proposal; an admin's Save does the rest. */
+const PROPOSE_ONLY = " In this group chat it changes nothing by itself: it records a proposal that an admin confirms with a Save button, so never say it was done.";
+
 /** Naming a watched treasury, when the user asks ("call this treasury Ops Squad"). */
 function renameTools(session: OnboardingSession) {
   return {
     rename_treasury: tool({
       description:
-        "Renames a treasury the user already watches. Call it only when the user asked to name or rename a treasury, once, with an address the user wrote (the treasury's vault or its Squads multisig) and the name exactly as the user gave it, 1 to 60 characters; never invent or improve a name. A treasury that is not watched yet returns not_watched: say nothing was renamed, and that they can rename it once they watch it. Say only what the tool returned.",
+        "Renames a treasury the user already watches. Call it only when the user asked to name or rename a treasury, once, with an address the user wrote (the treasury's vault or its Squads multisig) and the name exactly as the user gave it, 1 to 60 characters; never invent or improve a name. A treasury that is not watched yet returns not_watched: say nothing was renamed, and that they can rename it once they watch it. Say only what the tool returned." +
+        (session.proposing ? PROPOSE_ONLY : ""),
       inputSchema: z.object({ address: addressInput, name: z.string().describe("The new name, in the user's own words.") }),
       execute: ({ address, name }) => safely(() => session.rename(address, name)),
     }),
@@ -114,9 +120,25 @@ function voteTools(session: OnboardingSession) {
 
     draft_vote: tool({
       description:
-        "Drafts a Squads vote for one broken rule: a proposal members vote on in Squads, with the reason as a memo. On devnet it is a stand-in SOL transfer out of the vault; on mainnet a Jupiter swap inside the vault (money stays in the Squad; approving it trades real funds), or memo-only when no swap fits. Thresh can't approve or execute it. Call it only when the user asked for a vote, once, with an id list_rules returned in this turn. It refuses where Thresh isn't a propose-only member of the Squads, or for a rule that isn't broken; it returns the open vote instead of a second one.",
+        "Drafts a Squads vote for one broken rule: a proposal members vote on in Squads, with the reason as a memo. On devnet it is a stand-in SOL transfer out of the vault; on mainnet a Jupiter swap inside the vault (money stays in the Squad; approving it trades real funds), or memo-only when no swap fits. Thresh can't approve or execute it. Call it only when the user asked for a vote, once, with an id list_rules returned in this turn. It refuses where Thresh isn't a propose-only member of the Squads, or for a rule that isn't broken; it returns the open vote instead of a second one." +
+        (session.proposing ? PROPOSE_ONLY : ""),
       inputSchema: z.object({ ruleId: z.string().describe("A rule id from list_rules in this turn.") }),
       execute: ({ ruleId }) => safely(() => session.draftVote(ruleId)),
+    }),
+  };
+}
+
+/** Group chat only: pause, resume or delete a rule. Proposes; an admin's Save does it. */
+function changeRuleTools(session: OnboardingSession) {
+  return {
+    change_rule: tool({
+      description:
+        "Proposes pausing, resuming or deleting one rule of the treasury. Call it only when a member asked for that, once per rule, with an id list_rules returned in this turn (call list_rules first; if it is unclear which rule they mean, ask instead of calling this)." + PROPOSE_ONLY,
+      inputSchema: z.object({
+        ruleId: z.string().describe("A rule id from list_rules in this turn."),
+        change: z.enum(RULE_CHANGES).describe('"pause" turns a rule off, "resume" turns it back on, "delete" removes it.'),
+      }),
+      execute: ({ ruleId, change }) => safely(() => session.changeRule(ruleId, change)),
     }),
   };
 }
