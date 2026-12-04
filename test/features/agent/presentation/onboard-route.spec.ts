@@ -11,6 +11,7 @@ import { fakeRpc } from "../../treasury/data/solana/fake-rpc";
 import { failingModel, scriptedModel } from "../application/scripted-model";
 
 const PYTH_MULTISIG = "F2iVtu542e6BxB2eu224d2jyQ3CCG9zTZvkzMokfDdeW";
+const MEMBER = "EtY4VmhXo66kgqJm9fRtEca1aPxGgiTpCjP2CY4ciz8F";
 
 function deps(): OnboardingDeps {
   const rpc = (files: string[]) => createSolanaRpc({ url: "https://rpc.test", fetch: fakeRpc(files).fetch });
@@ -160,5 +161,60 @@ describe("onboard route handler", () => {
     const handler = createOnboardHandler({ deps, model: () => failingModel() });
     const response = await handler(new Request("http://localhost/api/onboard", { method: "POST", body: "{}" }));
     expect(response.status).toBe(400);
+  });
+
+  it("tells the page whether this visitor may watch what was found, from the session's wallet", async () => {
+    const asked: (string | null)[] = [];
+    const model = () =>
+      scriptedModel([
+        [{ tool: "extract_candidates", input: {} }],
+        [{ tool: "inspect_solana_account", input: { address: PYTH_MULTISIG, network: "mainnet" } }],
+        "A Squads multisig, 6 of 8.",
+      ]);
+    const handler = (wallet: string | null) =>
+      createOnboardHandler({
+        deps,
+        model,
+        wallet: () => wallet,
+        canWatch: async (w, watch) => {
+          asked.push(w);
+          expect(watch).toMatchObject({ address: "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2", kind: "squads_vault", multisigAddress: PYTH_MULTISIG });
+          return w === MEMBER;
+        },
+      });
+    const access = (message: OnboardUIMessage) => message.parts.find((p) => p.type === "data-access");
+
+    const member = await send(handler(MEMBER), PYTH_MULTISIG);
+    expect(access(member)).toMatchObject({ data: { canWatch: true, loggedIn: true } });
+    const stranger = await send(handler(null), PYTH_MULTISIG);
+    expect(access(stranger)).toMatchObject({ data: { canWatch: false, loggedIn: false } });
+    expect(asked).toEqual([MEMBER, null]);
+  });
+
+  it("no edit-rights check wired: no Watch for anyone", async () => {
+    const model = scriptedModel([
+      [{ tool: "extract_candidates", input: {} }],
+      [{ tool: "inspect_solana_account", input: { address: PYTH_MULTISIG, network: "mainnet" } }],
+      "A Squads multisig, 6 of 8.",
+    ]);
+    const message = await send(createOnboardHandler({ deps, model: () => model }), PYTH_MULTISIG);
+    expect(message.parts.find((p) => p.type === "data-access")).toMatchObject({ data: { canWatch: false, loggedIn: false } });
+  });
+
+  it("find my Squads: the data-squads part carries what the search found, for the logged-in wallet only", async () => {
+    const seen: (string | null)[] = [];
+    const squadsDeps = (wallet: string | null): OnboardingDeps => {
+      seen.push(wallet);
+      return {
+        ...deps(),
+        wallet,
+        squads: { search: async () => ({ squads: [], complete: true }), watched: async () => [] },
+      };
+    };
+    const model = scriptedModel([[{ tool: "find_my_squads", input: {} }]]);
+    const message = await send(createOnboardHandler({ deps: squadsDeps, model: () => model, wallet: () => MEMBER }), "find my squads");
+    expect(seen).toEqual([MEMBER]);
+    expect(message.parts.find((p) => p.type === "data-squads")).toMatchObject({ data: { status: "found", wallet: MEMBER, complete: true, squads: [] } });
+    expect(message.parts.find((p) => p.type === "data-access")).toBeUndefined();
   });
 });

@@ -8,6 +8,8 @@ import { BTN_DEFAULT, BTN_PRIMARY } from "@/features/rules/presentation/buttons"
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import { cn } from "@/lib/utils";
 
+import { EditLockedNote } from "@/features/auth/presentation/edit-locked-note";
+
 import { issueLinkCodeAction } from "./actions";
 import { BannerCard } from "./banner-card";
 import { TelegramIcon } from "./telegram-icon";
@@ -28,7 +30,32 @@ export function formatCountdown(ms: number): string {
  * one-time code; "/link <code>" with Copy and a live countdown is the fallback.
  * A fresh code is requested when the banner opens and when the last one ran out.
  */
-export function LinkBanner({ address, network }: { address: string; network: SolanaNetwork }) {
+export function LinkBanner({ address, network, canEdit, loggedIn }: { address: string; network: SolanaNetwork; canEdit: boolean; loggedIn: boolean }) {
+  // A /link code is issued to a member only (brief): others see why, and no code is asked for.
+  if (!canEdit) {
+    return (
+      <BannerCard state="locked">
+        <BannerIntro />
+        <EditLockedNote loggedIn={loggedIn} />
+      </BannerCard>
+    );
+  }
+  return <CodeBanner address={address} network={network} />;
+}
+
+function BannerIntro() {
+  return (
+    <>
+      <span className="font-mono text-[11px] tracking-[0.08em] text-accent-text uppercase">Telegram</span>
+      <h2 className="text-[22px] font-semibold tracking-[-0.015em]">Get alerts in your Telegram group</h2>
+      <p className="max-w-[560px] text-[14.5px] text-muted-foreground">
+        The agent posts payments out, big price moves and broken rules to your group. Anyone in the group can ask it questions. It still can&apos;t move money.
+      </p>
+    </>
+  );
+}
+
+function CodeBanner({ address, network }: { address: string; network: SolanaNetwork }) {
   const router = useRouter();
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [now, setNow] = useState(() => Date.now());
@@ -79,11 +106,7 @@ export function LinkBanner({ address, network }: { address: string; network: Sol
 
   return (
     <BannerCard state={phase.kind === "ready" ? (expired ? "expired" : "ready") : phase.kind}>
-      <span className="font-mono text-[11px] tracking-[0.08em] text-accent-text uppercase">Telegram</span>
-      <h2 className="text-[22px] font-semibold tracking-[-0.015em]">Get alerts in your Telegram group</h2>
-      <p className="max-w-[560px] text-[14.5px] text-muted-foreground">
-        The agent posts payments out, big price moves and broken rules to your group. Anyone in the group can ask it questions. It still can&apos;t move money.
-      </p>
+      <BannerIntro />
 
       <div className="flex flex-wrap items-center gap-3.5">
         {code && !expired ? (

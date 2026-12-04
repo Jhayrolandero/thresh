@@ -1,0 +1,45 @@
+"use client";
+
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+
+import { ConnectWalletDialog } from "./connect-wallet-dialog";
+
+type WalletLogin = {
+  /** Opens the Connect wallet dialog; `then` runs after a successful login (the page has refreshed). */
+  open: (then?: () => void) => void;
+};
+
+const WalletLoginContext = createContext<WalletLogin | null>(null);
+
+/** One Connect wallet dialog for the whole app: the header, the chat and the treasury pages open it. */
+export function WalletLoginProvider({ children }: { children: ReactNode }) {
+  const router = useRouter();
+  const [isOpen, setOpen] = useState(false);
+  const after = useRef<(() => void) | undefined>(undefined);
+  const open = useCallback((then?: () => void) => {
+    after.current = then;
+    setOpen(true);
+  }, []);
+  const close = useCallback(() => setOpen(false), []);
+  const loggedIn = useCallback(() => {
+    setOpen(false);
+    // The header, sidebar and edit controls are read on the server per request.
+    router.refresh();
+    after.current?.();
+    after.current = undefined;
+  }, [router]);
+  const value = useMemo(() => ({ open }), [open]);
+  return (
+    <WalletLoginContext.Provider value={value}>
+      {children}
+      {isOpen && <ConnectWalletDialog onClose={close} onLoggedIn={loggedIn} />}
+    </WalletLoginContext.Provider>
+  );
+}
+
+export function useWalletLogin(): WalletLogin {
+  const value = useContext(WalletLoginContext);
+  if (!value) throw new Error("useWalletLogin needs a WalletLoginProvider");
+  return value;
+}

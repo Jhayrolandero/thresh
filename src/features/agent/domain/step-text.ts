@@ -11,6 +11,7 @@ export const STEP_LABELS: Record<OnboardToolName, string> = {
   inspect_solana_account: "Reading the account",
   squads_activity: "Checking for Squads activity",
   get_holdings: "Reading the balances",
+  find_my_squads: "Reading your wallet",
 };
 
 const LAMPORTS_PER_SOL = 1_000_000_000;
@@ -75,4 +76,10 @@ export function describeFailure(tool: OnboardToolName, reason: FailureReason): s
   if (reason === "rate_limited") return "rate limited, try again";
   if (reason === "timed_out") return "ran out of time";
   return tool === "get_holdings" ? "CoinGecko didn't answer" : "Solana didn't answer";
+}
+
+/** The wallet row of a find_my_squads turn: "member of 3 Squads". */
+export function describeMemberSquads(count: number, complete: boolean): string {
+  const found = `member of ${count} ${count === 1 ? "Squad" : "Squads"}`;
+  return complete ? found : `${found} · some reads failed`;
 }

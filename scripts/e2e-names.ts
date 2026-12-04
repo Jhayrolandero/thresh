@@ -1,7 +1,9 @@
 /**
  * End-to-end check of treasury names in headless Chrome (the system Chrome, driven by
  * playwright-core), against a running dev server and the real database:
- *   1. a known public treasury (Jito Foundation) is named by default in the sidebar and header
+ *   0. logged out, the name is plain text: renaming is a change, only a member may
+ *   1. logged in as the member of the devnet test Squad (E2E_SQUAD_MULTISIG, a real signature with the
+ *      e2e key), its vault is listed under "Your treasuries" and the header name is a button
  *   2. click the header name, type a new one, Enter: header and sidebar show it, and it survives a reload
  *   3. Esc cancels; an empty name is refused with a message and nothing is saved
  * Finally restores the treasury: its old label, or removed when this run had to watch it.
@@ -19,8 +21,9 @@ import { chromium, type Page } from "playwright-core";
 
 import * as schema from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
-import { JITO_VAULT } from "@/features/treasury/domain/public-treasuries";
-import { defaultLabel, fallbackLabel } from "@/features/treasury/domain/treasury-label";
+import { defaultLabel } from "@/features/treasury/domain/treasury-label";
+
+import { e2eSquad, logInAs } from "./e2e-wallet";
 
 config({ quiet: true });
 
@@ -46,20 +49,30 @@ async function shot(page: Page, name: string) {
 }
 
 const title = (page: Page) => page.getByRole("heading", { level: 1 }).first();
-const sidebarLink = (page: Page, name: string | RegExp) => page.getByRole("list", { name: "Watched treasuries" }).getByRole("link", { name });
+const sidebarLink = (page: Page, name: string | RegExp) => page.getByRole("list", { name: "Your treasuries" }).getByRole("link", { name });
+const { vault, member } = e2eSquad();
+const treasuryUrl = () => new URL(`/t/${vault}?network=devnet`, baseUrl).href;
 
 async function open(page: Page) {
-  await page.goto(new URL(`/t/${JITO_VAULT}`, baseUrl).href, { waitUntil: "domcontentloaded" });
+  await page.goto(treasuryUrl(), { waitUntil: "domcontentloaded" });
   await title(page).getByRole("button").waitFor({ timeout: PAGE_TIMEOUT_MS });
 }
 
-async function run(page: Page, expectKnown: boolean) {
-  // 1. The known name is the default.
+/** Logged out: the name shows, but it is not a button. */
+async function loggedOut(page: Page) {
+  await page.goto(treasuryUrl(), { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => (document.querySelector("h1")?.textContent ?? "").trim().length > 0, undefined, { timeout: PAGE_TIMEOUT_MS });
+  await page.waitForTimeout(1500);
+  if (await title(page).getByRole("button").count()) fail("logged out: the name can be edited");
+  console.log(`ok  logged out: "${await title(page).innerText()}" is not editable`);
+}
+
+async function run(page: Page) {
+  // 1. Logged in as a member: the name is a button, the treasury is listed as theirs.
   await open(page);
   const initial = await title(page).innerText();
-  // Skipped when someone had already renamed this treasury: then the name is theirs.
-  if (expectKnown && initial !== "Jito Foundation") fail(`a known treasury should be named "Jito Foundation", got "${initial}"`);
-  console.log(`ok  header shows "${initial}"${expectKnown ? " (the known name)" : ""}`);
+  await sidebarLink(page, /./).first().waitFor({ timeout: PAGE_TIMEOUT_MS });
+  console.log(`ok  header shows "${initial}"; listed under Your treasuries`);
   await shot(page, "1-default-name");
 
   // 2. Rename in place.
@@ -100,19 +113,23 @@ async function main() {
   const url = process.env.DATABASE_URL?.trim();
   if (!url) fail("DATABASE_URL is not set");
   const repo = new TreasuryRepository(drizzle(neon(url), { schema }));
-  const before = await repo.get(JITO_VAULT, "mainnet");
-  if (!before) await repo.watch({ address: JITO_VAULT, network: "mainnet", kind: "wallet", label: defaultLabel(JITO_VAULT) });
+  const { multisig } = e2eSquad();
+  const before = await repo.get(vault, "devnet");
+  if (!before) await repo.watch({ address: vault, network: "devnet", kind: "squads_vault", multisigAddress: multisig, label: defaultLabel(vault) });
 
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || DEFAULT_CHROME, headless: true });
   try {
     const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
-    await run(await context.newPage(), !before || before.label === null || before.label === fallbackLabel(JITO_VAULT));
+    const page = await context.newPage();
+    await loggedOut(page);
+    await logInAs(context, baseUrl, member);
+    await run(page);
     await context.close();
   } finally {
     await browser.close();
     // Restore: the old label, or the row removed when this run created it.
-    if (before) await repo.setLabel(JITO_VAULT, "mainnet", before.label ?? defaultLabel(JITO_VAULT));
-    else await repo.remove(JITO_VAULT, "mainnet");
+    if (before) await repo.setLabel(vault, "devnet", before.label ?? defaultLabel(vault));
+    else await repo.remove(vault, "devnet");
     console.log(before ? `restored label "${before.label}"` : "removed the test treasury");
   }
   console.log("e2e:names passed");

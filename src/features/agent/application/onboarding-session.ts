@@ -13,9 +13,15 @@ import { LABEL_RULE_TEXT, LabelInputError, type RenameOutcome } from "@/features
 import { parseLabel } from "@/features/treasury/domain/treasury-label";
 import type { GroupScope } from "./onboarding-prompt";
 import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors";
+import { EditRefusedError } from "@/features/auth/domain/edit-rights";
+import type { MemberSquadSearch } from "@/features/treasury/data/solana/member-squads";
+import { deriveSquadsVault } from "@/features/treasury/data/solana/squads";
+import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
+import { squadRole } from "@/features/treasury/domain/squad-role";
 import type { ChatRule, DraftOutcome } from "@/features/vote-drafts/domain/vote-draft";
 
 import { classifyOnboarding, undecidedReason, type Classification, type UndecidedReason } from "../domain/classify-onboarding";
+import type { ChatSquad, SquadsOutcome } from "../domain/member-squads";
 import type { OnboardStep, OnboardToolName } from "../domain/onboarding";
 import { DEVNET_HOLDINGS_LINE, THRESH_WALLET_LINE } from "../domain/onboarding-copy";
 import { MAX_PROPOSED_ACTIONS, type ProposedAction, type RuleChange } from "../domain/proposed-action";
@@ -27,6 +33,7 @@ import {
   describeFailure,
   describeHoldings,
   describeInspection,
+  describeMemberSquads,
 } from "../domain/step-text";
 
 /** Squads votes from chat (vote-drafts feature): rules at an address, and a draft for one of them. */
@@ -44,6 +51,15 @@ export type RenameChatDep = (address: string, label: string) => Promise<RenameOu
 /** A treasury renamed this turn. */
 export type ChatRename = { label: string; networks: SolanaNetwork[] };
 
+/** "Find my Squads" (find_my_squads): the search on chain, and which of the vaults are watched already. */
+export type SquadsChatDeps = {
+  search(network: SolanaNetwork, wallet: string, signal: AbortSignal): Promise<MemberSquadSearch>;
+  watched(vaults: { address: string; network: SolanaNetwork }[]): Promise<{ address: string; network: SolanaNetwork; label: string | null }[]>;
+};
+
+/** The search runs past the model's deadline (the public RPC is slow: ~25-30 s seen 2026-12-04), up to this. */
+export const SQUADS_SEARCH_TIMEOUT_MS = 60_000;
+
 export type OnboardingDeps = {
   rpc: Record<SolanaNetwork, SolanaRpc>;
   /** Thresh's own wallet addresses (public halves only): never a treasury, never inspected. */
@@ -56,6 +72,10 @@ export type OnboardingDeps = {
   getHoldings: (address: string, signal: AbortSignal) => Promise<HoldingsSummary>;
   /** Resolves the token a rule's swap action names (CoinGecko); without it such a rule is refused with the reason. */
   resolveToken?: TokenResolver;
+  /** The logged-in wallet (from the session cookie, never from a message): find_my_squads reads it. */
+  wallet?: string | null;
+  /** Without it the chat has no find_my_squads tool. */
+  squads?: SquadsChatDeps;
   now?: () => number;
 };
 
@@ -117,8 +137,14 @@ export function createOnboardingSession(
    * only record a proposal for this treasury; the caller runs it after an admin confirms.
    */
   proposing?: GroupScope,
+  options: {
+    /** The caller going away: also stops a Squads search, which outlives the run's own deadline. */
+    callerSignal?: AbortSignal;
+    squadsTimeoutMs?: number;
+  } = {},
 ) {
   const now = deps.now ?? Date.now;
+  let squadsRun: Promise<SquadsOutcome> | null = null;
   const candidates = extractCandidates(texts.latest);
   const allowed = new Set([...candidates, ...(texts.earlier ?? []).flatMap(extractCandidates)].map((c) => c.address));
   const own: ReadonlySet<string> = deps.threshWallets ?? new Set();
@@ -158,21 +184,22 @@ export function createOnboardingSession(
     onStep(step);
   }
 
-  /** Runs once per id; emits running, then done or failed. */
+  /** Runs once per id; emits running, then done or failed. `stopOn` cuts it short (the run's signal by default). */
   function track<T>(
     row: { id: string; tool: OnboardToolName; target?: string; by: By; dataSource?: OnboardStep["dataSource"] },
     run: () => Promise<T>,
     describe: (value: T) => string,
+    stopOn: AbortSignal = signal,
   ): Promise<T> {
     const existing = runs.get(row.id);
     if (existing) return existing as Promise<T>;
-    if (signal.aborted) return Promise.reject(new OnboardingStoppedError());
+    if (stopOn.aborted) return Promise.reject(new OnboardingStoppedError());
 
     const startedAt = now();
     const base = { ...row, label: STEP_LABELS[row.tool] };
     emit({ ...base, status: "running" });
     // Raced against the signal: a dependency that ignores it still cannot hold the run.
-    const promise = untilStopped(run(), signal).then(
+    const promise = untilStopped(run(), stopOn).then(
       (value) => {
         emit({ ...base, status: "done", detail: describe(value), ms: now() - startedAt });
         return value;
@@ -368,6 +395,7 @@ export function createOnboardingSession(
     try {
       outcome = await deps.votes.draft(rule.treasury, ruleId);
     } catch (error) {
+      if (error instanceof EditRefusedError) return { status: "refused", reason: error.message };
       return { error: error instanceof DraftTransactionError ? `Drafting failed on ${rule.treasury.network}: ${error.message}` : "Drafting failed (network or database). Do not say a vote exists." };
     }
     if (outcome.status === "refused") return { status: "refused", reason: outcome.reason };
@@ -403,6 +431,7 @@ export function createOnboardingSession(
     try {
       outcome = await renameDep(address, label);
     } catch (error) {
+      if (error instanceof EditRefusedError) return { refused: error.message };
       return { error: error instanceof LabelInputError ? error.message : "Renaming failed (network or database). Do not say it was renamed." };
     }
     if (outcome.status === "not_watched") return { status: "not_watched", reason: "No treasury is watched at this address yet, so nothing was renamed. The user can rename it after they start watching it." };
@@ -431,6 +460,94 @@ export function createOnboardingSession(
   }
 
   /**
+   * find_my_squads: starts the search for the logged-in wallet's Squads (once per turn) and returns
+   * at once; the run waits for it after the model is done (squadsOutcome), on its own deadline, since
+   * the public RPC can take longer than the model's. Nobody logged in: nothing is read.
+   */
+  function findMySquads(by: By) {
+    if (!deps.squads) return { refused: "Finding your Squads isn't available here." };
+    const wallet = deps.wallet ?? null;
+    squadsRun ??= wallet ? searchSquads(deps.squads, wallet, by) : Promise.resolve<SquadsOutcome>({ status: "login_required" });
+    return wallet
+      ? { status: "searching", note: "The page shows the Squads as cards to pick from when the search ends. Write nothing more." }
+      : { status: "login_required", note: "Nobody is logged in: the page shows a Connect wallet button. Write nothing more." };
+  }
+
+  async function searchSquads(squads: SquadsChatDeps, wallet: string, by: By): Promise<SquadsOutcome> {
+    const stop = AbortSignal.any([
+      AbortSignal.timeout(options.squadsTimeoutMs ?? SQUADS_SEARCH_TIMEOUT_MS),
+      ...(options.callerSignal ? [options.callerSignal] : []),
+    ]);
+    let found: { squads: MemberSquadSearch["squads"]; complete: boolean };
+    try {
+      found = await track(
+        { id: "squads:wallet", tool: "find_my_squads", target: shortenAddress(wallet), by },
+        async () => {
+          const results = await Promise.all(
+            SOLANA_NETWORKS.map((network) => squads.search(network, wallet, stop).catch(() => ({ squads: [], complete: false }))),
+          );
+          return { squads: results.flatMap((r) => r.squads), complete: results.every((r) => r.complete) };
+        },
+        (r) => describeMemberSquads(r.squads.length, r.complete),
+        stop,
+      );
+    } catch {
+      return { status: "found", wallet, complete: false, squads: [] };
+    }
+    if (found.squads.length === 0) return { status: "found", wallet, complete: found.complete, squads: [] };
+
+    const cards = found.squads.map((s) => ({ ...s, vault: deriveSquadsVault(s.multisig) }));
+    const [watched, holdings] = await Promise.all([
+      squads.watched(cards.map((c) => ({ address: c.vault, network: c.network }))).catch(() => []),
+      vaultHoldings(cards, by, stop),
+    ]);
+    const squadsFound: ChatSquad[] = cards.map((c) => {
+      const row = watched.find((w) => w.address === c.vault && w.network === c.network);
+      return {
+        multisig: c.multisig,
+        vault: c.vault,
+        network: c.network,
+        threshold: c.threshold,
+        voters: c.voterCount,
+        role: squadRole(c.permissions),
+        label: row?.label ?? null,
+        watched: row !== undefined,
+        holdings: holdings.get(`${c.network}:${c.vault}`) ?? { status: "failed" },
+      };
+    });
+    return { status: "found", wallet, complete: found.complete, squads: squadsFound };
+  }
+
+  /** Value and coin count of each mainnet vault (CoinGecko), one row for all of them; devnet vaults have no CoinGecko data. */
+  async function vaultHoldings(cards: { vault: string; network: SolanaNetwork }[], by: By, stop: AbortSignal): Promise<Map<string, ChatSquad["holdings"]>> {
+    const result = new Map<string, ChatSquad["holdings"]>();
+    for (const c of cards) if (c.network !== "mainnet") result.set(`${c.network}:${c.vault}`, { status: "devnet" });
+    const mainnet = cards.filter((c) => c.network === "mainnet");
+    const plural = (n: number) => `${n} ${n === 1 ? "vault" : "vaults"}`;
+    if (mainnet.length === 0) {
+      await track({ id: "squads:balances", tool: "get_holdings", target: plural(cards.length), by }, async () => null, () => DEVNET_HOLDINGS_LINE, stop).catch(() => {});
+      return result;
+    }
+    await track(
+      { id: "squads:balances", tool: "get_holdings", target: plural(cards.length), by, dataSource: "coingecko" },
+      () =>
+        Promise.all(
+          mainnet.map(async (c) => {
+            try {
+              const summary = await deps.getHoldings(c.vault, stop);
+              result.set(`mainnet:${c.vault}`, { status: "ok", valueUsd: summary.totalValueUsd, coinCount: summary.holdingCount });
+            } catch {
+              result.set(`mainnet:${c.vault}`, { status: "failed" });
+            }
+          }),
+        ),
+      () => "priced by CoinGecko",
+      stop,
+    ).catch(() => {});
+    return result;
+  }
+
+  /**
    * What the kind is decided for: the latest message's addresses; when it has
    * none, the addresses the model tried to look at this turn (an earlier
    * one), including lookups that failed.
@@ -444,6 +561,13 @@ export function createOnboardingSession(
     candidates,
     /** True when the user wrote any address in the conversation: the tools have something to work on. */
     hasAddresses: allowed.size > 0,
+    /** The find_my_squads tool exists only when the server wired the search (never in a group chat). */
+    canFindSquads: deps.squads !== undefined && proposing === undefined,
+    findMySquads,
+    /** True once find_my_squads ran this turn. */
+    squadsRequested: () => squadsRun !== null,
+    /** The Squads found (or "log in first"), once the search ends; null when find_my_squads was not called. */
+    squadsOutcome: (): Promise<SquadsOutcome | null> => squadsRun ?? Promise.resolve(null),
     extract,
     inspect,
     activity,

@@ -1,6 +1,9 @@
 /**
  * End-to-end check of the Telegram banner on the Alerts tab in headless
- * Chrome, against a running server and the real database. It uses the real
+ * Chrome, against a running server and the real database, on the devnet test
+ * Squad's vault (E2E_SQUAD_MULTISIG). Logged out, the banner offers no code (making
+ * one is a change: only a member may); then it logs in as the Squad's member (a real
+ * signature with the e2e key) and uses the real
  * link flow with a fake Telegram: the page issues a code, the message handler
  * (the bot's own) receives "/link <code>" from a made-up group, and the page
  * flips to "Linked to ...". Then Unlink takes it back. Asserts:
@@ -41,7 +44,9 @@ import type { IncomingCallback, IncomingMessage, Sender } from "@/features/teleg
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { linkCodes, telegramActions, telegramLinks } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
-import { JITO_VAULT } from "@/features/treasury/domain/public-treasuries";
+import { defaultLabel } from "@/features/treasury/domain/treasury-label";
+
+import { e2eSquad, logInAs } from "./e2e-wallet";
 
 config({ quiet: true });
 
@@ -261,11 +266,12 @@ async function main() {
     console.log(`  FAIL ${message}`);
   };
 
-  const existing = await treasuries.get(JITO_VAULT, "mainnet");
-  const treasury = existing ?? (await treasuries.watch({ address: JITO_VAULT, network: "mainnet", kind: "wallet", label: "Jito Foundation (fixture)" }));
+  const { multisig, vault, member } = e2eSquad();
+  const existing = await treasuries.get(vault, "devnet");
+  const treasury = existing ?? (await treasuries.watch({ address: vault, network: "devnet", kind: "squads_vault", multisigAddress: multisig, label: defaultLabel(vault) }));
   // A group the treasury was really linked to is put back at the end (a treasury has one link).
   const jitoLink = await telegram.findByTreasury(treasury.id);
-  console.log(`groups linked in this database: ${(await db.select().from(telegramLinks)).length}; the Jito treasury ${jitoLink ? "had a link (restored at the end)" : "had none"}`);
+  console.log(`groups linked in this database: ${(await db.select().from(telegramLinks)).length}; the e2e treasury ${jitoLink ? "had a link (restored at the end)" : "had none"}`);
   await telegram.unlink(treasury.id);
 
   // The bot's own handler, with a fake Telegram: what it would send is kept here.
@@ -291,8 +297,17 @@ async function main() {
       if (message.type() === "error") pageErrors.push(`console: ${message.text().split("\n")[0].slice(0, 160)}`);
     });
 
-    console.log("unlinked");
-    await page.goto(new URL(`/t/${JITO_VAULT}/alerts`, baseUrl).href, { waitUntil: "domcontentloaded" });
+    const alertsTab = new URL(`/t/${vault}/alerts?network=devnet`, baseUrl).href;
+    console.log("logged out");
+    await page.goto(alertsTab, { waitUntil: "domcontentloaded" });
+    await banner(page, "locked").waitFor({ timeout: BANNER_TIMEOUT_MS });
+    if (await page.getByTestId("link-code").count()) fail("logged out: a link code is shown");
+    console.log(`  ${(await banner(page, "locked").innerText()).replace(/\s+/g, " ")}`);
+    await shot(page, "alerts-logged-out");
+
+    console.log("unlinked (logged in as the member)");
+    await logInAs(context, baseUrl, member);
+    await page.goto(alertsTab, { waitUntil: "domcontentloaded" });
     await banner(page, "ready").waitFor({ timeout: BANNER_TIMEOUT_MS });
     const command = (await page.getByTestId("link-code").innerText()).trim();
     const code = command.replace("/link ", "");
@@ -350,7 +365,7 @@ async function main() {
     // Leave the database as found: no fixture link, no leftover codes, no fixture treasury.
     await telegram.unlink(treasury.id);
     await db.delete(linkCodes).where(eq(linkCodes.treasuryId, treasury.id));
-    if (!existing) await treasuries.remove(JITO_VAULT, "mainnet");
+    if (!existing) await treasuries.remove(treasury.address, "devnet");
     else if (jitoLink) await telegram.link({ treasuryId: treasury.id, chatId: jitoLink.chatId, chatTitle: jitoLink.chatTitle, now: jitoLink.linkedAt });
   }
   if (problems.length) throw new Error(`\n  ${problems.join("\n  ")}`);

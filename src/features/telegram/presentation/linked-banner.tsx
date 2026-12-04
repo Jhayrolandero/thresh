@@ -9,6 +9,8 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import { unlinkTelegramAction } from "./actions";
 import { cn } from "@/lib/utils";
 
+import { EditLockedNote } from "@/features/auth/presentation/edit-locked-note";
+
 import { BannerCard } from "./banner-card";
 import { TelegramIcon } from "./telegram-icon";
 
@@ -18,11 +20,16 @@ export function LinkedBanner({
   network,
   chatTitle,
   botUsername,
+  canEdit,
+  loggedIn,
 }: {
   address: string;
   network: SolanaNetwork;
   chatTitle: string;
   botUsername: string;
+  /** Unlink is a change: a member of the treasury's Squad only. */
+  canEdit: boolean;
+  loggedIn: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -52,12 +59,16 @@ export function LinkedBanner({
             Members can mention @{botUsername} in the group to ask about this treasury. Payment, price and rule alerts will post there too. It still can&apos;t move money.
           </p>
         </div>
-        <div className="flex flex-col items-end gap-2">
-          {error && <span className="text-[13px] text-down">{error}</span>}
-          <button type="button" data-testid="unlink-telegram" className={cn(BTN_DEFAULT, "h-9 px-4")} onClick={unlink} disabled={pending}>
-            {pending ? "Unlinking…" : "Unlink"}
-          </button>
-        </div>
+        {canEdit ? (
+          <div className="flex flex-col items-end gap-2">
+            {error && <span className="text-[13px] text-down">{error}</span>}
+            <button type="button" data-testid="unlink-telegram" className={cn(BTN_DEFAULT, "h-9 px-4")} onClick={unlink} disabled={pending}>
+              {pending ? "Unlinking…" : "Unlink"}
+            </button>
+          </div>
+        ) : (
+          <EditLockedNote loggedIn={loggedIn} />
+        )}
       </div>
     </BannerCard>
   );

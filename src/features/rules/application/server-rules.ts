@@ -55,6 +55,11 @@ export async function watchedLabels(address: string): Promise<Partial<Record<Sol
   return Object.fromEntries(rows.flatMap((t) => (t.label ? [[t.network, t.label]] : [])));
 }
 
+/** The address on every network it is watched on. */
+export function watchedTreasuriesAt(address: string): Promise<WatchedTreasury[]> {
+  return repositories().treasuries.listByAddress(address);
+}
+
 /** How many of a treasury's rules are broken right now. */
 export async function brokenRuleCount(treasury: WatchedTreasury): Promise<number> {
   const rules = await repositories().rules.listByTreasury(treasury.id);

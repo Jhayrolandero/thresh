@@ -50,10 +50,14 @@ export function useThreshChat() {
         answered = outcome !== null;
         const rulesPart = message.parts.find((part) => part.type === "data-rules");
         const votesPart = message.parts.find((part) => part.type === "data-votes");
+        const squadsPart = message.parts.find((part) => part.type === "data-squads");
+        const accessPart = message.parts.find((part) => part.type === "data-access");
         renamed ||= message.parts.some((part) => part.type === "data-renamed");
         patch({
           rules: rulesPart?.type === "data-rules" ? rulesPart.data : null,
           votes: votesPart?.type === "data-votes" ? votesPart.data : undefined,
+          squads: squadsPart?.type === "data-squads" ? squadsPart.data : undefined,
+          access: accessPart?.type === "data-access" ? accessPart.data : undefined,
           steps: message.parts.flatMap((part) => (part.type === "data-step" ? [part.data] : [])),
           streamed: message.parts.findLast((part) => part.type === "text")?.text ?? "",
           outcome,

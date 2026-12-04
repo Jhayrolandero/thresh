@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { watchHref } from "@/features/agent/domain/onboarding";
+import { checkEditRights } from "@/features/auth/application/server-auth";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 import { WATCHABLE_KINDS } from "@/features/treasury/domain/watched-treasury";
@@ -39,6 +40,9 @@ export async function startWatchingAction(input: unknown): Promise<ActionResult<
     .extend({ kind: z.enum(WATCHABLE_KINDS), multisigAddress: address.nullable(), rules: z.array(ruleInput).max(10) })
     .safeParse(input);
   if (!parsed.success) return { ok: false, error: "That treasury or one of its rules is not valid." };
+  // Watching is a change: a member of the Squad it is watched as (the vault must derive from that multisig), or the wallet itself.
+  const allowed = await checkEditRights(parsed.data, { kind: parsed.data.kind, multisigAddress: parsed.data.multisigAddress });
+  if (!allowed.ok) return allowed;
   try {
     await startWatching(ruleRepositories(), parsed.data);
   } catch (error) {
@@ -52,6 +56,8 @@ export async function startWatchingAction(input: unknown): Promise<ActionResult<
 export async function compileRuleAction(input: unknown): Promise<ActionResult<CompileResult>> {
   const parsed = target.extend({ text: ruleText }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Describe the rule in a few words (up to 500 characters)." };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     return { ok: true, data: await compileRuleFor(parsed.data, parsed.data.text) };
   } catch {
@@ -63,6 +69,8 @@ export async function compileRuleAction(input: unknown): Promise<ActionResult<Co
 export async function addRuleAction(input: unknown): Promise<ActionResult<null>> {
   const parsed = target.extend({ text: ruleText, check: z.unknown() }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "That rule is not valid." };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     await addRule(ruleRepositories(), parsed.data, { text: parsed.data.text, check: parsed.data.check, addedBy: "you" });
   } catch (error) {
@@ -75,6 +83,8 @@ export async function addRuleAction(input: unknown): Promise<ActionResult<null>>
 export async function setRuleEnabledAction(input: unknown): Promise<ActionResult<null>> {
   const parsed = target.extend({ id: z.uuid(), enabled: z.boolean() }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "That rule is not valid." };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     await setRuleEnabled(ruleRepositories(), parsed.data, parsed.data.id, parsed.data.enabled);
   } catch (error) {
@@ -87,6 +97,8 @@ export async function setRuleEnabledAction(input: unknown): Promise<ActionResult
 export async function deleteRuleAction(input: unknown): Promise<ActionResult<null>> {
   const parsed = target.extend({ id: z.uuid() }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "That rule is not valid." };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     await deleteRule(ruleRepositories(), parsed.data, parsed.data.id);
   } catch (error) {

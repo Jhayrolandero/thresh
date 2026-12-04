@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
+import { checkEditRights } from "@/features/auth/application/server-auth";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 
@@ -16,10 +17,12 @@ const NOT_WATCHED = "This treasury isn't watched yet.";
 // Driver errors can carry hosts: never show them.
 const FAILED = "Couldn't reach the database. Try again in a moment.";
 
-/** A fresh one-use code for the Alerts banner (it replaces the treasury's earlier unused ones). */
+/** A fresh one-use code for the Alerts banner (it replaces the treasury's earlier unused ones). A /link is started by a member only. */
 export async function issueLinkCodeAction(input: unknown): Promise<ActionResult<ServerLinkCode>> {
   const parsed = target.safeParse(input);
   if (!parsed.success) return { ok: false, error: NOT_WATCHED };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     const issued = await issueServerLinkCode(parsed.data);
     return issued ? { ok: true, data: issued } : { ok: false, error: NOT_WATCHED };
@@ -31,6 +34,8 @@ export async function issueLinkCodeAction(input: unknown): Promise<ActionResult<
 export async function unlinkTelegramAction(input: unknown): Promise<ActionResult<null>> {
   const parsed = target.safeParse(input);
   if (!parsed.success) return { ok: false, error: NOT_WATCHED };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     await unlinkServerTreasury(parsed.data);
   } catch {

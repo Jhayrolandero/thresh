@@ -35,6 +35,12 @@ export type RpcTransaction = {
   instructions: RpcInstruction[];
 };
 
+/** One account getProgramAccounts returned: its address and the first ACCOUNT_DATA_SLICE bytes of its data. */
+export type RpcProgramAccount = { pubkey: string; data: Uint8Array };
+
+/** A getProgramAccounts filter: bytes (base58) at an offset of the account data. */
+export type RpcMemcmpFilter = { memcmp: { offset: number; bytes: string } };
+
 /** Every method takes an optional signal: aborting it cancels the request (and any 429 retry). */
 export type SolanaRpc = {
   /** null when the account does not exist. */
@@ -46,6 +52,8 @@ export type SolanaRpc = {
   getBalance(address: string, signal?: AbortSignal): Promise<number>;
   /** Token balances by mint, from both token programs; empty accounts are left out. */
   getTokenBalances(owner: string, signal?: AbortSignal): Promise<RpcTokenBalance[]>;
+  /** Accounts of a program that match every filter, with a data slice (see ACCOUNT_DATA_SLICE). */
+  getProgramAccounts(programId: string, filters: RpcMemcmpFilter[], signal?: AbortSignal): Promise<RpcProgramAccount[]>;
 };
 
 export const TOKEN_PROGRAM_IDS = [
@@ -93,6 +101,10 @@ const transactionResult = z
   .nullable();
 
 const balanceResult = z.object({ value: z.number() });
+
+const programAccountsResult = z.array(
+  z.object({ pubkey: z.string(), account: z.object({ data: z.tuple([z.string(), z.literal("base64")]) }) }),
+);
 
 const tokenAccount = z.object({
   account: z.object({
@@ -172,6 +184,16 @@ export function createSolanaRpc(options: SolanaRpcOptions): SolanaRpc {
         }
       }
       return [...totals.values()].filter((t) => t.amountRaw !== "0");
+    },
+
+    async getProgramAccounts(programId, filters, signal) {
+      const result = await call(
+        "getProgramAccounts",
+        [programId, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: ACCOUNT_DATA_SLICE }, filters }],
+        programAccountsResult,
+        signal,
+      );
+      return result.map((a) => ({ pubkey: a.pubkey, data: Uint8Array.from(Buffer.from(a.account.data[0], "base64")) }));
     },
   };
 }

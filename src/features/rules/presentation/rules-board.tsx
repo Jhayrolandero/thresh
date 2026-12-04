@@ -19,6 +19,7 @@ import { draftVoteAction } from "@/features/vote-drafts/presentation/actions";
 import { ProposalCard } from "@/features/vote-drafts/presentation/proposal-card";
 import { ClosenessBar, StatusPill } from "./rule-status";
 import { CheckedTick } from "@/features/watch/presentation/checked-tick";
+import { EditLockedNote } from "@/features/auth/presentation/edit-locked-note";
 
 type StatusFilter = "all" | "broken" | "close" | "ok";
 const STATUS_TABS: { id: StatusFilter; label: string }[] = [
@@ -42,6 +43,9 @@ export type BoardProps = {
   lastTickAt: number | null;
   /** The watch loop's pace as copy, e.g. "every 5 minutes". */
   pace: string;
+  /** The visitor may change this treasury (a member of its Squad): otherwise no Add, no row menu. */
+  canEdit: boolean;
+  loggedIn: boolean;
 };
 
 /**
@@ -49,7 +53,7 @@ export type BoardProps = {
  * one row per rule with its live status, and "+ Add a rule" in the member's
  * own words. Rules are checked when the page opens, and by the watch loop at its pace.
  */
-export function RulesBoard({ address, network, rows, counts, checkedAt, drafting, lastTickAt, pace }: BoardProps) {
+export function RulesBoard({ address, network, rows, counts, checkedAt, drafting, lastTickAt, pace, canEdit, loggedIn }: BoardProps) {
   const [status, setStatus] = useState<StatusFilter>("all");
   const [family, setFamily] = useState<Family | "all">("all");
   const [adding, setAdding] = useState(false);
@@ -67,14 +71,18 @@ export function RulesBoard({ address, network, rows, counts, checkedAt, drafting
           <h2 className="text-lg font-semibold tracking-[-0.01em]">Rules</h2>
           <p className="text-[13.5px] text-muted-foreground">Thresh checks every rule {pace}. Broken ones go to Telegram.</p>
         </div>
-        <button type="button" className={BTN_PRIMARY} onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
-          <PlusIcon />
-          Add a rule
-        </button>
+        {canEdit ? (
+          <button type="button" className={BTN_PRIMARY} onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
+            <PlusIcon />
+            Add a rule
+          </button>
+        ) : (
+          <EditLockedNote loggedIn={loggedIn} />
+        )}
       </div>
       <CheckedTick at={lastTickAt} className="-mt-3 font-mono text-xs text-dim" />
 
-      {adding && (
+      {adding && canEdit && (
         <AddRuleForm
           compile={(text) => compileRuleAction({ ...target, text })}
           save={(text, check) => addRuleAction({ ...target, text, check })}
@@ -135,7 +143,7 @@ export function RulesBoard({ address, network, rows, counts, checkedAt, drafting
         ) : (
           <ul>
             {shown.map((row) => (
-              <RuleRowView key={row.id} row={row} checkedAt={checkedAt} target={target} drafting={drafting} />
+              <RuleRowView key={row.id} row={row} checkedAt={checkedAt} target={target} drafting={drafting} canEdit={canEdit} />
             ))}
           </ul>
         )}
@@ -157,11 +165,13 @@ function RuleRowView({
   checkedAt,
   target,
   drafting,
+  canEdit,
 }: {
   row: RuleRow;
   checkedAt: number | null;
   target: { address: string; network: SolanaNetwork };
   drafting: DraftingView;
+  canEdit: boolean;
 }) {
   const status = row.result?.status ?? "off";
   const [error, setError] = useState<string | null>(null);
@@ -216,13 +226,17 @@ function RuleRowView({
         {row.result?.now ?? "—"}
       </span>
       <span className="font-mono text-[11.5px] text-dim">{row.result && checkedAt ? <CheckedAgo at={checkedAt} /> : "—"}</span>
-      <RowMenu
-        enabled={row.enabled}
-        label={row.text}
-        onToggle={() => run(() => setRuleEnabledAction({ ...target, id: row.id, enabled: !row.enabled }))}
-        onDelete={() => run(() => deleteRuleAction({ ...target, id: row.id }))}
-        vote={voteItem}
-      />
+      {canEdit ? (
+        <RowMenu
+          enabled={row.enabled}
+          label={row.text}
+          onToggle={() => run(() => setRuleEnabledAction({ ...target, id: row.id, enabled: !row.enabled }))}
+          onDelete={() => run(() => deleteRuleAction({ ...target, id: row.id }))}
+          vote={voteItem}
+        />
+      ) : (
+        <span />
+      )}
       {vote && <ProposalCard draft={vote.draft} note={vote.note} className="col-span-full mt-1" />}
     </li>
   );

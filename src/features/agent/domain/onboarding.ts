@@ -22,7 +22,7 @@ export type OnboardResult = {
   summary: string;
 };
 
-export const ONBOARD_TOOLS = ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings"] as const;
+export const ONBOARD_TOOLS = ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings", "find_my_squads"] as const;
 export type OnboardToolName = (typeof ONBOARD_TOOLS)[number];
 
 export type StepStatus = "running" | "done" | "failed";

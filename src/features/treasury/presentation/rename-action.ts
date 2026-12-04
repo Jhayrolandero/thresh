@@ -3,6 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
+import { checkEditRights } from "@/features/auth/application/server-auth";
+
 import { LabelInputError } from "../application/rename-treasury";
 import { renameServerTreasury } from "../application/server-treasuries";
 import { SOLANA_NETWORKS } from "../domain/solana-account";
@@ -16,13 +18,12 @@ const input = z.object({
   label: z.string(),
 });
 
-/**
- * Renames a watched treasury from its page header. No sign-in exists yet, so anyone who can open
- * the app can rename a treasury: the same trust model as the rules actions.
- */
+/** Renames a watched treasury from its page header: a member of its Squad only (or the wallet itself). */
 export async function renameTreasuryAction(raw: unknown): Promise<RenameResult> {
   const parsed = input.safeParse(raw);
   if (!parsed.success) return { ok: false, error: "That treasury is not valid." };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     const label = await renameServerTreasury(parsed.data, parsed.data.label);
     // The sidebar and the header read labels from the database per request.
