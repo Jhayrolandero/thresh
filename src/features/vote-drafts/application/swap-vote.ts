@@ -2,7 +2,20 @@ import { JupiterError, type JupiterQuote, type RouteLimits, type SwapQuoter } fr
 import { fitsOneTransaction, type DraftPlan, type Simulation, type SquadsReader, type VaultAction } from "../data/squads-chain";
 import type { BrokenRuleInput } from "../domain/broken-rule";
 import { memoOnlyMemo, swapMemo } from "../domain/draft-memo";
-import { MAX_PRICE_IMPACT_PCT, SWAP_SLIPPAGE_BPS, USDC, capSale, inputMint, planSwap, projectedReading, quoteTime, tokenText, type HoldingsView, type SwapTarget } from "../domain/swap-plan";
+import {
+  MAX_PRICE_IMPACT_PCT,
+  SWAP_SLIPPAGE_BPS,
+  USDC,
+  capSale,
+  inputMint,
+  planSwap,
+  projectedReading,
+  quoteTime,
+  routeSizedAmount,
+  tokenText,
+  type HoldingsView,
+  type SwapTarget,
+} from "../domain/swap-plan";
 import type { SwapSummary } from "../domain/vote-draft";
 
 /**
@@ -49,8 +62,9 @@ export async function planMainnetVote(deps: SwapVoteDeps, ctx: Context): Promise
 
   let best: PlannedVote | null = null;
   let firstRefusal: string | null = null;
+  const cap = (wanted: bigint) => capSale(wanted, held);
   for (const limits of ROUTE_LADDER) {
-    const built = await buildSwap(deps, ctx, target, amountRaw, capped, limits);
+    const built = await buildSwap(deps, ctx, target, { amountRaw, capped }, cap, limits);
     const refusal = built.kind === "refused" ? built.reason : await failedSimulation(deps, built.vote);
     if (refusal !== null || built.kind === "refused") {
       // This route can't be used: try a smaller one; with none left, the vote is memo-only with the first reason.
@@ -67,11 +81,21 @@ export async function planMainnetVote(deps: SwapVoteDeps, ctx: Context): Promise
 
 type Built = { kind: "swap"; vote: PlannedVote } | { kind: "refused"; reason: string };
 
-async function buildSwap(deps: SwapVoteDeps, ctx: Context, target: SwapTarget, amount: bigint, capped: boolean, limits: RouteLimits): Promise<Built> {
+type Sized = { amountRaw: bigint; capped: boolean };
+
+async function buildSwap(deps: SwapVoteDeps, ctx: Context, target: SwapTarget, sized: Sized, cap: (wanted: bigint) => Sized, limits: RouteLimits): Promise<Built> {
+  const ask = (amount: bigint) => deps.jupiter.quote({ inputMint: inputMint(target.sell.mint), outputMint: target.buy.mint, amount, slippageBps: SWAP_SLIPPAGE_BPS, limits });
+  let { amountRaw: amount, capped } = sized;
   let quote: JupiterQuote;
   let quotedAt: number;
   try {
-    quote = await deps.jupiter.quote({ inputMint: inputMint(target.sell.mint), outputMint: target.buy.mint, amount, slippageBps: SWAP_SLIPPAGE_BPS, limits });
+    quote = await ask(amount);
+    // Sized again at the route's own price when CoinGecko's sat higher (one more quote, never past the 90% cap).
+    const resized = ctx.holdings && target.buy.mint === USDC.mint ? routeSizedAmount(ctx.rule, ctx.holdings, target, amount, Number(quote.minOutAmount) / 10 ** USDC.decimals) : null;
+    if (resized !== null && resized > amount) {
+      ({ amountRaw: amount, capped } = cap(resized));
+      quote = await ask(amount);
+    }
     quotedAt = deps.now();
   } catch (error) {
     return { kind: "refused", reason: `Jupiter gave no quote (${jupiterWords(error)}).` };

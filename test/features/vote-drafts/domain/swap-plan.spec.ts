@@ -11,6 +11,7 @@ import {
   planSwap,
   projectedReading,
   quoteTime,
+  routeSizedAmount,
   type HoldingsView,
   type SwapTarget,
   type VaultPosition,
@@ -123,5 +124,40 @@ describe("helpers", () => {
 
   it("writes the quote time in UTC to the minute", () => {
     expect(quoteTime(Date.parse("2026-12-04T14:07:31Z"))).toBe("2026-12-04 14:07 UTC");
+  });
+});
+
+describe("routeSizedAmount: sized again at the route's own price", () => {
+  it("a stablecoin minimum: sells enough that the rule holds at the route's minimum output", () => {
+    // CoinGecko values SOL at $66.30; the route pays at least $64.17 (2026-12-04: 2.3% lower, past the loss allowance).
+    const view = holdings(sol(0.03, 1.989), usdc(0.5));
+    const rule0 = rule({ stableFloor: { sharePct: 20.1, minPct: 30 } });
+    const target = swapTarget(planSwap(rule0, view));
+    const minOutPerSol = 64.17;
+    const atCoinGecko = projectedReading(target, view, sellUsd(target), (Number(target.amountRaw) / 1e9) * minOutPerSol)!;
+    expect(atCoinGecko).toBeLessThan(30);
+    const resized = routeSizedAmount(rule0, view, target, target.amountRaw, (Number(target.amountRaw) / 1e9) * minOutPerSol)!;
+    expect(resized).toBeGreaterThan(target.amountRaw);
+    const sold = (Number(resized) / Number(target.sell.amountRaw)) * 1.989;
+    const reading = projectedReading(target, view, sold, (Number(resized) / 1e9) * minOutPerSol)!;
+    expect(reading).toBeGreaterThanOrEqual(30);
+    expect(reading).toBeLessThan(30.1);
+  });
+
+  it("a coin share cap: the same at the route's price", () => {
+    const view = holdings(sol(10, 600), usdc(400));
+    const rule0 = rule({ shareCap: { coin: "SOL", sharePct: 60, limitPct: 40 } });
+    const target = swapTarget(planSwap(rule0, view));
+    const resized = routeSizedAmount(rule0, view, target, BigInt(1e9), 55)!;
+    const sold = (Number(resized) / 1e10) * 600;
+    const reading = projectedReading(target, view, sold, (Number(resized) / 1e9) * 55)!;
+    expect(reading).toBeLessThanOrEqual(40);
+    expect(reading).toBeGreaterThan(39.9);
+  });
+
+  it("leaves a rule's own action at the member's size", () => {
+    const view = holdings(sol(10, 600));
+    const target = swapTarget(planSwap(rule({ onBreak: { kind: "swap", from: "SOL", to: JUP, amount: { percent: 50 } } }), view));
+    expect(routeSizedAmount(rule({}), view, target, target.amountRaw, 1)).toBeNull();
   });
 });

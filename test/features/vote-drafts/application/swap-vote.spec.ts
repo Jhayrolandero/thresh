@@ -24,8 +24,8 @@ const RULE: BrokenRuleInput = { ruleId: "r", ruleText: "Keep at least 30% in sta
 const ok: Simulation = { ok: true, error: null, logs: [], unitsConsumed: 100_000 };
 const failed6001: Simulation = { ok: false, error: '{"InstructionError":[3,{"Custom":6001}]}', logs: [], unitsConsumed: null };
 
-function setup(options: { quotes?: QuoteAnswer | QuoteAnswer[]; held?: bigint; simulations?: Simulation[] } = {}) {
-  const jupiter = fakeJupiter(options.quotes ?? "ok");
+function setup(options: { quotes?: QuoteAnswer | QuoteAnswer[]; held?: bigint; simulations?: Simulation[]; scale?: boolean } = {}) {
+  const jupiter = fakeJupiter(options.quotes ?? "ok", { scale: options.scale });
   const simulations = [...(options.simulations ?? [])];
   const deps: SwapVoteDeps = {
     jupiter: createJupiterClient({ fetch: jupiter.fetch }),
@@ -66,10 +66,31 @@ describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
     expect(fitsOneTransaction({ ...vote.plan, transactionIndex: 2 })).toBe(true);
   });
 
+  it("a route at CoinGecko's price needs no second quote", async () => {
+    const { deps, quoteCalls } = setup({ scale: true });
+    const fair: HoldingsView = { totalValueUsd: 1.229, positions: [{ ...HOLDINGS.positions[0], valueUsd: 0.979 }, HOLDINGS.positions[1]] };
+    await planMainnetVote(deps, ctx({ holdings: fair }));
+    expect(quoteCalls()).toHaveLength(1);
+  });
+
   it("sells no more than 90% of what the vault holds on chain now", async () => {
     const { deps } = setup({ held: BigInt(1_000_000) });
     const vote = await planMainnetVote(deps, ctx());
     expect(vote.swap).toMatchObject({ sell: "0.0009 SOL", capped: true });
+  });
+
+  it("CoinGecko's price above the route's: the sale is sized again at the route's price, with one more quote (synthetic: the recorded price scaled to each amount)", async () => {
+    const { deps, quoteCalls } = setup({ held: BigInt(30_000_000), scale: true });
+    // CoinGecko at $80 a SOL; the recorded route pays about $65.
+    const pricey: HoldingsView = { totalValueUsd: 1.45, positions: [{ ...HOLDINGS.positions[0], valueUsd: 1.2 }, HOLDINGS.positions[1]] };
+    const vote = await planMainnetVote(deps, ctx({ holdings: pricey }));
+    expect(vote.action).toBe("swap");
+    expect(quoteCalls()).toHaveLength(2);
+    const [first, second] = quoteCalls().map((c) => BigInt(c.url.searchParams.get("amount")!));
+    expect(second).toBeGreaterThan(first);
+    expect(vote.swap?.sell).toBe(`${Number(second) / 1e9} SOL`);
+    // At the route's minimum output the stablecoin share reaches the 30% minimum.
+    expect(vote.swap?.projected?.minimum).toBeGreaterThanOrEqual(30);
   });
 
   it("nothing on chain to sell: memo-only, saying so", async () => {

@@ -84,7 +84,7 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 8. ~~Vote draft: stand-in transfer or swap.~~ Settled 2026-12-04 (user): a swap inside the vault on mainnet, the stand-in transfer on devnet.
 9. Squads devnet approve/execute flow (needs devnet SOL for the payer).
 10. Mainnet swap caps: at most 90% of the position, 100 bps slippage, refuse (memo-only) over 3% price impact or when the quote fails.
-11. Swap sizing allows 2% for loss on the way (the 1% slippage limit + 1% for fees, impact and price gaps), so a swap filled at its slippage limit still fixes the rule.
+11. Swap sizing allows 2% for loss on the way (the 1% slippage limit + 1% for fees, impact and price gaps), so a swap filled at its slippage limit still fixes the rule. When CoinGecko's price sits above the route's (2.3% on 2026-12-04), the sale is sized again at the route's minimum output with one more quote, plus 0.2%, never past the 90% cap.
 12. Each Jupiter route is simulated from the vault before it is used; one that fails is skipped for a smaller route, then memo-only.
 13. `onBreak` stored in check version 1 (optional field) rather than a version 2.
 
@@ -105,7 +105,7 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
   - Stablecoin share under its minimum: sell the largest non-stable holding for USDC (user, 2026-12-04).
   - A rule with its own action: that swap, which wins over the default sizing (user, 2026-12-04).
   - Any other rule (a price drop with no action, payments): a memo-only vote with the fix in words (user, 2026-12-04).
-- Caps (our choice, **to confirm**): at most 90% of the position, 100 bps slippage, memo-only when price impact is over 3% or the quote fails. Sizing allows 2% for loss (**to confirm**). Each route is simulated from the vault first (**to confirm**).
+- Caps (our choice, **to confirm**): at most 90% of the position, 100 bps slippage, memo-only when price impact is over 3% or the quote fails. Sizing allows 2% for loss, and is redone at the route's own price when CoinGecko's is higher (**to confirm**). Each route is simulated from the vault first (**to confirm**).
 - Transaction: Jupiter quote + swap-instructions on the keyless lite host, wrapped SOL, lookup tables. The vault message holds setup + swap + cleanup + a Memo: "Thresh draft: <rule> broke: <now>. Sells <amount> <coin> for ~<out> USDC (Jupiter quote <time>)." If it doesn't fit one transaction: fewer route accounts, then direct routes, then a Squads transaction buffer (user, 2026-12-04).
 - The vote card shows the quote time and "price may have moved; Squads executes at the route's slippage limit". The card and alert links say "mainnet · approving trades real funds inside the vault"; links go to Solana Explorer (mainnet) and app.squads.so (user, 2026-12-04).
 - Thresh pays the proposal rent and fees: it refuses under 0.01 SOL (user, 2026-12-04). One open vote per rule, as on devnet (user, 2026-12-04). The watch loop drafts on mainnet when the check passes (user, 2026-12-04).

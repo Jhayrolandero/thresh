@@ -19,6 +19,9 @@ export const MAX_PRICE_IMPACT_PCT = 3;
  */
 export const SWAP_LOSS_ALLOWANCE = SWAP_SLIPPAGE_BPS / 10_000 + 0.01;
 
+/** Extra sold over the route-priced need (our choice, to confirm): 0.2%. */
+export const ROUTE_SIZE_MARGIN = 0.002;
+
 /** One coin the vault holds, as the drafter sizes it (from the same balances the rule was checked on). */
 export type VaultPosition = { mint: string; symbol: string; decimals: number; amountRaw: bigint; valueUsd: number | null; stable: boolean };
 export type HoldingsView = { totalValueUsd: number; positions: VaultPosition[] };
@@ -90,6 +93,38 @@ function actionSwap(action: SwapAction, holdings: HoldingsView | null): SwapDeci
   return { kind: "swap", target: { sell: position, amountRaw, buy: action.to, basis: "rule_action", suggestion } };
 }
 
+/**
+ * The sale that fixes a share rule at the route's own price: CoinGecko's
+ * price can sit above what the route pays (2.3% on 2026-12-04, more than the
+ * loss allowance), so after a quote the sale is sized again with the coin at
+ * CoinGecko's value going out and the route's minimum output coming in.
+ * Selling a raw units (v USD each by CoinGecko, r USD each at the route's
+ * minimum): a coin share at most L needs a >= (C - L·T) / (v·(1 - L) + L·r);
+ * a stablecoin share at least M needs a >= (M·T - S) / (r·(1 - M) + M·v).
+ * Null for a rule's own action (its size is the member's) or anything that
+ * can't be sized. Pure.
+ */
+export function routeSizedAmount(rule: BrokenRuleInput, holdings: HoldingsView, target: SwapTarget, quotedRaw: bigint, minOutUsd: number): bigint | null {
+  if (target.basis === "rule_action" || quotedRaw <= BigInt(0) || target.sell.amountRaw <= BigInt(0) || !target.sell.valueUsd) return null;
+  const v = target.sell.valueUsd / Number(target.sell.amountRaw);
+  const r = minOutUsd / Number(quotedRaw);
+  const total = holdings.totalValueUsd;
+  let needed: number;
+  if (target.basis === "coin_share" && rule.shareCap) {
+    const limit = rule.shareCap.limitPct / 100;
+    const coinUsd = holdings.positions.filter((p) => p.symbol === target.sell.symbol).reduce((sum, p) => sum + (p.valueUsd ?? 0), 0);
+    needed = (coinUsd - limit * total) / (v * (1 - limit) + limit * r);
+  } else if (target.basis === "stable_share" && rule.stableFloor) {
+    const min = rule.stableFloor.minPct / 100;
+    const stableUsd = holdings.positions.filter((p) => p.stable).reduce((sum, p) => sum + (p.valueUsd ?? 0), 0);
+    needed = (min * total - stableUsd) / (r * (1 - min) + min * v);
+  } else {
+    return null;
+  }
+  // A little over the exact need: the second quote's price for the larger amount can be a hair lower.
+  return Number.isFinite(needed) && needed > 0 ? BigInt(Math.ceil(needed * (1 + ROUTE_SIZE_MARGIN))) : null;
+}
+
 /** Never more than 90% of the position as read on chain now (brief, 2026-12-04). */
 export function capSale(wantedRaw: bigint, heldRaw: bigint): { amountRaw: bigint; capped: boolean } {
   const ceiling = (heldRaw * BigInt(Math.round(MAX_VAULT_SHARE * 100))) / BigInt(100);
@@ -104,8 +139,8 @@ export function quoteTime(ms: number): string {
   return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
-/** "0.009 SOL". */
-export const tokenText = (raw: bigint, decimals: number, symbol: string) => `${formatUnits(raw, decimals, 6)} ${symbol}`;
+/** "0.00265276 SOL": every digit of the raw amount, so the memo names exactly what the vote moves. */
+export const tokenText = (raw: bigint, decimals: number, symbol: string) => `${formatUnits(raw, decimals, decimals)} ${symbol}`;
 
 /**
  * The rule's reading after a swap that sold sellUsd of a coin for receiveUsd
