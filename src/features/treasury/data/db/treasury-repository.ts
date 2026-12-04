@@ -1,0 +1,62 @@
+import { and, desc, eq, sql } from "drizzle-orm";
+import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
+
+import type { SolanaNetwork } from "../../domain/solana-account";
+import type { WatchedTreasury, WatchInput } from "../../domain/watched-treasury";
+import * as schema from "./schema";
+import { treasuries } from "./schema";
+
+/** Any Drizzle Postgres client built with our schema: Neon in the app, PGlite in tests. */
+export type TreasuryDb = PgDatabase<PgQueryResultHKT, typeof schema>;
+
+const sameTreasury = (address: string, network: SolanaNetwork) =>
+  and(eq(treasuries.address, address), eq(treasuries.network, network));
+
+export class TreasuryRepository {
+  constructor(private readonly db: TreasuryDb) {}
+
+  /**
+   * Watch a treasury, or refresh it when (address, network) is already watched.
+   * A second watch keeps the stored label and multisig when the new input has none.
+   */
+  async watch(input: WatchInput): Promise<WatchedTreasury> {
+    const [row] = await this.db
+      .insert(treasuries)
+      .values({
+        address: input.address,
+        network: input.network,
+        kind: input.kind,
+        multisigAddress: input.multisigAddress ?? null,
+        label: input.label ?? null,
+      })
+      .onConflictDoUpdate({
+        target: [treasuries.address, treasuries.network],
+        set: {
+          kind: input.kind,
+          multisigAddress: sql`coalesce(excluded.multisig_address, ${treasuries.multisigAddress})`,
+          label: sql`coalesce(excluded.label, ${treasuries.label})`,
+        },
+      })
+      .returning();
+    return row;
+  }
+
+  /** Every watched treasury, newest first. */
+  async list(): Promise<WatchedTreasury[]> {
+    return this.db.select().from(treasuries).orderBy(desc(treasuries.createdAt));
+  }
+
+  async get(address: string, network: SolanaNetwork): Promise<WatchedTreasury | null> {
+    const [row] = await this.db.select().from(treasuries).where(sameTreasury(address, network));
+    return row ?? null;
+  }
+
+  /** Stop watching. Returns whether a row was removed. */
+  async remove(address: string, network: SolanaNetwork): Promise<boolean> {
+    const removed = await this.db
+      .delete(treasuries)
+      .where(sameTreasury(address, network))
+      .returning({ id: treasuries.id });
+    return removed.length > 0;
+  }
+}

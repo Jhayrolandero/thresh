@@ -52,6 +52,7 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 - Wallet PnL returned empty for a real treasury: not used.
 - Fixtures: `experiments/coingecko-contract-check/`.
 - Solana JSON-RPC (`getAccountInfo`, `getSignaturesForAddress`, `getTransaction`) is now used to work out what a pasted address is (wallet, Squads multisig and its vault, token mint, program, other or empty), on mainnet and devnet; env `SOLANA_RPC_URL` / `SOLANA_DEVNET_RPC_URL`, public endpoints by default (**to confirm**).
+- Database: Neon Postgres via Drizzle; table treasuries (our choice, 2026-12-04).
 - Show "Data by CoinGecko API" wherever its data appears (hackathon). Computed numbers (cost to sell, what-if) are labelled "our estimate" (our choice). No mock numbers ship (hackathon: no fabricated results).
 
 ## Stack
@@ -81,7 +82,7 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 8. Vote draft: stand-in transfer or swap.
 9. Squads devnet approve/execute flow (needs devnet SOL for the payer).
 
-## Networks (user approved the recommended option, 2026-12-04)
+## Networks (recommended option, taken after the user rejected the picker and said "okay just go on", 2026-12-04)
 
 - A watched treasury is mainnet or devnet; each stores its network.
 - Mainnet: read-only, full CoinGecko wallet data (balances, transfers, prices, news).

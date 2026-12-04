@@ -1,0 +1,83 @@
+import { PGlite } from "@electric-sql/pglite";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import * as schema from "@/features/treasury/data/db/schema";
+import { treasuries } from "@/features/treasury/data/db/schema";
+import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
+
+const WALLET = "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2";
+const VAULT = "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc";
+
+describe("TreasuryRepository (in-process Postgres, real migration files)", () => {
+  const client = new PGlite();
+  const db = drizzle(client, { schema });
+  const repo = new TreasuryRepository(db);
+
+  beforeAll(async () => {
+    await migrate(db, { migrationsFolder: "drizzle" });
+  });
+  beforeEach(async () => {
+    await db.delete(treasuries);
+  });
+  afterAll(async () => {
+    await client.close();
+  });
+
+  it("watch returns the stored row", async () => {
+    const row = await repo.watch({ address: WALLET, network: "mainnet", kind: "wallet", label: "Ops" });
+    expect(row).toMatchObject({ address: WALLET, network: "mainnet", kind: "wallet", label: "Ops", multisigAddress: null });
+    expect(row.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(row.createdAt).toBeInstanceOf(Date);
+  });
+
+  it("watching the same address and network twice is one row", async () => {
+    const first = await repo.watch({ address: WALLET, network: "mainnet", kind: "wallet", label: "Ops" });
+    const second = await repo.watch({ address: WALLET, network: "mainnet", kind: "squads_vault", multisigAddress: VAULT });
+
+    expect(second.id).toBe(first.id);
+    expect(second.createdAt).toEqual(first.createdAt);
+    expect(second.kind).toBe("squads_vault");
+    expect(second.multisigAddress).toBe(VAULT);
+    expect(second.label).toBe("Ops"); // not wiped by a watch without a label
+    expect(await repo.list()).toHaveLength(1);
+  });
+
+  it("the same address on mainnet and devnet is two rows", async () => {
+    await repo.watch({ address: VAULT, network: "mainnet", kind: "squads_vault" });
+    await repo.watch({ address: VAULT, network: "devnet", kind: "squads_vault" });
+
+    expect(await repo.list()).toHaveLength(2);
+    expect((await repo.get(VAULT, "devnet"))?.network).toBe("devnet");
+    expect((await repo.get(VAULT, "mainnet"))?.network).toBe("mainnet");
+  });
+
+  it("list is newest first", async () => {
+    // Rows watched back to back can share a timestamp, so give each a distinct created_at.
+    const watchedAt = async (address: string, network: "mainnet" | "devnet", createdAt: string) => {
+      await repo.watch({ address, network, kind: "wallet" });
+      await db.update(treasuries).set({ createdAt: new Date(createdAt) }).where(eq(treasuries.address, address));
+    };
+    await watchedAt("addr-1", "mainnet", "2026-12-01T00:00:00Z");
+    await watchedAt("addr-3", "devnet", "2026-12-03T00:00:00Z");
+    await watchedAt("addr-2", "mainnet", "2026-12-02T00:00:00Z");
+
+    expect((await repo.list()).map((t) => t.address)).toEqual(["addr-3", "addr-2", "addr-1"]);
+  });
+
+  it("get returns null for an unwatched address", async () => {
+    expect(await repo.get(WALLET, "mainnet")).toBeNull();
+  });
+
+  it("remove deletes only that network's row and reports whether it removed one", async () => {
+    await repo.watch({ address: VAULT, network: "mainnet", kind: "squads_vault" });
+    await repo.watch({ address: VAULT, network: "devnet", kind: "squads_vault" });
+
+    expect(await repo.remove(VAULT, "devnet")).toBe(true);
+    expect(await repo.get(VAULT, "devnet")).toBeNull();
+    expect(await repo.get(VAULT, "mainnet")).not.toBeNull();
+    expect(await repo.remove(VAULT, "devnet")).toBe(false);
+  });
+});
