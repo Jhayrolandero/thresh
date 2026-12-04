@@ -45,7 +45,7 @@ export type BoardProps = {
 /**
  * The Rules board (MVP subset): status tabs with counts, a filter by family,
  * one row per rule with its live status, and "+ Add a rule" in the member's
- * own words. Rules are checked when the page opens, and by the watch loop every 5 minutes.
+ * own words. Rules are checked when the page opens, and by the watch loop every minute.
  */
 export function RulesBoard({ address, network, rows, counts, checkedAt, drafting, lastTickAt }: BoardProps) {
   const [status, setStatus] = useState<StatusFilter>("all");
@@ -63,7 +63,7 @@ export function RulesBoard({ address, network, rows, counts, checkedAt, drafting
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex flex-col gap-1">
           <h2 className="text-[28px] font-bold tracking-tight">Rules</h2>
-          <p className="text-[15px] text-muted-foreground">Thresh checks every rule every 5 minutes. Broken ones go to Telegram.</p>
+          <p className="text-[15px] text-muted-foreground">Thresh checks every rule every minute. Broken ones go to Telegram.</p>
           <CheckedTick at={lastTickAt} className="font-mono text-xs text-dim" />
         </div>
         <button type="button" className={BTN_PRIMARY} onClick={() => setAdding(true)} aria-expanded={adding}>
