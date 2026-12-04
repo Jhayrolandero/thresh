@@ -1,6 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 
+import { COMPILE_RULE_DESCRIPTION, compileRuleInput } from "@/features/rules/application/compile-rule";
 import { SOLANA_NETWORKS, type AccountInspection } from "@/features/treasury/domain/solana-account";
 
 import { DEVNET_HOLDINGS_LINE } from "../domain/onboarding-copy";
@@ -64,6 +65,18 @@ export function createOnboardingTools(session: OnboardingSession) {
       description: 'Check a wallet\'s recent transactions for Squads v4. Call it in the same step as inspect_solana_account, with the same address: it waits for the inspection and runs only if the address is a wallet (anything else returns "skipped", which is expected). verdict "vault" means it is proven to be a Squads vault; "member" means it signs Squads votes (a person, not a vault); "none" means every recent transaction was read and none was a Squads one; "unknown" means some or all could not be read (transactionsRead of signaturesChecked), so nothing is proven either way.',
       inputSchema: z.object({ address: addressInput, network: networkInput }),
       execute: ({ address, network }) => safely(() => session.activity(address, network, "agent")),
+    }),
+
+    compile_rule: tool({
+      description: COMPILE_RULE_DESCRIPTION,
+      inputSchema: compileRuleInput,
+      execute: async (input) => {
+        const result = session.compileRule(input);
+        if ("refused" in result) return result;
+        return result.status === "compiled"
+          ? { compiled: result.preview, ...(result.note ? { note: result.note } : {}) }
+          : { status: result.status, reason: result.reason };
+      },
     }),
 
     get_holdings: tool({

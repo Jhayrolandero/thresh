@@ -1,5 +1,7 @@
 import { isStepCount, streamText, type LanguageModel } from "ai";
 
+import type { CompileResult } from "@/features/rules/application/compile-rule";
+
 import type { ChatTurn } from "../domain/chat-history";
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
@@ -43,6 +45,8 @@ export type RunOnboardingInput = {
 
 export type OnboardingRun = OnboardOutcome & {
   steps: OnboardStep[];
+  /** Rules the member wrote in this message, as compile_rule turned them into checks (or why not). */
+  ruleProposals: CompileResult[];
   /** Model calls (LLM round trips) when the model answered; the eval keeps this at 3 or fewer. */
   modelCalls?: number;
 };
@@ -89,17 +93,18 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
 
     const agent = offline ? "offline" : "answered";
     const steps = session.steps();
+    const ruleProposals = session.proposals();
     if (session.candidates.length === 0 && steps.length === 0) {
       // A plain question: no tool ran, so there is no kind, only the answer.
-      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls };
+      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals };
     }
     const classification = session.classify();
-    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls };
+    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals };
 
     // If the checks had to add evidence, the model answered without it: its line is not trusted.
     const checksAddedEvidence = steps.some((step) => step.by === "checks");
     const summary = (!offline && !checksAddedEvidence && modelLine) || summarizeResult(classification);
-    return { result: { ...classification, summary }, agent, steps, modelCalls };
+    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals };
   } finally {
     clearTimeout(totalTimer);
     unlink();
@@ -110,6 +115,8 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
 
 /** The tools for the one "check" turn: the model calls them together, in parallel, for a candidate. */
 const CHECK_TOOLS = ["inspect_solana_account", "squads_activity", "get_holdings"] as const;
+/** Compiles a rule the member wrote; called in the same turn as the checks. */
+const RULE_TOOL = "compile_rule";
 /** Model calls spent finding and checking an address before the answer. */
 const FORCED_STEPS = 2;
 
@@ -133,7 +140,7 @@ async function askModel(
       if (forced > 0) {
         // Turn 1 finds the candidates; turn 2 must check one (all three tools at once); turn 3 answers.
         if (stepNumber === 0) return { toolChoice: { type: "tool", toolName: "extract_candidates" } };
-        if (stepNumber === 1) return { toolChoice: "required", activeTools: [...CHECK_TOOLS] };
+        if (stepNumber === 1) return { toolChoice: "required", activeTools: [...CHECK_TOOLS, RULE_TOOL] };
         return undefined;
       }
       if (!session.hasAddresses) return undefined;

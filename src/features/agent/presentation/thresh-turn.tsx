@@ -5,10 +5,11 @@ import Link from "next/link";
 import { EyeIcon, RotateCcwIcon } from "lucide-react";
 
 import { LogoMark } from "@/features/shell/presentation/logo-mark";
+import { RulePicker } from "@/features/rules/presentation/rule-picker";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 import { cn } from "@/lib/utils";
 
-import { AGENT_NAME, watchHref, watchTarget } from "../domain/onboarding";
+import { AGENT_NAME, watchHref, watchTarget, watchedAs } from "../domain/onboarding";
 import { CHAT_ERROR_LINE, OFFLINE_LINE, UNDECIDED_LINE } from "../domain/onboarding-copy";
 import { answerOf, type ChatTurnState } from "./chat-turn";
 import { OnboardStepsCard } from "./onboard-steps-card";
@@ -50,6 +51,13 @@ export function ThreshTurn({
   const undecided = turn.phase === "done" && outcome !== null && result === null && (outcome.undecidedLine !== undefined || outcome.agent === "offline");
   const canRetry = latest && (turn.phase === "error" || undecided);
   const showsCoinGecko = turn.steps.some((s) => s.dataSource === "coingecko" && s.status === "done");
+  const rules = turn.rules;
+  const picking = !running && target !== null && result !== null && rules?.status === "ok";
+  const checkAnother = latest && (
+    <button type="button" className={BTN_GHOST} onClick={onCheckAnother}>
+      Check another address
+    </button>
+  );
 
   return (
     <>
@@ -78,22 +86,33 @@ export function ThreshTurn({
               {text}
             </p>
           )}
-          {!running && (target || canRetry) && (
+          {picking && (
+            <RulePicker
+              rules={rules}
+              watch={{ ...target, ...watchedAs(result) }}
+              actions={
+                <>
+                  <WatchLink href={watchHref(target)} focusOnMount={latest} secondary />
+                  {checkAnother}
+                </>
+              }
+            />
+          )}
+          {!picking && !running && (target || canRetry) && (
             <div className={cn("flex flex-wrap gap-2", ENTER)}>
               {target && (
                 <>
                   <WatchLink href={watchHref(target)} focusOnMount={latest} />
-                  {latest && (
-                    <button type="button" className={BTN_GHOST} onClick={onCheckAnother}>
-                      Check another address
-                    </button>
-                  )}
+                  {checkAnother}
                 </>
               )}
               {canRetry && <RetryButton onClick={onRetry} />}
             </div>
           )}
-          {showsCoinGecko && !running && <p className={cn("text-xs text-dim", ENTER)}>{COINGECKO_ATTRIBUTION} · wallet balances</p>}
+          {!running && target && rules?.status === "unavailable" && (
+            <p className={cn("text-[13px] text-muted-foreground", ENTER)}>No rule ideas this time: {rules.reason}</p>
+          )}
+          {showsCoinGecko && !running && !picking && <p className={cn("text-xs text-dim", ENTER)}>{COINGECKO_ATTRIBUTION} · wallet balances</p>}
         </div>
       </div>
     </>
@@ -123,15 +142,19 @@ function RetryButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-/** Takes focus when it appears on the newest turn, so Enter opens the treasury right away. */
-function WatchLink({ href, focusOnMount }: { href: string; focusOnMount: boolean }): ReactNode {
+/**
+ * Opens the treasury's page without saving anything. Takes focus when it
+ * appears on the newest turn, so Enter opens the treasury right away. Next to
+ * the rule cards it is the secondary action (watch with no rules).
+ */
+function WatchLink({ href, focusOnMount, secondary = false }: { href: string; focusOnMount: boolean; secondary?: boolean }): ReactNode {
   const ref = useRef<HTMLAnchorElement>(null);
   useEffect(() => {
     if (focusOnMount) ref.current?.focus();
   }, [focusOnMount]);
   return (
-    <Link ref={ref} href={href} className={BTN_PRIMARY}>
-      <EyeIcon strokeWidth={1.75} className="text-primary-foreground" />
+    <Link ref={ref} href={href} className={secondary ? BTN_DEFAULT : BTN_PRIMARY}>
+      <EyeIcon strokeWidth={1.75} className={secondary ? undefined : "text-primary-foreground"} />
       Watch this treasury
     </Link>
   );

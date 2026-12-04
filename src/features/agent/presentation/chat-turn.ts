@@ -1,3 +1,5 @@
+import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
+
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 import type { OnboardUIMessage } from "./onboard-message";
 
@@ -12,6 +14,8 @@ export type ChatTurnState = {
   /** The answer as streamed so far (the last text part). */
   streamed: string;
   outcome: OnboardOutcome | null;
+  /** Rule cards for the treasury found, when there is one. */
+  rules: OnboardRules | null;
   phase: TurnPhase;
   startedAt: number;
   finishedAt: number | null;

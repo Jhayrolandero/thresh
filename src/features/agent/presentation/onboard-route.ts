@@ -1,6 +1,9 @@
 import { createUIMessageStream, createUIMessageStreamResponse, type LanguageModel } from "ai";
 import { z } from "zod";
 
+import type { CompileResult } from "@/features/rules/application/compile-rule";
+import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
+import { suggestRules } from "@/features/rules/application/server-rules";
 import { readServerHoldings } from "@/features/treasury/data/coingecko/server-holdings";
 import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rpc";
 
@@ -8,6 +11,7 @@ import { getModel } from "../application/get-model";
 import { runOnboarding } from "../application/onboarding-agent";
 import type { OnboardingDeps } from "../application/onboarding-session";
 import { MAX_CHAT_TEXT, sanitizeChat } from "../domain/chat-history";
+import { watchTarget, type WatchTarget } from "../domain/onboarding";
 import type { OnboardUIMessage } from "./onboard-message";
 
 /** The useChat/DefaultChatTransport body: the whole conversation. sanitizeChat keeps only the user and assistant text. */
@@ -25,10 +29,12 @@ const requestBody = z.object({
 export type OnboardHandlerDeps = {
   deps: () => OnboardingDeps;
   model: () => LanguageModel;
+  /** Rule cards for a treasury that can be watched; without it, no cards are sent. */
+  suggest?: (target: WatchTarget, proposals: readonly CompileResult[]) => Promise<OnboardRules>;
 };
 
 /** Builds the POST handler. Injected deps keep it testable without network or env. */
-export function createOnboardHandler({ deps, model }: OnboardHandlerDeps) {
+export function createOnboardHandler({ deps, model, suggest }: OnboardHandlerDeps) {
   return async function handleOnboard(request: Request): Promise<Response> {
     const chat = await readChat(request);
     if (chat === null) return Response.json({ error: "Send a message to Thresh." }, { status: 400 });
@@ -62,6 +68,11 @@ export function createOnboardHandler({ deps, model }: OnboardHandlerDeps) {
           ...(run.reply ? { reply: run.reply } : {}),
         };
         writer.write({ type: "data-outcome", id: "outcome", data: outcome });
+        // After the answer: the starter rules and the member's own, checked on the treasury's data.
+        const target = watchTarget(run.result);
+        if (suggest && target && !request.signal.aborted) {
+          writer.write({ type: "data-rules", id: "rules", data: await suggest(target, run.ruleProposals) });
+        }
       },
       // Never forward raw errors: they can carry hosts or keys.
       onError: () => "Thresh hit an error. Try again.",
@@ -93,4 +104,5 @@ export function createServerOnboardingDeps(): OnboardingDeps {
 export const handleOnboardRequest = createOnboardHandler({
   deps: createServerOnboardingDeps,
   model: () => getModel("fast"),
+  suggest: suggestRules,
 });

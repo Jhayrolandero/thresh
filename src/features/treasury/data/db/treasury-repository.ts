@@ -46,6 +46,11 @@ export class TreasuryRepository {
     return this.db.select().from(treasuries).orderBy(desc(treasuries.createdAt));
   }
 
+  /** The address on every network it is watched on (mainnet and devnet are separate treasuries). */
+  async listByAddress(address: string): Promise<WatchedTreasury[]> {
+    return this.db.select().from(treasuries).where(eq(treasuries.address, address));
+  }
+
   async get(address: string, network: SolanaNetwork): Promise<WatchedTreasury | null> {
     const [row] = await this.db.select().from(treasuries).where(sameTreasury(address, network));
     return row ?? null;

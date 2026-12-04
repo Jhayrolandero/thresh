@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { answerOf, toRequestMessages, type ChatTurnState } from "@/features/agent/presentation/chat-turn";
 
 function turn(partial: Partial<ChatTurnState>): ChatTurnState {
-  return { id: "t1", text: "hi", steps: [], streamed: "", outcome: null, phase: "done", startedAt: 0, finishedAt: 1, ...partial };
+  return { id: "t1", text: "hi", steps: [], streamed: "", outcome: null, rules: null, phase: "done", startedAt: 0, finishedAt: 1, ...partial };
 }
 
 describe("answerOf", () => {

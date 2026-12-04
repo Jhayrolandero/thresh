@@ -1,15 +1,18 @@
 import type { UIMessage } from "ai";
 
+import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
+
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 
 /**
  * What a turn streams: a "step" data part per tool call (same id = update),
  * the answer as text parts (one per model call; the last is the answer), and
- * one "outcome" at the end.
+ * one "outcome", then, when there is a treasury to watch, its rule cards.
  */
 export type OnboardDataParts = {
   step: OnboardStep;
   outcome: OnboardOutcome;
+  rules: OnboardRules;
 };
 
 export type OnboardUIMessage = UIMessage<never, OnboardDataParts>;

@@ -1,8 +1,10 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { PlusIcon } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { LogoMark } from "./logo-mark";
+import { WatchedTreasuries, WatchedTreasuriesSkeleton } from "./watched-treasuries";
 
 export function AppSidebar() {
   return (
@@ -22,9 +24,9 @@ export function AppSidebar() {
         <h2 className="px-2.5 py-1.5 font-mono text-[11px] font-normal tracking-[0.06em] text-dim uppercase">
           Treasuries
         </h2>
-        <p className="px-2.5 py-2 text-[13px] leading-normal text-muted-foreground">
-          Nothing watched yet. Paste an address to start.
-        </p>
+        <Suspense fallback={<WatchedTreasuriesSkeleton />}>
+          <WatchedTreasuries />
+        </Suspense>
       </section>
     </aside>
   );

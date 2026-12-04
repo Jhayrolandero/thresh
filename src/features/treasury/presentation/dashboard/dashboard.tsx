@@ -7,7 +7,7 @@ import { marketView } from "./market-view";
 import { moneyFlowView } from "./money-flow-view";
 import { newsView } from "./news-view";
 import { NoticedSection } from "./noticed-section";
-import { RulesStrip } from "./rules-strip";
+import { RulesStrip, RulesStripSkeleton } from "./rules-strip";
 import { sellCostView } from "./sell-cost-view";
 import { stableShareView } from "./stable-share-view";
 import { TileSlot, TileSkeleton } from "./tile-slot";
@@ -30,7 +30,7 @@ export function Dashboard({ run }: { run: DashboardRun }) {
         <TileSlot id="sell-cost" network={network} result={tiles.sellCost} view={sellCostView} />
         <TileSlot id="news" network={network} result={tiles.news} view={newsView} />
       </div>
-      <RulesStrip />
+      <RulesStrip address={run.address} network={network} sources={run.sources} />
       <NoticedSection result={tiles.noticed} />
       <p className="text-right font-mono text-xs text-dim">Prices as of {formatUtcTime(run.fetchedAt)}</p>
     </div>
@@ -46,7 +46,7 @@ export function DashboardSkeleton() {
           <TileSkeleton key={id} id={id} />
         ))}
       </div>
-      <RulesStrip />
+      <RulesStripSkeleton />
     </div>
   );
 }

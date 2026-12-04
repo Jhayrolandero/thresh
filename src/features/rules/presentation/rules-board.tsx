@@ -1,0 +1,224 @@
+"use client";
+
+import { useEffect, useRef, useState, useTransition } from "react";
+import { MoreHorizontalIcon, PlusIcon } from "lucide-react";
+
+import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+import { cn } from "@/lib/utils";
+
+import type { RuleCounts, RuleRow } from "../application/treasury-rules";
+import { FAMILIES, type Family } from "../domain/signals";
+import { addRuleAction, compileRuleAction, deleteRuleAction, setRuleEnabledAction, type ActionResult } from "./actions";
+import { AddRuleForm } from "./add-rule-form";
+import { BTN_PRIMARY } from "./buttons";
+import { CheckedAgo } from "./checked-ago";
+import { ClosenessBar, StatusPill } from "./rule-status";
+
+type StatusFilter = "all" | "broken" | "close" | "ok";
+const STATUS_TABS: { id: StatusFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "broken", label: "Broken" },
+  { id: "close", label: "Close" },
+  { id: "ok", label: "OK" },
+];
+const GRID = "grid grid-cols-[minmax(0,1.6fr)_96px_minmax(0,1fr)_140px_84px_40px] items-center gap-3.5";
+
+export type BoardProps = {
+  address: string;
+  network: SolanaNetwork;
+  rows: RuleRow[];
+  counts: RuleCounts;
+  checkedAt: number | null;
+};
+
+/**
+ * The Rules board (MVP subset): status tabs with counts, a filter by family,
+ * one row per rule with its live status, and "+ Add a rule" in the member's
+ * own words. Rules are checked when the page opens; there is no loop yet.
+ */
+export function RulesBoard({ address, network, rows, counts, checkedAt }: BoardProps) {
+  const [status, setStatus] = useState<StatusFilter>("all");
+  const [family, setFamily] = useState<Family | "all">("all");
+  const [adding, setAdding] = useState(false);
+  const target = { address, network };
+
+  const shown = rows.filter(
+    (r) => (status === "all" || r.result?.status === status) && (family === "all" || r.families.includes(family)),
+  );
+  const countOf = (id: StatusFilter) => (id === "all" ? counts.all : counts[id]);
+
+  return (
+    <div className="flex flex-col gap-6 py-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-[28px] font-bold tracking-tight">Rules</h2>
+          <p className="text-[15px] text-muted-foreground">Thresh checks every rule when you open this page. Alerts and Telegram come next.</p>
+        </div>
+        <button type="button" className={BTN_PRIMARY} onClick={() => setAdding(true)} aria-expanded={adding}>
+          <PlusIcon />
+          Add a rule
+        </button>
+      </div>
+
+      {adding && (
+        <AddRuleForm
+          compile={(text) => compileRuleAction({ ...target, text })}
+          save={(text, check) => addRuleAction({ ...target, text, check })}
+          onClose={() => setAdding(false)}
+        />
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter by status">
+          {STATUS_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={status === tab.id}
+              onClick={() => setStatus(tab.id)}
+              className={cn(
+                "rounded-md border px-2.5 py-1.5 text-[13px]",
+                status === tab.id ? "border-foreground text-foreground" : "border-input text-muted-foreground hover:text-foreground",
+                tab.id === "broken" && counts.broken > 0 && "text-primary",
+              )}
+            >
+              {tab.label} <span className="font-mono">{countOf(tab.id)}</span>
+            </button>
+          ))}
+        </div>
+        <label className="flex items-center gap-2 text-[13px] text-muted-foreground">
+          Kind
+          <select
+            value={family}
+            onChange={(e) => setFamily(e.target.value as Family | "all")}
+            className="rounded-md border border-input bg-card px-2.5 py-1.5 text-[13px] text-foreground"
+          >
+            <option value="all">All kinds</option>
+            {FAMILIES.map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="rounded-[10px] border border-input" data-rules-table="">
+        <div className={cn(GRID, "border-b border-input px-3.5 py-2 font-mono text-[11px] tracking-[0.06em] text-muted-foreground uppercase")}>
+          <span>Rule</span>
+          <span>Status</span>
+          <span>How close to the limit</span>
+          <span>Now</span>
+          <span>Checked</span>
+          <span />
+        </div>
+        {shown.length === 0 ? (
+          <p className="px-3.5 py-6 text-[13px] text-muted-foreground">
+            {rows.length === 0 ? "No rules yet. Add one in your own words." : "No rules match these filters."}
+          </p>
+        ) : (
+          <ul>
+            {shown.map((row) => (
+              <RuleRowView key={row.id} row={row} checkedAt={checkedAt} target={target} />
+            ))}
+          </ul>
+        )}
+        <p className="px-3.5 py-2.5 font-mono text-xs text-muted-foreground">
+          Showing {shown.length} of {rows.length} · sorted by most urgent
+        </p>
+      </div>
+      <p className="border-t border-input pt-4 text-sm text-muted-foreground">{COINGECKO_ATTRIBUTION}</p>
+    </div>
+  );
+}
+
+function RuleRowView({ row, checkedAt, target }: { row: RuleRow; checkedAt: number | null; target: { address: string; network: SolanaNetwork } }) {
+  const status = row.result?.status ?? "off";
+  const [error, setError] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  const run = (action: () => Promise<ActionResult<null>>) =>
+    start(async () => {
+      setError(null);
+      const result = await action();
+      if (!result.ok) setError(result.error);
+    });
+
+  return (
+    <li
+      data-rule-row=""
+      data-rule-status={status}
+      aria-busy={pending || undefined}
+      className={cn(GRID, "border-b border-input px-3.5 py-3", status === "broken" && "bg-primary/6", pending && "opacity-60")}
+    >
+      <div className="flex min-w-0 flex-col gap-0.5" title={row.preview ?? undefined}>
+        <span className="truncate text-sm font-bold" data-rule-text="">
+          {row.text}
+        </span>
+        <span className="font-mono text-[11px] text-muted-foreground">
+          {row.families.join(" · ") || "Rule"} · added by {row.addedBy === "you" ? "You" : "Thresh"}
+        </span>
+        {(error || (row.result?.status === "unknown" && row.result.detail)) && (
+          <span className="text-xs text-dim" role={error ? "alert" : undefined}>
+            {error ?? row.result?.detail}
+          </span>
+        )}
+      </div>
+      <StatusPill status={status} />
+      <ClosenessBar status={status} ratio={row.result?.ratio ?? null} />
+      <span className={cn("truncate font-mono text-xs", status === "broken" ? "text-primary" : "text-muted-foreground")} title={row.result?.detail}>
+        {row.result?.now ?? "—"}
+      </span>
+      <span className="font-mono text-[11px] text-muted-foreground">{row.result && checkedAt ? <CheckedAgo at={checkedAt} /> : "—"}</span>
+      <RowMenu
+        enabled={row.enabled}
+        label={row.text}
+        onToggle={() => run(() => setRuleEnabledAction({ ...target, id: row.id, enabled: !row.enabled }))}
+        onDelete={() => run(() => deleteRuleAction({ ...target, id: row.id }))}
+      />
+    </li>
+  );
+}
+
+function RowMenu({ enabled, label, onToggle, onDelete }: { enabled: boolean; label: string; onToggle: () => void; onDelete: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [open]);
+  const item = "w-full px-3 py-1.5 text-left text-[13px] hover:bg-secondary";
+  return (
+    <div ref={ref} className="relative justify-self-end">
+      <button
+        type="button"
+        aria-label={`Actions for ${label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="grid h-7 w-9 place-items-center rounded-md border border-input text-muted-foreground hover:text-foreground"
+      >
+        <MoreHorizontalIcon className="size-4" />
+      </button>
+      {open && (
+        <div role="menu" className="absolute right-0 z-10 mt-1 flex w-36 flex-col rounded-md border border-input bg-card py-1 shadow-lg">
+          <button type="button" role="menuitem" className={item} onClick={() => (setOpen(false), onToggle())}>
+            {enabled ? "Turn off" : "Turn on"}
+          </button>
+          <button type="button" role="menuitem" className={cn(item, "text-primary")} onClick={() => (setOpen(false), onDelete())}>
+            Delete
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
