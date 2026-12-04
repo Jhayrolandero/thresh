@@ -5,7 +5,7 @@ import { AlertsRoute, AlertsSkeleton } from "@/features/watch/presentation/alert
 
 export default function AlertsPage({ params, searchParams }: PageProps<"/t/[address]/alerts">) {
   return (
-    <div className="flex flex-col py-6">
+    <div className="flex flex-col gap-[22px]">
       <Suspense fallback={<TelegramBannerSkeleton />}>
         <TelegramBannerRoute params={params} searchParams={searchParams} />
       </Suspense>

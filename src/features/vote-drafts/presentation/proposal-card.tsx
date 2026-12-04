@@ -8,11 +8,12 @@ import { quoteTime } from "../domain/swap-plan";
 import { MAINNET_VOTE_WARNING, STALE_QUOTE_LINE, type VoteDraft } from "../domain/vote-draft";
 
 const STATUS_STYLE: Record<string, string> = {
-  Active: "border-primary text-primary",
-  Draft: "border-foreground text-foreground",
+  Active: "border-primary text-accent-text",
+  Draft: "border-line-2 text-foreground",
 };
 
-const LINK = "inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-secondary px-3 text-[13px] font-semibold hover:border-muted-foreground";
+const LINK = "inline-flex h-[30px] items-center gap-1.5 border border-border bg-card px-3 text-[13px] font-medium transition-colors hover:border-line-2 hover:bg-raise";
+const CAP = "font-mono text-[11px] tracking-[0.08em] uppercase text-dim";
 
 /** The card's headline: what executing the vote does. */
 function headline(draft: VoteDraft): string {
@@ -35,16 +36,16 @@ function headline(draft: VoteDraft): string {
  */
 export function ProposalCard({ draft, note, className }: { draft: VoteDraft; note?: string; className?: string }) {
   const status = draft.proposal?.status ?? "Unknown";
-  const votes = draft.proposal ? `${draft.proposal.approvals} of ${draft.threshold} votes` : `? of ${draft.threshold} votes`;
   const mainnet = draft.network === "mainnet";
   return (
-    <section data-proposal-card="" data-proposal-status={status} data-proposal-network={draft.network} className={cn("rounded-2xl border border-input bg-card p-4", className)}>
-      <div className="flex items-start gap-3">
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="text-xs font-semibold tracking-[0.1em] text-muted-foreground uppercase">
+    <section data-proposal-card="" data-proposal-status={status} data-proposal-network={draft.network} className={cn("relative flex flex-col gap-3 overflow-hidden border border-border bg-card p-5", className)}>
+      <div aria-hidden className="t-obj t-obj-teal t-ring" style={{ width: 120, height: 120, top: 70, right: -44 }} />
+      <div className="relative flex items-start gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <span className={CAP}>
             Squads proposal · #{draft.transactionIndex} · {draft.network}
           </span>
-          <span className="mt-1 text-[15px] leading-snug font-semibold">{headline(draft)}</span>
+          <span className="text-[15.5px] leading-snug font-semibold">{headline(draft)}</span>
         </div>
         <div className="flex shrink-0 flex-wrap justify-end gap-2">
           <a href={draft.explorerUrl} target="_blank" rel="noreferrer" data-explorer-link="" className={LINK}>
@@ -59,33 +60,46 @@ export function ProposalCard({ draft, note, className }: { draft: VoteDraft; not
           )}
         </div>
       </div>
-      <div className="mt-3.5 flex flex-col gap-3">
+      <div className="relative flex flex-col gap-3">
         {mainnet && (
-          <p data-mainnet-warning="" className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-primary">
+          <p data-mainnet-warning="" className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-accent-text">
             <TriangleAlertIcon className="size-3.5" aria-hidden />
             {MAINNET_VOTE_WARNING}
           </p>
         )}
-        {draft.memo && <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{draft.memo}</p>}
-        <div className="flex flex-wrap items-center gap-4 rounded-xl bg-secondary px-3.5 py-3 text-[13px] font-medium">
-          <span data-proposal-state="" className={cn("inline-flex h-[22px] items-center rounded-full border px-2 font-mono text-[11px]", STATUS_STYLE[status] ?? "border-input text-muted-foreground")}>
+        {draft.memo && <p className="text-[13.5px] text-muted-foreground [overflow-wrap:anywhere]">{draft.memo}</p>}
+        <div className="flex flex-wrap items-center gap-4 border border-border bg-raise px-3.5 py-3">
+          <span data-proposal-state="" className={cn("inline-flex h-[22px] items-center rounded-full border px-2.5 font-mono text-[11px]", STATUS_STYLE[status] ?? "border-line-2 text-muted-foreground")}>
             {status}
           </span>
-          <span data-proposal-votes="">{votes}</span>
-          {draft.transfer && <span className="font-mono text-xs text-muted-foreground">to {shortenAddress(draft.transfer.destination)}</span>}
-          {draft.swap && (
-            <span className="font-mono text-xs text-muted-foreground">
-              at least {draft.swap.minimumReceive} · {draft.swap.slippageBps / 100}% slippage
+          <div className="flex flex-col gap-0.5">
+            <span className={CAP}>Votes</span>
+            <span data-proposal-votes="" className="font-mono text-[13px]">
+              {draft.proposal ? draft.proposal.approvals : "?"} of {draft.threshold}
             </span>
+          </div>
+          {draft.transfer && (
+            <div className="flex flex-col gap-0.5">
+              <span className={CAP}>To</span>
+              <span className="font-mono text-[13px] text-muted-foreground">{shortenAddress(draft.transfer.destination)}</span>
+            </div>
+          )}
+          {draft.swap && (
+            <div className="flex flex-col gap-0.5">
+              <span className={CAP}>At least</span>
+              <span className="font-mono text-[13px] text-muted-foreground">
+                {draft.swap.minimumReceive} · {draft.swap.slippageBps / 100}% slippage
+              </span>
+            </div>
           )}
         </div>
         {(draft.swap || draft.action === "swap") && (
-          <p data-quote-time="" className="text-[12.5px] text-muted-foreground">
+          <p data-quote-time="" className="text-[12.5px] text-dim">
             {draft.swap ? `Jupiter quote ${quoteTime(draft.swap.quotedAt)}: ` : "Jupiter quote time in the memo: "}
             {STALE_QUOTE_LINE}.
           </p>
         )}
-        <p className="text-[12.5px] text-muted-foreground">
+        <p className="text-[12.5px] text-dim">
           {note ? `${note} ` : ""}Members vote on it in Squads; Thresh can&apos;t approve or execute it.
           {mainnet ? " Open it in the Squads app or on Solana Explorer." : " Devnet only: open it on Solana Explorer."}
         </p>

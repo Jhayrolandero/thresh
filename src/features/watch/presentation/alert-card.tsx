@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowUpRightIcon, CheckIcon, CircleAlertIcon, ClipboardCheckIcon, DatabaseIcon, SparklesIcon, TrendingUpIcon, type LucideIcon } from "lucide-react";
+import { ArrowUpRightIcon, CheckIcon, CircleAlertIcon, ClipboardCheckIcon, SparkleIcon, TrendingUpIcon, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { BTN_PRIMARY } from "@/features/rules/presentation/buttons";
@@ -19,75 +19,66 @@ const ICONS: Record<AlertKind, LucideIcon> = {
   rule_recovered: CheckIcon,
 };
 
-const SMALL_BUTTON = "inline-flex h-[30px] items-center justify-center gap-2 rounded-md border px-2.5 text-[13px] font-semibold whitespace-nowrap transition-colors [&_svg]:size-3.5";
+const SMALL_BUTTON = "inline-flex h-[30px] items-center justify-center gap-1.5 border px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors [&_svg]:size-[13px]";
 
 /** The home chat with "Why: <title>" in its box: the member sends it (or edits it first). */
 export const askWhyHref = (title: string): string => `/?ask=${encodeURIComponent(`Why: ${title}`)}`;
 
-/** HFAlerts' timeline: a card per alert, newest first, an icon on a rail at its left. */
+/** A card per alert, newest first: the kind in caps with its icon, "New" while it is fresh, the time, the title, the detail, the source and the actions. */
 export function AlertTimeline({ alerts }: { alerts: AlertView[] }) {
   const now = useNow();
   return (
-    <ol className="flex flex-col" data-alert-list="">
-      {alerts.map((alert, i) => (
-        <AlertItem key={alert.id} alert={alert} now={now} last={i === alerts.length - 1} />
+    <ol className="flex flex-col gap-3" data-alert-list="">
+      {alerts.map((alert) => (
+        <AlertItem key={alert.id} alert={alert} now={now} />
       ))}
     </ol>
   );
 }
 
-function AlertItem({ alert, now, last }: { alert: AlertView; now: number; last: boolean }) {
+function AlertItem({ alert, now }: { alert: AlertView; now: number }) {
   const Icon = ICONS[alert.kind];
   const fresh = now !== 0 && isNewAlert(alert.createdAt, now);
   return (
-    <li className="flex items-stretch gap-4" data-alert-card="" data-alert-kind={alert.kind} data-alert-new={fresh ? "" : undefined}>
-      <div className="flex w-7 shrink-0 flex-col items-center">
-        <span
-          className={cn(
-            "grid size-7 place-items-center rounded-lg",
-            fresh ? "bg-primary text-primary-foreground" : "border border-input bg-secondary text-muted-foreground",
-          )}
-        >
-          <Icon className="size-[15px]" strokeWidth={1.75} aria-hidden />
+    <li
+      className={cn("flex flex-col gap-2 border bg-card px-5 py-[18px] transition-colors hover:border-line-2", "border-border")}
+      data-alert-card=""
+      data-alert-kind={alert.kind}
+      data-alert-new={fresh ? "" : undefined}
+    >
+      <div className="flex items-center gap-2">
+        <span className={cn("inline-flex", fresh ? "text-primary" : "text-dim")}>
+          <Icon className="size-3.5" strokeWidth={1.75} aria-hidden />
         </span>
-        {!last && <div className="mt-1.5 w-px flex-1 bg-border" />}
+        <span className={cn("font-mono text-[11px] tracking-[0.08em] uppercase", fresh ? "text-accent-text" : "text-dim")}>{ALERT_KIND_LABEL[alert.kind]}</span>
+        {fresh && <span className="inline-flex h-[18px] items-center rounded-full bg-primary px-[7px] text-[10.5px] font-semibold text-primary-foreground">New</span>}
+        <span className="ml-auto font-mono text-[11px] text-dim">{now === 0 ? null : agoText(alert.createdAt, now)}</span>
       </div>
-      <div className={cn("mb-3.5 flex min-w-0 flex-1 flex-col gap-2 rounded-[10px] border bg-card px-[18px] py-4", fresh ? "border-primary/35" : "border-border")}>
-        <div className="flex items-center gap-2">
-          <span className={cn("font-mono text-[11px] tracking-[0.06em] uppercase", fresh ? "text-primary" : "text-dim")}>{ALERT_KIND_LABEL[alert.kind]}</span>
-          {fresh && <span className="inline-flex h-[18px] items-center rounded-full bg-primary px-2 text-[10.5px] font-bold text-primary-foreground">New</span>}
-          <span className="ml-auto font-mono text-xs text-dim">{now === 0 ? null : agoText(alert.createdAt, now)}</span>
-        </div>
-        <span className="text-base leading-snug font-bold [overflow-wrap:anywhere]">{alert.title}</span>
-        <span className="leading-normal text-muted-foreground">{alert.body}</span>
-        {alert.voteNote && <span className="text-[13px] leading-normal text-dim">No vote drafted: {alert.voteNote}</span>}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Pill>
-            <DatabaseIcon className="size-[11px]" aria-hidden />
-            {alert.source}
-          </Pill>
-        </div>
-        <div className="mt-1 flex flex-wrap items-center gap-2">
-          {alert.voteUrl && (
-            <a href={alert.voteUrl} target="_blank" rel="noreferrer" data-review-vote="" className={cn(BTN_PRIMARY, SMALL_BUTTON, "h-[30px] px-2.5 text-[13px]")}>
-              <ClipboardCheckIcon />
-              Review draft vote
-            </a>
-          )}
-          {alert.voteUrl && alert.voteWarning && (
-            <span data-vote-warning="" className="text-[12.5px] font-semibold text-primary">
-              {alert.voteWarning}
-            </span>
-          )}
-          <Link
-            href={askWhyHref(alert.title)}
-            data-ask-why=""
-            className={cn(SMALL_BUTTON, "border-transparent text-muted-foreground hover:bg-secondary hover:text-foreground")}
-          >
-            <SparklesIcon />
-            Ask why
-          </Link>
-        </div>
+      <h3 className="text-[15.5px] leading-[1.35] font-semibold [overflow-wrap:anywhere]">{alert.title}</h3>
+      <p className="text-sm text-muted-foreground">{alert.body}</p>
+      {alert.voteNote && <p className="text-[12.5px] text-dim">No vote drafted: {alert.voteNote}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Pill>{alert.source}</Pill>
+        <div className="flex-1" />
+        {alert.voteUrl && (
+          <a href={alert.voteUrl} target="_blank" rel="noreferrer" data-review-vote="" className={cn(BTN_PRIMARY, SMALL_BUTTON)}>
+            <ClipboardCheckIcon aria-hidden />
+            Review draft vote
+          </a>
+        )}
+        {alert.voteUrl && alert.voteWarning && (
+          <span data-vote-warning="" className="text-[12.5px] font-semibold text-accent-text">
+            {alert.voteWarning}
+          </span>
+        )}
+        <Link
+          href={askWhyHref(alert.title)}
+          data-ask-why=""
+          className={cn(SMALL_BUTTON, "border-transparent text-muted-foreground hover:bg-raise hover:text-foreground")}
+        >
+          <SparkleIcon aria-hidden />
+          Ask why
+        </Link>
       </div>
     </li>
   );

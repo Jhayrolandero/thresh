@@ -63,8 +63,8 @@ const baseUrl = args.find((a) => !a.startsWith("--"));
 const width = Number(args.find((a) => a.startsWith("--width="))?.slice("--width=".length)) || 1360;
 const shotsDir = args.find((a) => a.startsWith("--shots="))?.slice("--shots=".length) ?? ".qa/dashboard";
 
-/** The tiles of the grid: the timeline below it has no fixed size. */
-const GRID_TILES: readonly string[] = TILES.filter((id) => id !== "rules" && id !== "noticed");
+/** The tiles of the grid: the rules strip, the timeline and the news column below it have no fixed size. */
+const GRID_TILES: readonly string[] = TILES.filter((id) => id !== "rules" && id !== "noticed" && id !== "news");
 
 const tile = (page: Page, id: string) => page.locator(`[data-tile="${id}"]`);
 

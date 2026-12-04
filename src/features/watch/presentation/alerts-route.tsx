@@ -26,7 +26,7 @@ export async function AlertsRoute({
   try {
     feed = await getServerAlerts({ address, network });
   } catch {
-    return <p className="mt-[22px] text-[13px] text-muted-foreground">Couldn&apos;t load the alerts. Try again in a moment.</p>;
+    return <p className="text-[13px] text-muted-foreground">Couldn&apos;t load the alerts. Try again in a moment.</p>;
   }
   // Not watched: the banner above already says so.
   if (feed.status === "unwatched") return null;
@@ -35,5 +35,5 @@ export async function AlertsRoute({
 }
 
 export function AlertsSkeleton() {
-  return <div className="mt-[22px] h-40 rounded-[10px] border border-border bg-card" aria-busy="true" data-alerts-feed="loading" />;
+  return <div className="h-40 border border-border bg-card" aria-busy="true" data-alerts-feed="loading" />;
 }

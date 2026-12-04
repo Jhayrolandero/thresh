@@ -1,6 +1,6 @@
 "use client";
 
-import { DatabaseIcon, PanelLeftIcon } from "lucide-react";
+import { DatabaseIcon } from "lucide-react";
 
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 import { useShellState } from "./shell-state";
@@ -22,7 +22,10 @@ export function StatusBar({ pace }: { pace: string }) {
         aria-pressed={sidebarOpen}
         className={`${CELL} cursor-pointer border-r border-border hover:bg-raise hover:text-foreground`}
       >
-        <PanelLeftIcon className="size-[13px] shrink-0" strokeWidth={1.75} aria-hidden />
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
+          <rect x="3" y="4" width="18" height="16" />
+          <path d="M9 4v16" />
+        </svg>
         Sidebar
       </button>
       <div className="flex-1" />

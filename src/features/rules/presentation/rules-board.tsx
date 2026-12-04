@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { MoreHorizontalIcon, PlusIcon } from "lucide-react";
+import { DatabaseIcon, MoreHorizontalIcon, PlusIcon } from "lucide-react";
 
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
@@ -27,7 +27,7 @@ const STATUS_TABS: { id: StatusFilter; label: string }[] = [
   { id: "close", label: "Close" },
   { id: "ok", label: "OK" },
 ];
-const GRID = "grid grid-cols-[minmax(0,1.6fr)_96px_minmax(0,1fr)_140px_84px_40px] items-center gap-3.5";
+const GRID = "grid grid-cols-[minmax(0,1.7fr)_106px_minmax(0,1fr)_132px_90px_36px] items-center gap-3.5";
 
 export type { DraftingView } from "./vote-state";
 
@@ -61,18 +61,18 @@ export function RulesBoard({ address, network, rows, counts, checkedAt, drafting
   const countOf = (id: StatusFilter) => (id === "all" ? counts.all : counts[id]);
 
   return (
-    <div className="flex flex-col gap-6 py-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-[28px] font-bold tracking-tight">Rules</h2>
-          <p className="text-[15px] text-muted-foreground">Thresh checks every rule {pace}. Broken ones go to Telegram.</p>
-          <CheckedTick at={lastTickAt} className="font-mono text-xs text-dim" />
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="flex min-w-60 flex-1 flex-col gap-1">
+          <h2 className="text-lg font-semibold tracking-[-0.01em]">Rules</h2>
+          <p className="text-[13.5px] text-muted-foreground">Thresh checks every rule {pace}. Broken ones go to Telegram.</p>
         </div>
-        <button type="button" className={BTN_PRIMARY} onClick={() => setAdding(true)} aria-expanded={adding}>
+        <button type="button" className={BTN_PRIMARY} onClick={() => setAdding((a) => !a)} aria-expanded={adding}>
           <PlusIcon />
           Add a rule
         </button>
       </div>
+      <CheckedTick at={lastTickAt} className="-mt-3 font-mono text-xs text-dim" />
 
       {adding && (
         <AddRuleForm
@@ -92,9 +92,9 @@ export function RulesBoard({ address, network, rows, counts, checkedAt, drafting
               aria-selected={status === tab.id}
               onClick={() => setStatus(tab.id)}
               className={cn(
-                "rounded-md border px-2.5 py-1.5 text-[13px]",
-                status === tab.id ? "border-foreground text-foreground" : "border-input text-muted-foreground hover:text-foreground",
-                tab.id === "broken" && counts.broken > 0 && "text-primary",
+                "h-8 border px-3 text-[13px] transition-colors",
+                status === tab.id ? "border-foreground text-foreground" : "border-border text-muted-foreground hover:border-line-2 hover:text-foreground",
+                tab.id === "broken" && counts.broken > 0 && status !== tab.id && "text-accent-text",
               )}
             >
               {tab.label} <span className="font-mono">{countOf(tab.id)}</span>
@@ -106,7 +106,7 @@ export function RulesBoard({ address, network, rows, counts, checkedAt, drafting
           <select
             value={family}
             onChange={(e) => setFamily(e.target.value as Family | "all")}
-            className="rounded-md border border-input bg-card px-2.5 py-1.5 text-[13px] text-foreground"
+            className="h-8 border border-border bg-card px-2.5 text-[13px] text-foreground"
           >
             <option value="all">All kinds</option>
             {FAMILIES.map((f) => (
@@ -118,8 +118,9 @@ export function RulesBoard({ address, network, rows, counts, checkedAt, drafting
         </label>
       </div>
 
-      <div className="rounded-[10px] border border-input" data-rules-table="">
-        <div className={cn(GRID, "border-b border-input px-3.5 py-2 font-mono text-[11px] tracking-[0.06em] text-muted-foreground uppercase")}>
+      <div className="overflow-x-auto border border-border" data-rules-table="">
+        <div className="min-w-[880px]">
+        <div className={cn(GRID, "border-b border-border px-4 py-[11px] font-mono text-[11px] tracking-[0.08em] text-dim uppercase")}>
           <span>Rule</span>
           <span>Status</span>
           <span>How close to the limit</span>
@@ -128,7 +129,7 @@ export function RulesBoard({ address, network, rows, counts, checkedAt, drafting
           <span />
         </div>
         {shown.length === 0 ? (
-          <p className="px-3.5 py-6 text-[13px] text-muted-foreground">
+          <p className="px-4 py-6 text-[13.5px] text-muted-foreground">
             {rows.length === 0 ? "No rules yet. Add one in your own words." : "No rules match these filters."}
           </p>
         ) : (
@@ -138,11 +139,15 @@ export function RulesBoard({ address, network, rows, counts, checkedAt, drafting
             ))}
           </ul>
         )}
-        <p className="px-3.5 py-2.5 font-mono text-xs text-muted-foreground">
+        <p className="px-4 py-3 font-mono text-xs text-dim">
           Showing {shown.length} of {rows.length} · sorted by most urgent
         </p>
+        </div>
       </div>
-      <p className="border-t border-input pt-4 text-sm text-muted-foreground">{COINGECKO_ATTRIBUTION}</p>
+      <p className="flex items-center gap-1.5 text-[12.5px] text-dim">
+        <DatabaseIcon className="size-3 shrink-0" strokeWidth={1.75} aria-hidden />
+        {COINGECKO_ATTRIBUTION}
+      </p>
     </div>
   );
 }
@@ -190,13 +195,13 @@ function RuleRowView({
       data-rule-row=""
       data-rule-status={status}
       aria-busy={pending || undefined}
-      className={cn(GRID, "border-b border-input px-3.5 py-3", status === "broken" && "bg-primary/6", pending && "opacity-60")}
+      className={cn(GRID, "border-b border-border px-4 py-3.5 transition-colors hover:bg-raise", status === "broken" && "bg-primary/5 hover:bg-primary/8", pending && "opacity-60")}
     >
       <div className="flex min-w-0 flex-col gap-0.5" title={row.preview ?? undefined}>
-        <span className="truncate text-sm font-bold" data-rule-text="">
+        <span className="truncate text-sm font-semibold" data-rule-text="">
           {row.text}
         </span>
-        <span className="font-mono text-[11px] text-muted-foreground">
+        <span className="font-mono text-[11px] text-dim">
           {row.families.join(" · ") || "Rule"} · added by {row.addedBy === "you" ? "You" : "Thresh"}
         </span>
         {(error || (row.result?.status === "unknown" && row.result.detail)) && (
@@ -207,10 +212,10 @@ function RuleRowView({
       </div>
       <StatusPill status={status} />
       <ClosenessBar status={status} ratio={row.result?.ratio ?? null} />
-      <span className={cn("truncate font-mono text-xs", status === "broken" ? "text-primary" : "text-muted-foreground")} title={row.result?.detail}>
+      <span className={cn("truncate font-mono text-[12.5px]", status === "broken" ? "text-accent-text" : "text-muted-foreground")} title={row.result?.detail}>
         {row.result?.now ?? "—"}
       </span>
-      <span className="font-mono text-[11px] text-muted-foreground">{row.result && checkedAt ? <CheckedAgo at={checkedAt} /> : "—"}</span>
+      <span className="font-mono text-[11.5px] text-dim">{row.result && checkedAt ? <CheckedAgo at={checkedAt} /> : "—"}</span>
       <RowMenu
         enabled={row.enabled}
         label={row.text}
@@ -218,7 +223,7 @@ function RuleRowView({
         onDelete={() => run(() => deleteRuleAction({ ...target, id: row.id }))}
         vote={voteItem}
       />
-      {vote && <ProposalCard draft={vote.draft} note={vote.note} className="col-span-full mt-1" />}
+      {vote && <ProposalCard draft={vote.draft} note={vote.note} className="col-span-full -mx-4 -mb-3.5 mt-1 border-x-0 border-b-0" />}
     </li>
   );
 }
@@ -252,7 +257,7 @@ function RowMenu({
       document.removeEventListener("keydown", close);
     };
   }, [open]);
-  const item = "w-full px-3 py-1.5 text-left text-[13px] hover:bg-secondary";
+  const item = "w-full px-3 py-2 text-left text-[13px] transition-colors hover:bg-raise";
   return (
     <div ref={ref} className="relative justify-self-end">
       <button
@@ -261,12 +266,12 @@ function RowMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="grid h-7 w-9 place-items-center rounded-md border border-input text-muted-foreground hover:text-foreground"
+        className="grid h-7 w-9 place-items-center border border-border text-muted-foreground transition-colors hover:border-line-2 hover:text-foreground"
       >
         <MoreHorizontalIcon className="size-4" />
       </button>
       {open && (
-        <div role="menu" className={cn("absolute right-0 z-10 mt-1 flex flex-col rounded-md border border-input bg-card py-1 shadow-lg", vote ? "w-64" : "w-36")}>
+        <div role="menu" className={cn("absolute top-full right-0 z-10 mt-1 flex flex-col border border-line-2 bg-card py-1", vote ? "w-64" : "w-36")}>
           {vote && (
             <>
               <button
@@ -279,14 +284,14 @@ function RowMenu({
               >
                 Draft a vote
               </button>
-              {vote.disabledReason && <p className="px-3 pb-1.5 text-xs leading-snug text-muted-foreground">{vote.disabledReason}</p>}
-              <div className="my-1 border-t border-input" />
+              {vote.disabledReason && <p className="px-3 pb-2 text-xs leading-snug text-muted-foreground">{vote.disabledReason}</p>}
+              <div className="my-1 h-px bg-border" />
             </>
           )}
           <button type="button" role="menuitem" className={item} onClick={() => (setOpen(false), onToggle())}>
-            {enabled ? "Turn off" : "Turn on"}
+            {enabled ? "Pause" : "Resume"}
           </button>
-          <button type="button" role="menuitem" className={cn(item, "text-primary")} onClick={() => (setOpen(false), onDelete())}>
+          <button type="button" role="menuitem" className={cn(item, "text-down")} onClick={() => (setOpen(false), onDelete())}>
             Delete
           </button>
         </div>

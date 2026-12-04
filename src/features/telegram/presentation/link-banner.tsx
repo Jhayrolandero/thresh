@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckIcon, ClockIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon } from "lucide-react";
 
 import { BTN_DEFAULT, BTN_PRIMARY } from "@/features/rules/presentation/buttons";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
@@ -79,12 +79,11 @@ export function LinkBanner({ address, network }: { address: string; network: Sol
 
   return (
     <BannerCard state={phase.kind === "ready" ? (expired ? "expired" : "ready") : phase.kind}>
-      <div className="flex flex-col gap-1.5">
-        <h2 className="text-[22px] font-bold tracking-tight">Get alerts in your Telegram group</h2>
-        <p className="max-w-[560px] leading-normal text-muted-foreground">
-          The agent posts payments out, big price moves and broken rules to your group. Anyone in the group can ask it questions. It still can&apos;t move money.
-        </p>
-      </div>
+      <span className="font-mono text-[11px] tracking-[0.08em] text-accent-text uppercase">Telegram</span>
+      <h2 className="text-[22px] font-semibold tracking-[-0.015em]">Get alerts in your Telegram group</h2>
+      <p className="max-w-[560px] text-[14.5px] text-muted-foreground">
+        The agent posts payments out, big price moves and broken rules to your group. Anyone in the group can ask it questions. It still can&apos;t move money.
+      </p>
 
       <div className="flex flex-wrap items-center gap-3.5">
         {code && !expired ? (
@@ -93,58 +92,54 @@ export function LinkBanner({ address, network }: { address: string; network: Sol
             target="_blank"
             rel="noopener noreferrer"
             data-testid="add-to-telegram"
-            className={cn(BTN_PRIMARY, "h-[42px]")}
+            className={cn(BTN_PRIMARY, "h-[38px] px-4 font-semibold")}
           >
-            <TelegramIcon size={17} fill="#0B0D0C" />
+            <TelegramIcon size={16} color="#0a0a0a" />
             Add to a Telegram group
           </a>
         ) : (
-          <button type="button" disabled data-testid="add-to-telegram" className={cn(BTN_PRIMARY, "h-[42px]")}>
-            <TelegramIcon size={17} fill="#0B0D0C" />
+          <button type="button" disabled data-testid="add-to-telegram" className={cn(BTN_PRIMARY, "h-[38px] px-4 font-semibold")}>
+            <TelegramIcon size={16} color="#0a0a0a" />
             Add to a Telegram group
           </button>
         )}
-        <span className="text-[12.5px] leading-snug text-[var(--dim)]">
-          Opens Telegram and lets you pick a group.
-          <br />
-          You need to be an admin of that group.
-        </span>
+        <span className="max-w-[300px] text-[12.5px] text-dim">Opens Telegram and lets you pick a group. You need to be an admin of that group.</span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2.5 border-t border-dashed border-input pt-3.5">
-        <span className="text-[13px] text-muted-foreground">Bot already in the group? Send this there:</span>
-        {phase.kind === "failed" ? (
-          <span className="text-[13px] text-destructive" data-testid="link-error">
-            {phase.error}
-          </span>
-        ) : (
-          <span
-            data-testid="link-code"
-            className={cn(
-              "rounded-md border border-primary/35 bg-primary/12 px-2.5 py-[5px] font-mono text-[15px] whitespace-nowrap text-primary",
-              (!code || expired) && "opacity-50",
-              expired && "line-through",
-            )}
-          >
-            {code ? code.command : "/link ····-····"}
-          </span>
-        )}
-        {expired || phase.kind === "failed" ? (
-          <button type="button" className={cn(BTN_DEFAULT, "h-7 px-2.5 text-[13px]")} onClick={getNewCode}>
-            Get a new code
-          </button>
-        ) : (
-          <button type="button" className={cn(BTN_DEFAULT, "h-7 px-2.5 text-[13px]")} onClick={copy} disabled={!code}>
-            {copied ? <CheckIcon className="!size-[13px]" /> : <CopyIcon className="!size-[13px]" />}
-            {copied ? "Copied" : "Copy"}
-          </button>
-        )}
-        {code && (
-          <span data-testid="link-countdown" className="flex items-center gap-[5px] font-mono text-xs text-[var(--dim)]">
-            <ClockIcon className="!size-3" />
-            {expired ? "Expired" : `${formatCountdown(remaining)} · one use`}
-          </span>
-        )}
+      <div className="h-px bg-border" />
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-baseline gap-2.5">
+          <span className="font-mono text-[11px] tracking-[0.08em] text-foreground uppercase">Bot already in the group? Send this there</span>
+          {code && (
+            <span data-testid="link-countdown" className="text-xs text-dim">
+              {expired ? "Expired" : `one use · expires in ${formatCountdown(remaining)}`}
+            </span>
+          )}
+        </div>
+        <div className="flex max-w-[520px] items-center gap-2.5 border border-border p-2 pl-3.5">
+          {phase.kind === "failed" ? (
+            <span className="flex-1 text-[13px] text-down" data-testid="link-error">
+              {phase.error}
+            </span>
+          ) : (
+            <span
+              data-testid="link-code"
+              className={cn("flex-1 font-mono text-[15px] whitespace-nowrap text-accent-text", (!code || expired) && "opacity-50", expired && "line-through")}
+            >
+              {code ? code.command : "/link ····-····"}
+            </span>
+          )}
+          {expired || phase.kind === "failed" ? (
+            <button type="button" className={cn(BTN_DEFAULT, "h-8 px-3 text-[13px]")} onClick={getNewCode}>
+              Get a new code
+            </button>
+          ) : (
+            <button type="button" className={cn(BTN_DEFAULT, "h-8 px-3 text-[13px]")} onClick={copy} disabled={!code}>
+              {copied ? <CheckIcon className="!size-[13px]" /> : <CopyIcon className="!size-[13px]" />}
+              {copied ? "Copied" : "Copy"}
+            </button>
+          )}
+        </div>
       </div>
     </BannerCard>
   );

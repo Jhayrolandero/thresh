@@ -10,8 +10,6 @@ import type { Check } from "../domain/check";
 import type { ActionResult } from "./actions";
 import { BTN_DEFAULT, BTN_PRIMARY } from "./buttons";
 
-const EXAMPLE = 'e.g. "tell us if SOL drops 15% in a day"';
-
 /**
  * "+ Add a rule": the member describes it in their own words, Thresh shows
  * "I'll check that …" (written from the compiled check), and Save stores it.
@@ -53,35 +51,34 @@ export function AddRuleForm({
     });
 
   return (
-    <section className="flex flex-col gap-3 rounded-[10px] border border-input bg-card p-4" aria-label="Add a rule" data-add-rule="">
+    <section className="flex flex-col gap-3 border border-line-2 bg-card p-3.5" aria-label="Add a rule" data-add-rule="">
       {!result ? (
         <form
-          className="flex flex-col gap-3"
+          className="flex flex-wrap items-center gap-2.5"
           onSubmit={(e) => {
             e.preventDefault();
             if (text.trim()) check();
           }}
         >
-          <label className="flex flex-col gap-1.5 text-[13px] font-medium text-muted-foreground">
-            Describe the rule in your own words
-            <textarea
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder={EXAMPLE}
-              rows={2}
-              maxLength={500}
-              autoFocus
-              className="resize-none rounded-md border border-input bg-background px-3 py-2 text-[15px] text-foreground placeholder:text-dim focus-visible:border-ring focus-visible:outline-none"
-            />
+          <label htmlFor="new-rule" className="font-mono text-[11px] tracking-[0.08em] text-dim uppercase">
+            New rule
           </label>
-          <div className="flex gap-2">
-            <button type="submit" className={BTN_PRIMARY} disabled={pending || !text.trim()}>
-              {pending ? `${AGENT_NAME} is reading it…` : "Check this rule"}
-            </button>
-            <button type="button" className={BTN_DEFAULT} onClick={onClose}>
-              Cancel
-            </button>
-          </div>
+          <input
+            id="new-rule"
+            type="text"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="In your own words, e.g. Tell us if SOL drops 20% in a day"
+            maxLength={500}
+            autoFocus
+            className="h-9 min-w-60 flex-1 border border-border bg-background px-3 text-sm text-foreground placeholder:text-dim focus-visible:border-primary focus-visible:outline-none"
+          />
+          <button type="submit" className={BTN_PRIMARY} disabled={pending || !text.trim()}>
+            {pending ? `${AGENT_NAME} is reading it…` : "Check it"}
+          </button>
+          <button type="button" className={BTN_DEFAULT} onClick={onClose}>
+            Cancel
+          </button>
         </form>
       ) : (
         <div className="flex flex-col gap-3" data-compile-status={result.status}>

@@ -1,56 +1,39 @@
-import { TrendingDownIcon, TrendingUpIcon, WalletIcon } from "lucide-react";
-
 import type { TotalValueData } from "../../application/dashboard-tiles";
 import type { SolanaNetwork } from "../../domain/solana-account";
-import { formatPct, formatUsd } from "./format";
-import { valuationNote } from "./network-note";
+import { formatUsd } from "./format";
+import { Delta, Stat } from "./tile-parts";
+import { TileHeader } from "./tile-header";
 import { SourceLine, type TileView } from "./tile-slot";
 
-/** HFDashboard's hero tile: dithered band on top, the number at the bottom. */
+/** The hero tile: a moving dithered strip on top (the canvas's art strip over the app's own dither), the number at the bottom. */
 export function totalValueView(data: TotalValueData, network: SolanaNetwork): TileView {
-  const change = data.change24hPct;
-  const Trend = change !== null && change < 0 ? TrendingDownIcon : TrendingUpIcon;
   return {
     bare: true,
-    frameClass: "relative overflow-hidden border-input",
+    glow: "rgba(255,90,38,0.16)",
     body: (
       <>
-        {/* .dz sets its own position, so the dither sits in a wrapper that is placed. */}
-        <div className="absolute inset-x-0 top-0 bottom-[62%]" aria-hidden>
-          <div className="dz dz-chunk dz-accent size-full" />
-        </div>
-        <div
-          className="absolute inset-x-0 top-[38%] bottom-0 bg-[linear-gradient(180deg,rgba(18,21,19,0),#121513_30%)]"
-          aria-hidden
-        />
-        <div className="relative z-[2] mt-auto flex flex-col gap-2.5 p-5">
-          <div className="flex items-center gap-2">
-            <WalletIcon className="size-3.5 text-dim" strokeWidth={1.75} aria-hidden />
-            <h2 className="text-xs font-medium text-muted-foreground">Total value</h2>
+        <div className="relative h-16 shrink-0 overflow-hidden border-b border-border" aria-hidden>
+          {/* .dz sets its own position, so the app's dither sits in a wrapper that is placed. */}
+          <div className="absolute inset-0 opacity-25">
+            <div className="dz dz-chunk dz-accent size-full" />
           </div>
-          <span className="font-mono text-[clamp(40px,5vw,64px)] leading-none tracking-[-0.03em]" data-testid="total-usd">
+          <div className="t-dither absolute inset-0" />
+        </div>
+        <div className="relative flex flex-1 flex-col gap-3 p-5">
+          <TileHeader id="total-value" description={network === "mainnet" ? undefined : "Devnet balances, valued at mainnet prices."} />
+          <div className="min-h-2 flex-1" />
+          <span className="text-[40px] leading-none font-semibold tracking-[-0.035em]" data-testid="total-usd">
             {formatUsd(data.totalUsd)}
           </span>
-          <div className="flex flex-wrap items-center gap-2">
-            {change !== null ? (
-              <span
-                className={`inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[11.5px] font-medium ${
-                  change < 0 ? "border-input bg-secondary text-muted-foreground" : "border-primary/35 bg-primary/10 text-primary"
-                }`}
-              >
-                <Trend className="size-3" aria-hidden />
-                {formatPct(change, { sign: true })} in 24h
-              </span>
-            ) : (
-              <span className="font-mono text-[12.5px] text-muted-foreground">24h change not available</span>
-            )}
-            <span className="font-mono text-[12.5px] text-muted-foreground">
-              {data.holdingCount} {data.holdingCount === 1 ? "coin" : "coins"}
-            </span>
+          <div className="flex gap-7">
+            <Stat label="24h">
+              {data.change24hPct !== null ? <Delta pct={data.change24hPct} className="font-mono text-[15px]" /> : <span className="font-mono text-[15px] text-dim">not available</span>}
+            </Stat>
+            <Stat label="Coins">
+              <span className="font-mono text-[15px]">{data.holdingCount}</span>
+            </Stat>
           </div>
-          <SourceLine id="total-value" network={network}>
-            {valuationNote(network)}
-          </SourceLine>
+          <SourceLine id="total-value" network={network} />
         </div>
       </>
     ),
