@@ -342,7 +342,7 @@ export function createOnboardingSession(
     } catch (error) {
       return { error: error instanceof LabelInputError ? error.message : "Renaming failed (network or database). Do not say it was renamed." };
     }
-    if (outcome.status === "not_watched") return { status: "not_watched", reason: "No treasury is watched at this address yet, so there is nothing to rename. It is named when the user starts watching it." };
+    if (outcome.status === "not_watched") return { status: "not_watched", reason: "No treasury is watched at this address yet, so nothing was renamed. The user can rename it after they start watching it." };
     renamed.push({ label: outcome.label, networks: outcome.networks });
     return { status: "renamed", name: outcome.label, networks: outcome.networks };
   }

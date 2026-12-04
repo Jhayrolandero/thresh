@@ -95,7 +95,7 @@ function renameTools(session: OnboardingSession) {
   return {
     rename_treasury: tool({
       description:
-        "Renames a treasury the user already watches. Call it only when the user asked to name or rename a treasury, once, with an address the user wrote (the treasury's vault or its Squads multisig) and the name exactly as the user gave it, 1 to 60 characters; never invent or improve a name. A treasury that is not watched yet returns not_watched: say it is named when they start watching it. Say only what the tool returned.",
+        "Renames a treasury the user already watches. Call it only when the user asked to name or rename a treasury, once, with an address the user wrote (the treasury's vault or its Squads multisig) and the name exactly as the user gave it, 1 to 60 characters; never invent or improve a name. A treasury that is not watched yet returns not_watched: say nothing was renamed, and that they can rename it once they watch it. Say only what the tool returned.",
       inputSchema: z.object({ address: addressInput, name: z.string().describe("The new name, in the user's own words.") }),
       execute: ({ address, name }) => safely(() => session.rename(address, name)),
     }),
