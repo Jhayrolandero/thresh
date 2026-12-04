@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { bigint, boolean, index, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 import { RULE_AUTHORS } from "@/features/rules/domain/rule";
+import { ACTION_STATUSES } from "@/features/telegram/domain/pending-action";
 import { ALERT_KINDS, TELEGRAM_STATUSES } from "@/features/watch/domain/alert";
 
 import { SOLANA_NETWORKS } from "../../domain/solana-account";
@@ -68,6 +69,35 @@ export const linkCodes = pgTable(
     usedAt: timestamp("used_at", { withTimezone: true }),
   },
   (t) => [index("link_codes_treasury_id_idx").on(t.treasuryId)],
+);
+
+/**
+ * A change Thresh proposed in a linked group, waiting for an admin's Save (telegram feature).
+ * The first tap claims it with one UPDATE (status pending to running or cancelled, before expires_at),
+ * so a double tap or two admins cannot run it twice. The change itself is the `action` JSON
+ * (see agent/domain/proposed-action.ts), checked again when it is run.
+ */
+export const telegramActions = pgTable(
+  "telegram_actions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    treasuryId: uuid("treasury_id")
+      .notNull()
+      .references(() => treasuries.id, { onDelete: "cascade" }),
+    chatId: bigint("chat_id", { mode: "number" }).notNull(),
+    /** Telegram user id of the admin who asked. */
+    requestedBy: bigint("requested_by", { mode: "number" }).notNull(),
+    action: jsonb("action").notNull(),
+    status: text("status", { enum: ACTION_STATUSES }).notNull().default("pending"),
+    /** The bot message carrying the buttons, once sent. */
+    messageId: bigint("message_id", { mode: "number" }),
+    /** Telegram user id of the admin who tapped. */
+    resolvedBy: bigint("resolved_by", { mode: "number" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => [index("telegram_actions_treasury_id_idx").on(t.treasuryId)],
 );
 
 export const SQUAD_DRAFT_STATUSES = ["pending", "submitted", "failed"] as const;

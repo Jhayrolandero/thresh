@@ -6,18 +6,21 @@ import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasur
 import type { TelegramRepository } from "../data/telegram-repository";
 import type { ChatLimiter } from "../domain/chat-limiter";
 import {
+  ADMIN_CHECK_FAILED_LINE,
   ANSWER_FAILED_LINE,
   BAD_CODE_LINE,
   BUSY_LINE,
   EMPTY_QUESTION_LINE,
   HOURLY_LINE,
   LINK_FAILED_LINE,
+  NOT_ADMIN_LINE,
   NOT_LINKED_LINE,
   NO_CODE_LINE,
   PRIVATE_CHAT_LINE,
   linkedLine,
 } from "../domain/copy";
 import { parseLinkCode } from "../domain/link-code";
+import { ACTION_TTL_MS, PROPOSAL_FOOTER, callbackData, proposalText } from "../domain/pending-action";
 import {
   isAddressedToBot,
   isGroupChat,
@@ -25,19 +28,28 @@ import {
   stripMention,
   type BotIdentity,
   type IncomingMessage,
+  type Sender,
 } from "../domain/telegram-message";
-import type { AskThresh } from "./ask-thresh";
+import type { AskThresh, GroupAnswer } from "./ask-thresh";
 
-/** What the bot needs from Telegram: send a message, show "typing". */
+/** What the bot needs from Telegram: send and edit messages, show "typing", answer a button tap, ask who is an admin. */
 export type TelegramApi = {
   sendMessage(chatId: number, text: string, options?: { replyToMessageId?: number }): Promise<void>;
+  /** A message with Save and Cancel buttons (their callback data); the sent message's id. */
+  sendWithButtons(chatId: number, text: string, options: { replyToMessageId?: number; save: string; cancel: string }): Promise<number>;
+  /** Replaces a bot message's text and takes its buttons away. */
+  editMessage(chatId: number, messageId: number, text: string): Promise<void>;
+  /** Ends the button's spinner; the text shows to the person who tapped (as a pop-up with alert). */
+  answerCallback(callbackId: string, text?: string, options?: { alert?: boolean }): Promise<void>;
+  /** Whether the user is the group's creator or one of its administrators. Throws when Telegram can't say. */
+  isAdmin(chatId: number, userId: number): Promise<boolean>;
   sendTyping(chatId: number): Promise<void>;
 };
 
 export type MessageHandlerDeps = {
   bot: BotIdentity;
   api: TelegramApi;
-  telegram: Pick<TelegramRepository, "redeemCode" | "link" | "findByChat">;
+  telegram: Pick<TelegramRepository, "redeemCode" | "link" | "findByChat" | "createAction" | "setActionMessage">;
   treasuries: Pick<TreasuryRepository, "getById">;
   ask: AskThresh;
   limiter: ChatLimiter;
@@ -84,6 +96,44 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
     return reply(message, linkedLine(labelOf(treasury)));
   }
 
+  /**
+   * A member asked for a change: only an admin may, whatever came of it (a
+   * proposal, a rule that was dropped, a refusal). Fails closed: if Telegram
+   * can't say who is an admin, nothing is stored or answered.
+   */
+  async function change(message: IncomingMessage, treasury: WatchedTreasury, answer: GroupAnswer) {
+    const sender = message.from;
+    let admin = false;
+    try {
+      admin = sender ? await deps.api.isAdmin(message.chatId, sender.id) : false;
+    } catch {
+      return reply(message, ADMIN_CHECK_FAILED_LINE);
+    }
+    if (!sender || !admin) return reply(message, NOT_ADMIN_LINE);
+    if (answer.actions.length === 0) return reply(message, answer.text);
+    return propose(message, treasury, sender, answer);
+  }
+
+  /** Each proposal is stored, then shown with Save and Cancel; nothing changes until a tap. */
+  async function propose(message: IncomingMessage, treasury: WatchedTreasury, sender: Sender, answer: GroupAnswer) {
+    for (const action of answer.actions) {
+      const pending = await deps.telegram.createAction({
+        treasuryId: treasury.id,
+        chatId: message.chatId,
+        requestedBy: sender.id,
+        action,
+        expiresAt: new Date(deps.now() + ACTION_TTL_MS),
+      });
+      const sent = await deps.api.sendWithButtons(message.chatId, `${proposalText(action)}\n\n${PROPOSAL_FOOTER}`, {
+        replyToMessageId: message.messageId,
+        save: callbackData(pending.id, "save"),
+        cancel: callbackData(pending.id, "cancel"),
+      });
+      await deps.telegram.setActionMessage(pending.id, sent);
+    }
+    if (answer.notes.length > 0) await reply(message, answer.notes.join("\n"));
+  }
+
   async function question(message: IncomingMessage) {
     const text = stripMention(message.text, deps.bot.username).slice(0, MAX_CHAT_TEXT);
     if (!text) return reply(message, EMPTY_QUESTION_LINE);
@@ -104,7 +154,8 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
             treasury: { address: treasury.address, network: treasury.network },
             repliedTo: message.replyTo?.fromUserId === deps.bot.id ? message.replyTo.text : undefined,
           });
-          await reply(message, answer);
+          if (answer.changeRequested || answer.actions.length > 0) await change(message, treasury, answer);
+          else await reply(message, answer.text);
         } catch {
           await reply(message, ANSWER_FAILED_LINE).catch(() => {});
         } finally {

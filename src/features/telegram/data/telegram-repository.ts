@@ -1,8 +1,11 @@
 import { and, desc, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
 
-import { linkCodes, telegramLinks } from "@/features/treasury/data/db/schema";
+import type { ProposedAction } from "@/features/agent/domain/proposed-action";
+import { proposedActionSchema } from "@/features/agent/domain/proposed-action";
+import { linkCodes, telegramActions, telegramLinks } from "@/features/treasury/data/db/schema";
 import type { TreasuryDb } from "@/features/treasury/data/db/treasury-repository";
 
+import type { PendingAction } from "../domain/pending-action";
 import type { TelegramLink } from "../domain/telegram-link";
 
 /** Thrown by issueCode when the random code is already taken: the caller draws another. */
@@ -81,6 +84,56 @@ export class TelegramRepository {
     return row ? toLink(row) : null;
   }
 
+  /** Stores a proposed change, waiting for an admin's tap. */
+  async createAction(input: { treasuryId: string; chatId: number; requestedBy: number; action: ProposedAction; expiresAt: Date }): Promise<PendingAction> {
+    const [row] = await this.db.insert(telegramActions).values(input).returning();
+    return toAction(row) as PendingAction;
+  }
+
+  /** Remembers the bot message the buttons are on. */
+  async setActionMessage(id: string, messageId: number): Promise<void> {
+    await this.db.update(telegramActions).set({ messageId }).where(eq(telegramActions.id, id));
+  }
+
+  /** Null when unknown, or when its stored change cannot be read (it is never run then). */
+  async getAction(id: string): Promise<PendingAction | null> {
+    const [row] = await this.db.select().from(telegramActions).where(eq(telegramActions.id, id));
+    return row ? toAction(row) : null;
+  }
+
+  /**
+   * The one tap that counts: moves a pending, unexpired action to "running"
+   * (Save) or "cancelled" (Cancel) and returns it; null for every later tap
+   * and for an expired one. One statement, so two admins tapping together
+   * cannot both win.
+   */
+  async claimAction(id: string, to: "running" | "cancelled", by: number, now: Date): Promise<PendingAction | null> {
+    const [row] = await this.db
+      .update(telegramActions)
+      .set({ status: to, resolvedBy: by, resolvedAt: now })
+      .where(and(eq(telegramActions.id, id), eq(telegramActions.status, "pending"), gt(telegramActions.expiresAt, now)))
+      .returning();
+    return row ? toAction(row) : null;
+  }
+
+  /** How a claimed action ended. */
+  async finishAction(id: string, status: "saved" | "failed", now: Date): Promise<void> {
+    await this.db
+      .update(telegramActions)
+      .set({ status, resolvedAt: now })
+      .where(and(eq(telegramActions.id, id), eq(telegramActions.status, "running")));
+  }
+
+  /** Marks a pending action past its time as expired; whether it was still pending. */
+  async expireAction(id: string, now: Date): Promise<boolean> {
+    const rows = await this.db
+      .update(telegramActions)
+      .set({ status: "expired", resolvedAt: now })
+      .where(and(eq(telegramActions.id, id), eq(telegramActions.status, "pending"), lte(telegramActions.expiresAt, now)))
+      .returning({ id: telegramActions.id });
+    return rows.length > 0;
+  }
+
   /** Whether a link was removed. */
   async unlink(treasuryId: string): Promise<boolean> {
     const removed = await this.db.delete(telegramLinks).where(eq(telegramLinks.treasuryId, treasuryId)).returning({ id: telegramLinks.id });
@@ -90,4 +143,20 @@ export class TelegramRepository {
 
 function toLink(row: typeof telegramLinks.$inferSelect): TelegramLink {
   return { treasuryId: row.treasuryId, chatId: row.chatId, chatTitle: row.chatTitle, linkedAt: row.linkedAt };
+}
+
+function toAction(row: typeof telegramActions.$inferSelect): PendingAction | null {
+  const parsed = proposedActionSchema.safeParse(row.action);
+  if (!parsed.success) return null;
+  return {
+    id: row.id,
+    treasuryId: row.treasuryId,
+    chatId: row.chatId,
+    requestedBy: row.requestedBy,
+    // The check inside a rule is JSON here: the rules feature parses it again when the rule is saved.
+    action: parsed.data as ProposedAction,
+    status: row.status,
+    messageId: row.messageId,
+    expiresAt: row.expiresAt,
+  };
 }

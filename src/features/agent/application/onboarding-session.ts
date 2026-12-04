@@ -11,12 +11,14 @@ import type { AccountInspection, SolanaNetwork, SquadsActivity } from "@/feature
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import { LABEL_RULE_TEXT, LabelInputError, type RenameOutcome } from "@/features/treasury/application/rename-treasury";
 import { parseLabel } from "@/features/treasury/domain/treasury-label";
+import type { GroupScope } from "./onboarding-prompt";
 import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors";
 import type { ChatRule, DraftOutcome } from "@/features/vote-drafts/domain/vote-draft";
 
 import { classifyOnboarding, undecidedReason, type Classification, type UndecidedReason } from "../domain/classify-onboarding";
 import type { OnboardStep, OnboardToolName } from "../domain/onboarding";
 import { DEVNET_HOLDINGS_LINE, THRESH_WALLET_LINE } from "../domain/onboarding-copy";
+import { MAX_PROPOSED_ACTIONS, type ProposedAction, type RuleChange } from "../domain/proposed-action";
 import {
   STEP_LABELS,
   type FailureReason,
@@ -72,6 +74,9 @@ export type Refusal = { refused: string };
 /** A call that does not apply (e.g. balances of a token mint) or has no data (devnet): an answer, not an error. */
 export type Skip = { skipped: string };
 
+/** What the model is told when a group chat's tool recorded a proposal instead of changing anything. */
+const PROPOSED_NOTE = "Proposed only: nothing has changed. An admin confirms it with a Save button the group sees. Do not say it was saved or done.";
+
 const WATCHABLE = new Set(["wallet", "squads_multisig"]);
 /** Rules compiled from one message; more is a runaway model. */
 const MAX_PROPOSALS = 4;
@@ -92,6 +97,11 @@ const MAX_PROPOSALS = 4;
 export type UserTexts = {
   /** The newest user message. */
   latest: string;
+  /**
+   * The words a compiled rule's numbers must come from, when they are not the
+   * message the candidates are read from (a group chat: its addresses are never read).
+   */
+  groundedIn?: string;
   /** Earlier user messages (user text only), oldest first. */
   earlier?: readonly string[];
 };
@@ -101,6 +111,12 @@ export function createOnboardingSession(
   deps: OnboardingDeps,
   onStep: (step: OnboardStep) => void = () => {},
   signal: AbortSignal = new AbortController().signal,
+  /**
+   * Set for a group chat where members may ask for changes: the tools that
+   * change things (add a rule, pause, resume, delete, rename, draft a vote)
+   * only record a proposal for this treasury; the caller runs it after an admin confirms.
+   */
+  proposing?: GroupScope,
 ) {
   const now = deps.now ?? Date.now;
   const candidates = extractCandidates(texts.latest);
@@ -118,6 +134,24 @@ export function createOnboardingSession(
   /** Rules list_rules returned this turn, by id: the only ids draft_vote accepts. */
   const listedRules = new Map<string, ChatRule>();
   const votes: ChatVote[] = [];
+  /** Changes proposed this turn (group chat), in the order the model sent them. */
+  const actions: ProposedAction[] = [];
+  /** Calls to a tool that asks for a change (group chat), whether or not a proposal came of it: the caller still gates them on admin. */
+  let changeAttempts = 0;
+  const attemptChange = () => {
+    if (proposing) changeAttempts += 1;
+  };
+
+  /** Records a proposal unless the cap is reached or the same one is already recorded. */
+  function propose(action: ProposedAction): { ok: true } | Refusal {
+    if (actions.length >= MAX_PROPOSED_ACTIONS) return { refused: `At most ${MAX_PROPOSED_ACTIONS} changes per message.` };
+    const same = actions.some((a) => JSON.stringify(a) === JSON.stringify(action));
+    if (same) return { refused: "That change is already proposed in this message." };
+    if (action.kind === "rename" && actions.some((a) => a.kind === "rename")) return { refused: "One rename per message." };
+    if (action.kind === "draft_vote" && actions.some((a) => a.kind === "draft_vote")) return { refused: "One vote per message." };
+    actions.push(action);
+    return { ok: true };
+  }
 
   function emit(step: OnboardStep) {
     rows.set(step.id, step);
@@ -286,13 +320,18 @@ export function createOnboardingSession(
    * as a card under the answer. Coins are checked against the holdings later.
    */
   async function compileRule(input: CompileRuleInput): Promise<CompileResult | Refusal> {
+    attemptChange();
     // Counted before the token lookup, so parallel calls can't pass the cap together.
     if (compiling + proposals.length >= MAX_PROPOSALS) return { refused: `At most ${MAX_PROPOSALS} rules per message.` };
     compiling += 1;
     try {
       const swapTo = await untilStopped(resolveAction(input, deps.resolveToken), signal);
-      const result = interpretCompile(input, { sourceText: texts.latest, heldCoins: null, swapTo });
+      const result = interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, heldCoins: null, swapTo });
       proposals.push(result);
+      if (proposing && result.status === "compiled") {
+        const recorded = propose({ kind: "add_rule", text: result.text, check: result.check, preview: result.preview, note: result.note });
+        if (isRefusal(recorded)) return recorded;
+      }
       return result;
     } finally {
       compiling -= 1;
@@ -306,7 +345,9 @@ export function createOnboardingSession(
   async function listRules(address: string) {
     if (!deps.votes) return { refused: "Votes can't be drafted here." };
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be looked up." };
-    const rules = await untilStopped(deps.votes.listRules(address), signal);
+    const listed = await untilStopped(deps.votes.listRules(address), signal);
+    // A group's rules are those of its own treasury, not of the same address on the other network.
+    const rules = proposing ? listed.filter((r) => r.treasury.address === proposing.address && r.treasury.network === proposing.network) : listed;
     for (const rule of rules) listedRules.set(rule.id, rule);
     if (rules.length === 0) return { skipped: "No watched treasury at this address has rules. Rules are added on the treasury's page." };
     return { rules: rules.map((r) => ({ id: r.id, text: r.text, status: r.status, now: r.now, network: r.treasury.network })) };
@@ -318,8 +359,10 @@ export function createOnboardingSession(
    * finishes and is stored, so asking again finds it open.
    */
   async function draftVote(ruleId: string) {
+    attemptChange();
     const rule = listedRules.get(ruleId);
     if (!deps.votes || !rule) return { refused: "Only a rule id list_rules returned in this turn can get a vote." };
+    if (proposing) return proposeVote(rule);
     if (votes.length > 0) return { refused: "One vote per message." };
     let outcome: DraftOutcome;
     try {
@@ -345,19 +388,46 @@ export function createOnboardingSession(
    * 1 to 60 characters, and an address the user did not write.
    */
   async function rename(address: string, name: string) {
-    if (!deps.rename) return { refused: "Renaming isn't available here." };
+    attemptChange();
+    const renameDep = deps.rename;
+    if (!renameDep && !proposing) return { refused: "Renaming isn't available here." };
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be renamed." };
     const label = parseLabel(name);
     if (label === null) return { refused: LABEL_RULE_TEXT };
+    if (proposing) {
+      const recorded = propose({ kind: "rename", label });
+      return isRefusal(recorded) ? recorded : { status: "proposed", name: label, note: PROPOSED_NOTE };
+    }
+    if (!renameDep) return { refused: "Renaming isn't available here." };
     let outcome: RenameOutcome;
     try {
-      outcome = await deps.rename(address, label);
+      outcome = await renameDep(address, label);
     } catch (error) {
       return { error: error instanceof LabelInputError ? error.message : "Renaming failed (network or database). Do not say it was renamed." };
     }
     if (outcome.status === "not_watched") return { status: "not_watched", reason: "No treasury is watched at this address yet, so nothing was renamed. The user can rename it after they start watching it." };
     renamed.push({ label: outcome.label, networks: outcome.networks });
     return { status: "renamed", name: outcome.label, networks: outcome.networks };
+  }
+
+  /** Group chat: a vote is only proposed (the rule must be broken now); an admin's Save drafts it. */
+  function proposeVote(rule: ChatRule) {
+    if (rule.status !== "broken") return { refused: "That rule isn't broken now, so there is nothing to draft a vote for." };
+    const recorded = propose({ kind: "draft_vote", ruleId: rule.id, ruleText: rule.text, network: rule.treasury.network });
+    return isRefusal(recorded) ? recorded : { status: "proposed", note: PROPOSED_NOTE };
+  }
+
+  /** Group chat: pause, resume or delete a rule list_rules returned in this turn. Only proposes. */
+  async function changeRule(ruleId: string, change: RuleChange) {
+    attemptChange();
+    const rule = listedRules.get(ruleId);
+    if (!proposing || !rule) return { refused: "Only a rule id list_rules returned in this turn can be changed." };
+    const action: ProposedAction =
+      change === "delete"
+        ? { kind: "delete_rule", ruleId: rule.id, ruleText: rule.text }
+        : { kind: "set_rule_enabled", ruleId: rule.id, ruleText: rule.text, enabled: change === "resume" };
+    const recorded = propose(action);
+    return isRefusal(recorded) ? recorded : { status: "proposed", note: PROPOSED_NOTE };
   }
 
   /**
@@ -382,15 +452,22 @@ export function createOnboardingSession(
     compileRule,
     listRules,
     draftVote,
+    changeRule,
     rename,
     /** Treasuries renamed this turn: the page refreshes its sidebar and header. */
     renamed: (): ChatRename[] => [...renamed],
     /** True once list_rules returned rules this turn: draft_vote has ids to work with. */
     hasListedRules: () => listedRules.size > 0,
-    /** The rename tool exists only when the server wired it. */
-    canRename: deps.rename !== undefined,
+    /** The rename tool exists only when the server wired it, or in a group chat (where it only proposes). */
+    canRename: deps.rename !== undefined || proposing !== undefined,
     /** The vote tools exist only when the server wired them. */
     canDraftVotes: deps.votes !== undefined,
+    /** A group chat where the tools only propose: change_rule exists, and the vote and rename tools record instead of running. */
+    proposing: proposing !== undefined,
+    /** Changes proposed this turn, for an admin to confirm. */
+    actions: (): ProposedAction[] => [...actions],
+    /** True when the model called a tool that asks for a change, even one that was refused. */
+    changeRequested: () => changeAttempts > 0,
     /** Votes drafted (or found open) this turn. */
     votes: (): ChatVote[] => [...votes],
     /** The rules compiled from this message, in the order the model sent them. */

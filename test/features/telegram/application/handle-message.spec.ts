@@ -1,20 +1,24 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AskThresh } from "@/features/telegram/application/ask-thresh";
+import type { AskThresh, GroupAnswer } from "@/features/telegram/application/ask-thresh";
 import { createMessageHandler } from "@/features/telegram/application/handle-message";
 import {
+  ADMIN_CHECK_FAILED_LINE,
   ANSWER_FAILED_LINE,
   BAD_CODE_LINE,
   BUSY_LINE,
   EMPTY_QUESTION_LINE,
   HOURLY_LINE,
+  NOT_ADMIN_LINE,
   NOT_LINKED_LINE,
   NO_CODE_LINE,
   PRIVATE_CHAT_LINE,
 } from "@/features/telegram/domain/copy";
 import { createChatLimiter } from "@/features/telegram/domain/chat-limiter";
 
-import { BOT, HOOK_TIMEOUT_MS, T0, WALLET, fakeApi, groupMessage, mention, testDatabase } from "./fakes";
+import { ACTION_TTL_MS, PROPOSAL_FOOTER, callbackData } from "@/features/telegram/domain/pending-action";
+
+import { ADMIN, BOT, HOOK_TIMEOUT_MS, MEMBER, T0, WALLET, fakeApi, groupMessage, mention, proposes, says, stableRuleAction, testDatabase } from "./fakes";
 
 const CHAT = -1003141592653;
 
@@ -37,7 +41,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
     treasuryId = (await database.treasuries.watch({ address: WALLET, network: "mainnet", kind: "wallet", label: "Studio treasury" })).id;
     clock = T0;
     api = fakeApi();
-    ask = vi.fn<AskThresh>(async () => "It holds 3 coins.");
+    ask = vi.fn<AskThresh>(async () => says("It holds 3 coins."));
     work = [];
     handle = createMessageHandler({
       bot: BOT,
@@ -170,22 +174,22 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
     });
 
     it("the handler returns before the answer is done: another group can link meanwhile", async () => {
-      let finish: (text: string) => void = () => {};
-      ask.mockReturnValueOnce(new Promise<string>((resolve) => (finish = resolve)));
+      let finish: (answer: GroupAnswer) => void = () => {};
+      ask.mockReturnValueOnce(new Promise<GroupAnswer>((resolve) => (finish = resolve)));
       await handle(mention("slow one"));
       expect(api.sent).toEqual([]); // still thinking, and handle() already resolved
-      finish("done");
+      finish(says("done"));
       await settle();
       expect(api.sent.map((s) => s.text)).toEqual(["done"]);
     });
 
     it("one question at a time per chat: a second mention gets the busy line, then the first still answers", async () => {
-      let finish: (text: string) => void = () => {};
-      ask.mockReturnValueOnce(new Promise<string>((resolve) => (finish = resolve)));
+      let finish: (answer: GroupAnswer) => void = () => {};
+      ask.mockReturnValueOnce(new Promise<GroupAnswer>((resolve) => (finish = resolve)));
       await handle(mention("first"));
       await handle(mention("second", { messageId: 43 }));
       expect(api.sent).toEqual([{ chatId: CHAT, text: BUSY_LINE, replyToMessageId: 43 }]);
-      finish("first answer");
+      finish(says("first answer"));
       await settle();
       expect(api.sent.map((s) => s.text)).toEqual([BUSY_LINE, "first answer"]);
       await handle(mention("third"));
@@ -224,6 +228,105 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       await handle(mention("x".repeat(5000)));
       await settle();
       expect(ask.mock.calls[0][0].text).toHaveLength(2000);
+    });
+  });
+
+  describe("changes Thresh proposes", () => {
+    const rule = stableRuleAction();
+    const rename = { kind: "rename" as const, label: "Ops Squad" };
+
+    beforeEach(async () => {
+      await database.telegram.link({ treasuryId, chatId: CHAT, chatTitle: "Studio team", now: new Date(T0) });
+    });
+
+    it("an admin's request is stored as a pending action and shown with Save and Cancel, nothing changed yet", async () => {
+      ask.mockResolvedValueOnce(proposes(rule));
+      await handle(mention("keep at least 30% in stablecoins"));
+      await settle();
+
+      expect(api.sent).toEqual([]);
+      expect(api.buttons).toHaveLength(1);
+      const [shown] = api.buttons;
+      expect(shown.text).toBe(`Add this rule?\n"${rule.text}"\n${rule.preview}\n\n${PROPOSAL_FOOTER}`);
+      expect(shown.replyToMessageId).toBe(42);
+      const stored = await database.telegram.getAction(shown.save.split(":")[1]);
+      expect(stored).toMatchObject({ treasuryId, chatId: CHAT, requestedBy: ADMIN.id, status: "pending", messageId: shown.messageId, action: rule });
+      expect(stored?.expiresAt.getTime()).toBe(T0 + ACTION_TTL_MS);
+      expect(shown.save).toBe(callbackData(stored?.id ?? "", "save"));
+      expect(await database.rules.listByTreasury(treasuryId)).toEqual([]);
+    });
+
+    it("a member who is not an admin gets the fixed line and nothing is stored", async () => {
+      ask.mockResolvedValueOnce(proposes(rule));
+      await handle(mention("keep at least 30% in stablecoins", { from: MEMBER }));
+      await settle();
+      expect(api.sent).toEqual([{ chatId: CHAT, text: NOT_ADMIN_LINE, replyToMessageId: 42 }]);
+      expect(api.buttons).toEqual([]);
+    });
+
+    it("a non-admin who asks for a change always gets the admin line, even when every proposal was dropped", async () => {
+      // e.g. a rule naming a coin the treasury doesn't hold: no buttons, only the checker's reason.
+      ask.mockResolvedValue({ text: 'Not added: "keep BONK under 10%". This treasury doesn\'t hold BONK, so there is nothing to check.', actions: [], notes: [], changeRequested: true });
+      await handle(mention("keep BONK under 10%", { from: MEMBER }));
+      await settle();
+      expect(api.sent).toEqual([{ chatId: CHAT, text: NOT_ADMIN_LINE, replyToMessageId: 42 }]);
+      expect(api.buttons).toEqual([]);
+
+      // An admin asking the same thing is told why nothing was proposed.
+      api.sent.length = 0;
+      await handle(mention("keep BONK under 10%"));
+      await settle();
+      expect(api.sent.map((s) => s.text)).toEqual(['Not added: "keep BONK under 10%". This treasury doesn\'t hold BONK, so there is nothing to check.']);
+      expect(api.buttons).toEqual([]);
+    });
+
+    it("a change request that Telegram can't verify is not answered either", async () => {
+      api.state.adminCheckFails = true;
+      ask.mockResolvedValueOnce({ text: "I can't do that kind of rule.", actions: [], notes: [], changeRequested: true });
+      await handle(mention("tell us when whales sell"));
+      await settle();
+      expect(api.sent.map((s) => s.text)).toEqual([ADMIN_CHECK_FAILED_LINE]);
+    });
+
+    it("a message with no sender (sent as the group itself) is refused the same way", async () => {
+      ask.mockResolvedValueOnce(proposes(rename));
+      await handle(mention("call this treasury Ops Squad", { from: undefined }));
+      await settle();
+      expect(api.sent.map((s) => s.text)).toEqual([NOT_ADMIN_LINE]);
+      expect(api.buttons).toEqual([]);
+    });
+
+    it("questions stay open to every member, and ask nothing of Telegram about admins", async () => {
+      const isAdmin = vi.spyOn(api, "isAdmin");
+      await handle(mention("what do we hold?", { from: MEMBER }));
+      await settle();
+      expect(api.sent.map((s) => s.text)).toEqual(["It holds 3 coins."]);
+      expect(isAdmin).not.toHaveBeenCalled();
+    });
+
+    it("fails closed when Telegram can't say who is an admin", async () => {
+      api.state.adminCheckFails = true;
+      ask.mockResolvedValueOnce(proposes(rename));
+      await handle(mention("call this treasury Ops Squad"));
+      await settle();
+      expect(api.sent.map((s) => s.text)).toEqual([ADMIN_CHECK_FAILED_LINE]);
+      expect(api.buttons).toEqual([]);
+    });
+
+    it("each proposal gets its own message, then the notes about what was not used", async () => {
+      ask.mockResolvedValueOnce({ text: "ignored", actions: [rule, rename], notes: ['Not added: "tell me about whales". It needs data Thresh does not have.'], changeRequested: true });
+      await handle(mention("do both"));
+      await settle();
+      expect(api.buttons.map((b) => b.text.split("\n")[0])).toEqual(["Add this rule?", 'Rename the treasury to "Ops Squad"?']);
+      expect(new Set(api.buttons.map((b) => b.save)).size).toBe(2);
+      expect(api.sent.map((s) => s.text)).toEqual(['Not added: "tell me about whales". It needs data Thresh does not have.']);
+    });
+
+    it("the model's own words are not sent next to a proposal (it could claim it was saved)", async () => {
+      ask.mockResolvedValueOnce({ text: "Saved! Done.", actions: [rename], notes: [], changeRequested: true });
+      await handle(mention("call this treasury Ops Squad"));
+      await settle();
+      expect([...api.sent, ...api.buttons].some((m) => m.text.includes("Saved! Done."))).toBe(false);
     });
   });
 

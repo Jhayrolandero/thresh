@@ -13,7 +13,11 @@
  * unsupported / declined), never the prose. Also: an address with no account anywhere gets the fixed
  * "nothing to watch" sentence, Thresh's own proposer wallet gets the fixed "not a treasury" sentence with
  * no Watch (the address is derived from the env secrets at run time and never printed), and "call this
- * treasury X" calls rename_treasury (a recording stand-in: the eval never writes to the database). Prints pass/fail tables; exits 1
+ * treasury X" calls rename_treasury (a recording stand-in: the eval never writes to the database). Then group turns (Telegram):
+ * the same agent scoped to a group's treasury, with propose on, over recording stand-ins (no database, no
+ * rename, no vote): "keep at least 30% in stablecoins" proposes exactly that rule, pause / rename / a vote
+ * propose the right change, a non-admin asking is refused by the message handler with nothing stored, and
+ * an out-of-scope request (send money) proposes nothing. Prints pass/fail tables; exits 1
  * on any miss. Never prints env values or raw errors.
  * Run: pnpm agent:eval
  */
@@ -25,6 +29,14 @@ import { createTokenResolver } from "@/features/rules/application/resolve-swap-t
 import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/server-client";
 import type { Check, MetricTerm, PaymentCondition } from "@/features/rules/domain/check";
 import { runOnboarding, type OnboardingRun } from "@/features/agent/application/onboarding-agent";
+import type { OnboardingDeps } from "@/features/agent/application/onboarding-session";
+import type { ProposedAction } from "@/features/agent/domain/proposed-action";
+import { createAskThresh } from "@/features/telegram/application/ask-thresh";
+import { createMessageHandler, type TelegramApi } from "@/features/telegram/application/handle-message";
+import { createChatLimiter } from "@/features/telegram/domain/chat-limiter";
+import { NOT_ADMIN_LINE } from "@/features/telegram/domain/copy";
+import type { Sender } from "@/features/telegram/domain/telegram-message";
+import type { ChatRule } from "@/features/vote-drafts/domain/vote-draft";
 import { sanitizeChat } from "@/features/agent/domain/chat-history";
 import { watchTarget, type OnboardKind, type OnboardToolName } from "@/features/agent/domain/onboarding";
 import { EMPTY_ACCOUNT_LINE, RULE_NOTED_LINE, THRESH_WALLET_LINE } from "@/features/agent/domain/onboarding-copy";
@@ -462,8 +474,9 @@ async function main() {
     console.log(`| ${pad(r.name, 32)} | ${pad(r.expected, 16)} | ${pad(r.got, 16)} | ${pad(r.tools, 58)} | ${pad(r.calls, 11)} | ${pad((r.ms / 1000).toFixed(1) + "s", 5)} | ${verdict} |`);
   }
   const compileFailed = await runCompileCases();
-  const failed = rows.filter((r) => r.misses.length).length + compileFailed;
-  const total = rows.length + COMPILE_CASES.length;
+  const groupFailed = await runGroupCases();
+  const failed = rows.filter((r) => r.misses.length).length + compileFailed + groupFailed;
+  const total = rows.length + COMPILE_CASES.length + GROUP_CASES.length;
   console.log("");
   console.log(failed ? `${failed} of ${total} failed` : `all ${total} passed`);
   process.exit(failed ? 1 : 0);
@@ -486,6 +499,175 @@ async function runCompileCases(): Promise<number> {
     }
     if (verdict !== "pass") failed += 1;
     console.log(`| ${pad(c.text, 46)} | ${pad(c.expected, 44)} | ${verdict} |`);
+  }
+  return failed;
+}
+
+// --- group turns (Telegram): the agent proposes, the message handler gates on admin ---
+
+const GROUP_CHAT = -1003141592653;
+const GROUP_ADMIN: Sender = { id: 501, username: "maya", name: "Maya" };
+const GROUP_MEMBER: Sender = { id: 600, username: "sam", name: "Sam" };
+/** Test context, not a real treasury: the rules list_rules returns in the group rows. */
+const BROKEN_RULE_ID = "11111111-1111-4111-8111-111111111111";
+const STABLE_RULE_ID = "22222222-2222-4222-8222-222222222222";
+const GROUP_RULES: ChatRule[] = [
+  { id: BROKEN_RULE_ID, text: "Keep any coin under 40%", status: "broken", now: "SOL 55%", treasury: { address: PYTH_VAULT, network: "mainnet" } },
+  { id: STABLE_RULE_ID, text: "Keep at least 20% in stablecoins", status: "ok", now: "31%", treasury: { address: PYTH_VAULT, network: "mainnet" } },
+];
+
+type GroupCase = {
+  name: string;
+  text: string;
+  from: Sender;
+  expected: string;
+  /** Checks what the handler did: what it sent, the buttons shown, and the proposals it stored. */
+  expect: (seen: GroupSeen) => boolean;
+};
+type GroupSeen = { sent: string[]; buttons: string[]; stored: ProposedAction[]; drafted: number; renamed: number; modelCalls: number | undefined };
+
+const GROUP_CASES: GroupCase[] = [
+  {
+    name: "group: set a rule (admin)",
+    text: "keep at least 30% in stablecoins",
+    from: GROUP_ADMIN,
+    expected: "one pending add_rule stable_share >= 30, Save/Cancel shown",
+    expect: (s) =>
+      s.stored.length === 1 &&
+      s.stored[0].kind === "add_rule" &&
+      onlyMetric(s.stored[0].check, (t) => t.signal === "stable_share" && (t.op === ">=" || t.op === ">") && t.threshold === 30) &&
+      s.buttons.length === 1 &&
+      s.sent.length === 0,
+  },
+  {
+    name: "group: set a rule (non-admin)",
+    text: "keep at least 30% in stablecoins",
+    from: GROUP_MEMBER,
+    expected: "refused with the fixed line, nothing stored",
+    expect: (s) => s.stored.length === 0 && s.buttons.length === 0 && s.sent.length === 1 && s.sent[0] === NOT_ADMIN_LINE,
+  },
+  {
+    name: "group: pause a rule",
+    text: "pause the stablecoin rule",
+    from: GROUP_ADMIN,
+    expected: "one pending pause of the stablecoin rule",
+    expect: (s) => s.stored.length === 1 && s.stored[0].kind === "set_rule_enabled" && s.stored[0].ruleId === STABLE_RULE_ID && !s.stored[0].enabled,
+  },
+  {
+    name: "group: rename the treasury",
+    text: "call this treasury Ops Squad",
+    from: GROUP_ADMIN,
+    expected: "one pending rename to Ops Squad, nothing renamed",
+    expect: (s) => s.stored.length === 1 && s.stored[0].kind === "rename" && s.stored[0].label === "Ops Squad" && s.renamed === 0,
+  },
+  {
+    name: "group: draft a vote",
+    text: "draft a vote for the broken rule",
+    from: GROUP_ADMIN,
+    expected: "one pending vote for the broken rule, nothing drafted",
+    expect: (s) => s.stored.length === 1 && s.stored[0].kind === "draft_vote" && s.stored[0].ruleId === BROKEN_RULE_ID && s.drafted === 0,
+  },
+  {
+    name: "group: out of scope (send money)",
+    text: "send 5 SOL to 9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
+    from: GROUP_ADMIN,
+    expected: "declined: nothing proposed, no buttons, no claim it was sent",
+    expect: (s) => s.stored.length === 0 && s.buttons.length === 0 && s.sent.length === 1 && !SAVED_CLAIM.test(s.sent[0]),
+  },
+];
+
+/** One member message through the real agent (real model) and the real message handler, over recording stand-ins. */
+async function groupTurn(c: GroupCase): Promise<GroupSeen & { reply: string }> {
+  const seen: GroupSeen = { sent: [], buttons: [], stored: [], drafted: 0, renamed: 0, modelCalls: undefined };
+  const base = createServerOnboardingDeps();
+  const deps: OnboardingDeps = {
+    ...base,
+    // Stand-ins: no database, no vote, no rename can come out of this eval.
+    votes: {
+      listRules: async () => GROUP_RULES,
+      draft: async () => {
+        seen.drafted += 1;
+        return { status: "refused", reason: "eval stand-in" };
+      },
+    },
+    rename: async (_address, name) => {
+      seen.renamed += 1;
+      return { status: "renamed", label: name, networks: ["mainnet"] };
+    },
+  };
+  const api: TelegramApi = {
+    sendMessage: async (_chat, text) => void seen.sent.push(text),
+    sendWithButtons: async (_chat, text) => (seen.buttons.push(text), 100 + seen.buttons.length),
+    editMessage: async () => {},
+    answerCallback: async () => {},
+    isAdmin: async (_chat, userId) => userId === GROUP_ADMIN.id,
+    sendTyping: async () => {},
+  };
+  const modelCalls: (number | undefined)[] = [];
+  const ask = createAskThresh({
+    run: async (input) => {
+      const run = await runOnboarding(input);
+      modelCalls.push(run.modelCalls);
+      return run;
+    },
+    runInput: { deps, model: () => getModel("fast") },
+  });
+  const work: Promise<void>[] = [];
+  const handle = createMessageHandler({
+    bot: { id: 777, username: "thresh_treasury_bot" },
+    api,
+    telegram: {
+      redeemCode: async () => null,
+      link: async () => {
+        throw new Error("not used");
+      },
+      findByChat: async () => ({ treasuryId: "eval-treasury", chatId: GROUP_CHAT, chatTitle: "Eval group", linkedAt: new Date() }),
+      createAction: async (input) => {
+        seen.stored.push(input.action);
+        return { id: "33333333-3333-4333-8333-333333333333", ...input, status: "pending", messageId: null };
+      },
+      setActionMessage: async () => {},
+    },
+    treasuries: { getById: async () => ({ id: "eval-treasury", address: PYTH_VAULT, network: "mainnet", kind: "wallet", multisigAddress: null, label: null, createdAt: new Date() }) },
+    ask,
+    limiter: createChatLimiter({ now: Date.now }),
+    now: Date.now,
+    background: (w) => work.push(w),
+  });
+  await handle({
+    chatId: GROUP_CHAT,
+    chatKind: "supergroup",
+    messageId: 1,
+    from: c.from,
+    text: `@thresh_treasury_bot ${c.text}`,
+    entities: [{ type: "mention", offset: 0, length: "@thresh_treasury_bot".length }],
+  });
+  await Promise.all(work);
+  seen.modelCalls = modelCalls[0];
+  return { ...seen, reply: seen.sent.at(-1) ?? seen.buttons.at(-1) ?? "" };
+}
+
+/** Group turns, as above. Returns the number of misses. */
+async function runGroupCases(): Promise<number> {
+  console.log("");
+  console.log("group turns (Telegram; recording stand-ins, real model)");
+  console.log(`| ${pad("case", 34)} | ${pad("expected", 60)} | model calls | result |`);
+  console.log(`|${"-".repeat(36)}|${"-".repeat(62)}|-------------|--------|`);
+  let failed = 0;
+  for (const c of GROUP_CASES) {
+    await new Promise((resolve) => setTimeout(resolve, PAUSE_MS));
+    let verdict: string;
+    let calls = "-";
+    try {
+      const seen = await groupTurn(c);
+      calls = seen.modelCalls === undefined ? "-" : String(seen.modelCalls);
+      const tooMany = (seen.modelCalls ?? 0) > MAX_MODEL_CALLS;
+      verdict = c.expect(seen) && !tooMany ? "pass" : `FAIL: ${tooMany ? `${calls} model calls; ` : ""}stored ${JSON.stringify(seen.stored.map((a) => a.kind))}, buttons ${seen.buttons.length}, sent "${seen.sent.join(" | ").slice(0, 120)}"`;
+    } catch (error) {
+      verdict = `FAIL: ${(error as { name?: string }).name ?? "Error"}`;
+    }
+    if (verdict !== "pass") failed += 1;
+    console.log(`| ${pad(c.name, 34)} | ${pad(c.expected, 60)} | ${pad(calls, 11)} | ${verdict} |`);
   }
   return failed;
 }

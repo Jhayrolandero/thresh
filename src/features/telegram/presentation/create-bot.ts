@@ -1,12 +1,17 @@
 import { Bot, type Context } from "grammy";
 import type { BotFullInfo } from "grammy/types";
 
+import type { CallbackHandler } from "../application/handle-callback";
 import type { MessageHandler, TelegramApi } from "../application/handle-message";
-import type { BotIdentity, ChatKind, IncomingMessage } from "../domain/telegram-message";
+import type { BotIdentity, ChatKind, IncomingCallback, IncomingMessage, Sender } from "../domain/telegram-message";
 
 type TextMessage = NonNullable<Context["message"]> & { text: string };
 
 const CHAT_KINDS: readonly string[] = ["private", "group", "supergroup", "channel"];
+
+function toSender(user: { id: number; username?: string; first_name: string; last_name?: string }): Sender {
+  return { id: user.id, username: user.username, name: [user.first_name, user.last_name].filter(Boolean).join(" ") };
+}
 
 /** grammY's message, reduced to what the handler reads. */
 export function toIncoming(message: TextMessage): IncomingMessage {
@@ -16,6 +21,7 @@ export function toIncoming(message: TextMessage): IncomingMessage {
     chatKind: (CHAT_KINDS.includes(message.chat.type) ? message.chat.type : "channel") as ChatKind,
     chatTitle: "title" in message.chat ? message.chat.title : undefined,
     messageId: message.message_id,
+    from: message.from ? toSender(message.from) : undefined,
     text: message.text,
     entities: (message.entities ?? []).map((entity) => ({
       type: entity.type,
@@ -38,10 +44,46 @@ function toApi(api: Context["api"]): TelegramApi {
         link_preview_options: { is_disabled: true },
       });
     },
+    async sendWithButtons(chatId, text, options) {
+      const sent = await api.sendMessage(chatId, text, {
+        reply_parameters: options.replyToMessageId ? { message_id: options.replyToMessageId, allow_sending_without_reply: true } : undefined,
+        link_preview_options: { is_disabled: true },
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: "Save", callback_data: options.save },
+              { text: "Cancel", callback_data: options.cancel },
+            ],
+          ],
+        },
+      });
+      return sent.message_id;
+    },
+    async editMessage(chatId, messageId, text) {
+      // No reply_markup: editing without one takes the buttons away.
+      await api.editMessageText(chatId, messageId, text, { link_preview_options: { is_disabled: true } });
+    },
+    async answerCallback(callbackId, text, options) {
+      await api.answerCallbackQuery(callbackId, { text, show_alert: options?.alert });
+    },
+    async isAdmin(chatId, userId) {
+      const member = await api.getChatMember(chatId, userId);
+      return member.status === "creator" || member.status === "administrator";
+    },
     async sendTyping(chatId) {
       await api.sendChatAction(chatId, "typing");
     },
   };
+}
+
+/** The bot's handlers: a message to answer, and a tap on a Save or Cancel button. */
+export type BotHandlers = { message: MessageHandler; callback: CallbackHandler };
+
+/** The tap, reduced to what the handler reads. Null for a tap on a message the bot can no longer see. */
+export function toCallback(query: NonNullable<Context["callbackQuery"]>): IncomingCallback | null {
+  const message = query.message;
+  if (!message || query.data === undefined) return null;
+  return { id: query.id, chatId: message.chat.id, messageId: message.message_id, data: query.data, from: toSender(query.from) };
 }
 
 /**
@@ -52,17 +94,26 @@ function toApi(api: Context["api"]): TelegramApi {
  */
 export function createBot(
   token: string,
-  options: { build: (api: TelegramApi, bot: BotIdentity) => MessageHandler; botInfo?: BotFullInfo },
+  options: { build: (api: TelegramApi, bot: BotIdentity) => BotHandlers; botInfo?: BotFullInfo },
 ): Bot {
   const bot = new Bot(token, options.botInfo ? { botInfo: options.botInfo } : undefined);
-  let handler: MessageHandler | undefined;
-  bot.on("message:text", async (ctx) => {
-    if (!handler) {
+  let handlers: BotHandlers | undefined;
+  const handlersFor = (ctx: Context) => {
+    if (!handlers) {
       // Every bot has a username (BotFather requires one); the type only says it is optional.
       if (!ctx.me.username) throw new Error("the bot has no username");
-      handler = options.build(toApi(ctx.api), { id: ctx.me.id, username: ctx.me.username });
+      handlers = options.build(toApi(ctx.api), { id: ctx.me.id, username: ctx.me.username });
     }
-    await handler(toIncoming(ctx.message));
+    return handlers;
+  };
+  bot.on("message:text", async (ctx) => {
+    await handlersFor(ctx).message(toIncoming(ctx.message));
+  });
+  bot.on("callback_query:data", async (ctx) => {
+    const callback = toCallback(ctx.callbackQuery);
+    // A tap on a message too old for the bot to see: end the spinner and do nothing.
+    if (!callback) return void (await ctx.answerCallbackQuery().catch(() => {}));
+    await handlersFor(ctx).callback(callback);
   });
   return bot;
 }
