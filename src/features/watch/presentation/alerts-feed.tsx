@@ -50,7 +50,7 @@ export function AlertsFeed({ alerts, lastTickAt, pace }: { alerts: AlertView[]; 
       </div>
       {shown.length === 0 ? (
         <div data-alerts-empty="" className="flex flex-col items-center gap-3 border border-dashed border-line-2 px-6 py-14 text-center">
-          <div aria-hidden className="t-obj t-obj-warm t-orb relative opacity-80" style={{ width: 72, height: 72 }} />
+          <div aria-hidden className="t-obj t-obj-warm t-orb opacity-80" style={{ position: "relative", width: 72, height: 72 }} />
           <p className="text-[15px] font-medium">{alerts.length === 0 ? "Nothing yet." : "No alerts of this kind yet."}</p>
           <p className="max-w-[460px] text-[13.5px] text-muted-foreground">
             Thresh checks this treasury {pace} and will post here when a payment goes out, a price moves a lot, or a rule breaks.

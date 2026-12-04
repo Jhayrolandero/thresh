@@ -19,6 +19,8 @@ type TileSpec = {
   label: string;
   /** The line under the title. */
   description: (network: SolanaNetwork) => string;
+  /** A long line under the title takes the full width of the tile instead of 78% of it. */
+  wideDescription?: boolean;
   /** Grid placement: the skeleton and the tile take the same space, so nothing jumps. */
   className: string;
   /** Where the numbers come from, shown on the tile. */
@@ -50,6 +52,7 @@ export const TILE_SPECS: Record<TileId, TileSpec> = {
   "money-flow": {
     label: "Money flow",
     description: () => "Last 30 days, by day. SPL tokens only: native SOL transfers not included (CoinGecko doesn’t return them).",
+    wideDescription: true,
     className: "",
     source: () => "CoinGecko · wallet transfers",
   },
@@ -80,4 +83,4 @@ export const TILE_SPECS: Record<TileId, TileSpec> = {
  * compares each tile with its skeleton and fails on overflow.
  */
 export const TILE_GRID =
-  "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 auto-rows-[minmax(300px,auto)] lg:grid-rows-[368px_380px_360px]";
+  "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 auto-rows-[minmax(300px,auto)] lg:grid-rows-[368px_404px_360px]";

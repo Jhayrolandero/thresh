@@ -121,7 +121,7 @@ async function idle(page: Page) {
   const cards = page.getByRole("region", { name: "Public treasuries" });
   await cards.getByText(/Prices as of \d\d:\d\d UTC/).waitFor({ timeout: 20_000 });
   const text = await cards.innerText();
-  if (!/\$\d/.test(text) || !/\d+ coins?/.test(text)) fail("idle: the cards show no live numbers");
+  if (!/\$\d/.test(text) || !/coins?\s*\d+/i.test(text)) fail("idle: the cards show no live numbers");
   if (!text.includes("Data by CoinGecko API")) fail("idle: no CoinGecko attribution beside the numbers");
   console.log(`ok  idle: cards live ("${text.replace(/\s+/g, " ").slice(0, 120)}…")`);
   await shot(page, "1-idle");

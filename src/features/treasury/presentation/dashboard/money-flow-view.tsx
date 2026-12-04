@@ -5,7 +5,7 @@ import { formatAmount, formatUsd } from "./format";
 import { Stat } from "./tile-parts";
 import type { TileView } from "./tile-slot";
 
-const BAR_AREA = 56;
+const BAR_AREA = 48;
 const MIN_BAR = 2;
 const dayFormat = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
@@ -22,7 +22,7 @@ export function moneyFlowView(data: MoneyFlowData): TileView {
     empty: data.transferCount === 0,
     body: (
       <>
-        <div className="flex h-28 min-w-0 flex-col justify-end gap-2">
+        <div className="flex min-w-0 flex-1 flex-col justify-end gap-2">
           {data.transferCount === 0 ? (
             <p className="text-[13px] text-muted-foreground">No transfers in the last 30 days.</p>
           ) : (

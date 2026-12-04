@@ -223,7 +223,7 @@ function RuleRowView({
         onDelete={() => run(() => deleteRuleAction({ ...target, id: row.id }))}
         vote={voteItem}
       />
-      {vote && <ProposalCard draft={vote.draft} note={vote.note} className="col-span-full -mx-4 -mb-3.5 mt-1 border-x-0 border-b-0" />}
+      {vote && <ProposalCard draft={vote.draft} note={vote.note} className="col-span-full mt-1" />}
     </li>
   );
 }

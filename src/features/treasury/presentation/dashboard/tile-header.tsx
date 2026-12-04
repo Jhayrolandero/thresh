@@ -29,7 +29,7 @@ export function TileHeader({
         <h2 className="text-[17px] font-medium">{title ?? spec.label}</h2>
         {action && <div className="ml-auto">{action}</div>}
       </div>
-      {description !== null && <p className="max-w-[78%] text-[13.5px] text-muted-foreground">{description ?? spec.description(network)}</p>}
+      {description !== null && <p className={cn("text-[13.5px] text-muted-foreground", !spec.wideDescription && "max-w-[78%]")}>{description ?? spec.description(network)}</p>}
     </div>
   );
 }
