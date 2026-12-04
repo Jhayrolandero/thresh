@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { MoreHorizontalIcon, PlusIcon } from "lucide-react";
 
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
@@ -13,9 +14,9 @@ import { addRuleAction, compileRuleAction, deleteRuleAction, setRuleEnabledActio
 import { AddRuleForm } from "./add-rule-form";
 import { BTN_PRIMARY } from "./buttons";
 import { CheckedAgo } from "./checked-ago";
+import { shownVote, type DraftingView, type LocalVote } from "./vote-state";
 import { draftVoteAction } from "@/features/vote-drafts/presentation/actions";
 import { ProposalCard } from "@/features/vote-drafts/presentation/proposal-card";
-import type { VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
 import { ClosenessBar, StatusPill } from "./rule-status";
 
 type StatusFilter = "all" | "broken" | "close" | "ok";
@@ -27,8 +28,7 @@ const STATUS_TABS: { id: StatusFilter; label: string }[] = [
 ];
 const GRID = "grid grid-cols-[minmax(0,1.6fr)_96px_minmax(0,1fr)_140px_84px_40px] items-center gap-3.5";
 
-/** Whether Thresh can draft Squads votes here (and why not), and the votes it drafted that are still open, by rule id. */
-export type DraftingView = { available: true; drafts: Record<string, VoteDraft> } | { available: false; reason: string };
+export type { DraftingView } from "./vote-state";
 
 export type BoardProps = {
   address: string;
@@ -155,10 +155,9 @@ function RuleRowView({
   const status = row.result?.status ?? "off";
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
-  const [vote, setVote] = useState<{ draft: VoteDraft; note?: string } | null>(() => {
-    const open = drafting.available ? drafting.drafts[row.id] : undefined;
-    return open ? { draft: open } : null;
-  });
+  const router = useRouter();
+  const [local, setLocal] = useState<LocalVote | null>(null);
+  const vote = shownVote(local, drafting, row.id);
   const run = (action: () => Promise<ActionResult<null>>) =>
     start(async () => {
       setError(null);
@@ -172,7 +171,9 @@ function RuleRowView({
       if (!result.ok) return setError(result.error);
       const outcome = result.data;
       if (outcome.status === "refused") return setError(outcome.reason);
-      setVote({ draft: outcome.draft, note: outcome.status === "already_open" ? "A vote for this rule is already open." : undefined });
+      setLocal({ draft: outcome.draft, note: outcome.status === "already_open" ? "A vote for this rule is already open." : undefined, basis: drafting });
+      // Bring the server's data up to date: from then on it decides what the row shows.
+      router.refresh();
     });
   // Only a broken rule gets a vote; the menu says why drafting is unavailable where it is.
   const voteItem =
