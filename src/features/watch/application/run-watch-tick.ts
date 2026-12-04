@@ -1,4 +1,5 @@
 import { describeFailure } from "@/features/treasury/application/failure-message";
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import { emptyResult, type TickContext, type TreasuryResult } from "./process-treasury";
@@ -17,8 +18,13 @@ export class TreasuryTimeoutError extends Error {
   }
 }
 
+/** Opt-in: tick only the watched treasury at this address (on this network, when given). */
+export type TickFilter = { address: string; network?: SolanaNetwork };
+
 export type TickDeps = {
   treasuries(): Promise<WatchedTreasury[]>;
+  /** Absent: every watched treasury (the default). */
+  only?: TickFilter;
   process(treasury: WatchedTreasury, ctx: TickContext): Promise<TreasuryResult>;
   /** Keeps what went wrong with a treasury where the app can show it. May throw: the tick goes on. */
   recordError(treasury: WatchedTreasury, message: string): Promise<void>;
@@ -43,14 +49,20 @@ export function failureLine(error: unknown): string {
   return `${describeFailure(error)} (${name})`;
 }
 
+/** The treasuries a tick reads: all of them, or only those the filter names. */
+export function selectTreasuries(treasuries: WatchedTreasury[], only: TickFilter | undefined): WatchedTreasury[] {
+  if (!only) return treasuries;
+  return treasuries.filter((t) => t.address === only.address && (only.network === undefined || t.network === only.network));
+}
+
 /**
- * The watch loop's one tick: every watched treasury, a few at a time, each
+ * The watch loop's one tick: every watched treasury (or only the one an opt-in filter names), a few at a time, each
  * with its own time limit. One treasury failing (or hanging) never stops the
  * others; its failure is recorded and the tick goes on.
  */
 export async function runWatchTick(deps: TickDeps): Promise<TickSummary> {
   const startedAt = deps.now();
-  const treasuries = await deps.treasuries();
+  const treasuries = selectTreasuries(await deps.treasuries(), deps.only);
   const results = new Array<TreasuryResult>(treasuries.length);
   let nextIndex = 0;
 

@@ -5,6 +5,7 @@ import type { MarketSummary } from "../../domain/market-summary";
 import type { NewsItem } from "../../domain/news-item";
 import type { PoolDepth } from "../../domain/pool-depth";
 import type { CoinPrice, PricePoint } from "../../domain/price";
+import type { CoinMatch, SolanaToken } from "../../domain/solana-token";
 import type { Transfer } from "../../domain/transfer";
 import type { TrendingCoin } from "../../domain/trending-coin";
 import {
@@ -18,6 +19,7 @@ import {
   trendingDto,
 } from "./dto/market";
 import { newsDto, toNewsItems } from "./dto/news";
+import { coinDetailDto, searchDto, toCoinMatches, toSolanaToken } from "./dto/search";
 import { tokenPoolsDto, toPoolDepths } from "./dto/pools";
 import { toTokenImages, tokensMultiDto } from "./dto/tokens";
 import {
@@ -88,6 +90,12 @@ export type CoinGeckoClient = {
    * (up to 30 addresses, MAX_TOKENS_PER_CALL). Unknown tokens are not in the map.
    */
   getTokenImages(tokenAddresses: string[]): Promise<Map<string, string>>;
+  /** Coins whose name or ticker matches a query (GET /search), best known first. */
+  searchCoins(query: string): Promise<CoinMatch[]>;
+  /** A coin's Solana token (mint and decimals); null when the coin has none. */
+  getSolanaToken(coinId: string): Promise<SolanaToken | null>;
+  /** The coin of a Solana mint; null when CoinGecko doesn't know it (HTTP 404). */
+  getSolanaTokenByMint(mint: string): Promise<SolanaToken | null>;
 };
 
 type Query = Record<string, string | number | undefined>;
@@ -155,6 +163,28 @@ export function createCoinGeckoClient(options: CoinGeckoClientOptions): CoinGeck
       if (unique.length > MAX_TOKENS_PER_CALL) throw new RangeError(`at most ${MAX_TOKENS_PER_CALL} token addresses per call`);
       const dto = await get(`/onchain/networks/solana/tokens/multi/${unique.map(seg).join(",")}`, {}, tokensMultiDto);
       return toTokenImages(dto);
+    },
+
+    async searchCoins(query) {
+      return toCoinMatches(await get("/search", { query }, searchDto));
+    },
+
+    async getSolanaToken(coinId) {
+      const dto = await get(
+        `/coins/${seg(coinId)}`,
+        { localization: "false", tickers: "false", market_data: "false", community_data: "false", developer_data: "false", sparkline: "false" },
+        coinDetailDto,
+      );
+      return toSolanaToken(dto);
+    },
+
+    async getSolanaTokenByMint(mint) {
+      try {
+        return toSolanaToken(await get(`/coins/solana/contract/${seg(mint)}`, {}, coinDetailDto));
+      } catch (error) {
+        if (error instanceof CoinGeckoHttpError && error.status === 404) return null;
+        throw error;
+      }
     },
   };
 }

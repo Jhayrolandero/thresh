@@ -4,6 +4,7 @@ import { getModel } from "@/features/agent/application/get-model";
 import { describeFailure } from "@/features/treasury/application/failure-message";
 import { getCachedSources } from "@/features/treasury/application/server-dashboard";
 import type { TreasurySources } from "@/features/treasury/application/treasury-sources";
+import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/server-client";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { backfillKnownLabels } from "@/features/treasury/application/rename-treasury";
@@ -13,6 +14,7 @@ import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasur
 import { RuleRepository } from "../data/rule-repository";
 import { needsHistory } from "../domain/check";
 import { compileRule, type CompileResult } from "./compile-rule";
+import { createTokenResolver } from "./resolve-swap-token";
 import { buildOnboardRules, type OnboardRules } from "./onboarding-rules";
 import { ruleSnapshotFrom } from "./rule-snapshot";
 import { checkTreasuryRules, getTreasuryRules, type SnapshotLoader, type TreasuryRules } from "./treasury-rules";
@@ -83,7 +85,7 @@ export async function suggestRules(target: Target, proposals: readonly CompileRe
 export async function compileRuleFor(target: Target, text: string): Promise<CompileResult> {
   const snapshot = await ruleSnapshotFrom(getCachedSources(target.address, target.network), { needsHistory: false });
   const held = snapshot.holdings.status === "ok" ? new Set(snapshot.holdings.data.coins.map((c) => c.symbol)) : null;
-  return compileRule({ text, model: getModel("fast"), heldCoins: held });
+  return compileRule({ text, model: getModel("fast"), heldCoins: held, resolveToken: createTokenResolver(createServerCoinGeckoClient()) });
 }
 
 export { repositories as ruleRepositories };

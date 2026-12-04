@@ -71,7 +71,7 @@ export function createOnboardingTools(session: OnboardingSession) {
       description: COMPILE_RULE_DESCRIPTION,
       inputSchema: compileRuleInput,
       execute: async (input) => {
-        const result = session.compileRule(input);
+        const result = await session.compileRule(input);
         if ("refused" in result) return result;
         return result.status === "compiled"
           ? { compiled: result.preview, ...(result.note ? { note: result.note } : {}) }
@@ -102,7 +102,7 @@ function renameTools(session: OnboardingSession) {
   };
 }
 
-/** Squads votes for broken rules (devnet): list the rules, then draft one when the user asked for a vote. */
+/** Squads votes for broken rules (devnet and mainnet): list the rules, then draft one when the user asked for a vote. */
 function voteTools(session: OnboardingSession) {
   return {
     list_rules: tool({
@@ -114,7 +114,7 @@ function voteTools(session: OnboardingSession) {
 
     draft_vote: tool({
       description:
-        "Drafts a Squads vote on devnet for one broken rule: a proposal members vote on in Squads (a stand-in SOL transfer out of the vault, with the reason as a memo). Thresh can't approve or execute it. Call it only when the user asked for a vote, once, with an id list_rules returned in this turn. It refuses where Thresh can't propose, on mainnet, or for a rule that isn't broken; it returns the open vote instead of a second one.",
+        "Drafts a Squads vote for one broken rule: a proposal members vote on in Squads, with the reason as a memo. On devnet it is a stand-in SOL transfer out of the vault; on mainnet a Jupiter swap inside the vault (money stays in the Squad; approving it trades real funds), or memo-only when no swap fits. Thresh can't approve or execute it. Call it only when the user asked for a vote, once, with an id list_rules returned in this turn. It refuses where Thresh isn't a propose-only member of the Squads, or for a rule that isn't broken; it returns the open vote instead of a second one.",
       inputSchema: z.object({ ruleId: z.string().describe("A rule id from list_rules in this turn.") }),
       execute: ({ ruleId }) => safely(() => session.draftVote(ruleId)),
     }),

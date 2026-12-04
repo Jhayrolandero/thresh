@@ -5,6 +5,7 @@ import { CHECK_VERSION, METRIC_OPS, PAYMENT_OPS, parseCheck, type Check } from "
 import { describeCheck } from "../domain/describe";
 import { unheldCoins, ungroundedNumbers } from "../domain/grounding";
 import { ANY_COIN, PAYMENT_FIELD_NAMES, SIGNAL_NAMES, WINDOWS, describeSignals } from "../domain/signals";
+import type { ResolvedToken, TokenResolver } from "./resolve-swap-token";
 
 /** What compiling a rule in the member's words gave. Only "compiled" can be saved. */
 export type CompileResult =
@@ -18,7 +19,7 @@ export type CompileResult =
       note: string | null;
     }
   | {
-      /** unsupported: needs data Thresh does not read · declined: an action or off-topic · invalid: the compiler's check did not hold up. */
+      /** unsupported: needs data Thresh does not read, or a swap token that can't be pinned down · declined: an action out of scope, or off-topic · invalid: the compiler's check did not hold up. */
       status: "unsupported" | "declined" | "invalid";
       text: string;
       reason: string;
@@ -28,8 +29,9 @@ export const NO_TRADE_NOTE = "Thresh never trades or moves money: this rule only
 export const INVALID_REASON = "Thresh couldn't turn this into a check it can run. Try rephrasing it with a number, e.g. \"no coin above 40%\".";
 const DEFAULT_REASONS = {
   unsupported: "Thresh doesn't read the data this rule needs.",
-  declined: "That is outside what Thresh does: it watches the treasury and alerts, it never moves money.",
+  declined: "That is outside what Thresh does: it watches the treasury, alerts, and drafts swap votes inside the vault; it never sends money out.",
 };
+const NO_RESOLVER_REASON = "Thresh can't look up the token to swap into right now. Try again in a moment.";
 const MAX_TEXT = 200;
 
 const termInput = z.object({
@@ -58,7 +60,16 @@ export const compileRuleInput = z.object({
   mode: z.enum(["all", "any"]).optional().describe('"all": every term must hold; "any": at least one'),
   terms: z.array(termInput).optional().describe("outcome rule: 1 to 4 terms"),
   reason: z.string().optional().describe("outcome unsupported or declined: one short sentence saying why (what data is missing, or that Thresh never moves money)"),
-  tradeIgnored: z.boolean().optional().describe("true when the member asked to sell, buy, swap or send WHEN something happens: the check covers only the condition"),
+  onBreak: z
+    .object({
+      from: z.string().describe("the coin to swap out of: a ticker the treasury holds"),
+      to: z.string().describe("the token to swap into, exactly as the member named it (ticker, name or mint address); never a placeholder: with no token named, leave onBreak out and set tradeIgnored"),
+      percent: z.number().optional().describe("the share of the from position to swap, percent as a plain number (50 means 50%)"),
+      units: z.number().optional().describe("or: a fixed number of from tokens to swap"),
+    })
+    .optional()
+    .describe("outcome rule: ONLY when the member asked, in this rule, for a swap inside the treasury when it breaks (sell/swap/convert X into Y). One of percent or units, from their words."),
+  tradeIgnored: z.boolean().optional().describe("true when the member asked for a trade WHEN something happens that onBreak can't express (no amount, no token to swap into): the check covers only the condition"),
 });
 export type CompileRuleInput = z.infer<typeof compileRuleInput>;
 
@@ -67,7 +78,8 @@ Signals (the only things Thresh can measure):
 ${describeSignals()}
 A metric term compares one signal to a threshold, e.g. "no coin above 40%" = {type:"metric", signal:"coin_share", coin:"${ANY_COIN}", op:"<=", threshold:40}; "tell us if SOL drops 15% in a day" = {type:"metric", signal:"coin_change", coin:"SOL", window:"24h", op:">", threshold:-15}.
 A payments term breaks when any payment out in the last 24h matches all its conditions, e.g. "flag new payees over $2,000" = {type:"payments", where:[{field:"amount_usd", op:">", value:2000}, {field:"to_new_address", op:"=", value:true}]}.
-Use only numbers the member wrote. outcome "unsupported": about the treasury but needs data not listed above (big holders or whales, social media, other chains, runway or monthly spending, gas, pool depth); say what is missing in reason. outcome "declined": asks Thresh to move money (send, pay, transfer), or is not about the treasury. Thresh never moves money: for "sell/swap X when Y", compile Y as the rule and set tradeIgnored.`;
+A rule may carry one action for when it breaks: a swap inside the treasury, e.g. "if SOL drops 10% in a day, swap 50% of SOL into JUP" = terms [{type:"metric", signal:"coin_change", coin:"SOL", window:"24h", op:">", threshold:-10}], onBreak {from:"SOL", to:"JUP", percent:50}. Thresh then drafts a Squads vote for that swap when the rule breaks; members approve it. Fill onBreak only when the member asked for the swap in this rule, with their amount (percent of the position, or a number of tokens) and the token as they named it.
+Use only numbers the member wrote. outcome "unsupported": about the treasury but needs data not listed above (big holders or whales, social media, other chains, runway or monthly spending, gas, pool depth); say what is missing in reason. outcome "declined": asks Thresh to move money out of the treasury (send, pay, transfer to an address, bridge, withdraw), or is not about the treasury. For a trade with no amount or no token to swap into, compile the condition as the rule and set tradeIgnored.`;
 
 export type CompileContext = {
   /** The member's words the numbers must come from. */
@@ -76,6 +88,8 @@ export type CompileContext = {
   text?: string;
   /** Tickers the treasury holds; null when they are not known yet (checked again before cards are shown). */
   heldCoins: ReadonlySet<string> | null;
+  /** The token the rule's action swaps into, resolved from the member's words (see resolveAction); absent when it has no action. */
+  swapTo?: ResolvedToken | null;
 };
 
 /**
@@ -89,7 +103,18 @@ export function interpretCompile(input: CompileRuleInput, context: CompileContex
     const reason = input.reason?.trim().slice(0, MAX_TEXT) || DEFAULT_REASONS[input.outcome];
     return { status: input.outcome, text, reason };
   }
-  const parsed = parseCheck({ version: CHECK_VERSION, mode: input.mode ?? "all", terms: input.terms ?? [] });
+  let onBreak: Check["onBreak"];
+  // A member who named no token to swap into gets the condition with the no-trade note, never a guessed token.
+  if (input.onBreak && !namesToken(input.onBreak.to)) return interpretCompile({ ...input, onBreak: undefined, tradeIgnored: true }, { ...context, swapTo: null });
+  if (input.onBreak) {
+    const swapTo = context.swapTo;
+    if (!swapTo) return { status: "unsupported", text, reason: NO_RESOLVER_REASON };
+    if (!swapTo.ok) return { status: "unsupported", text, reason: swapTo.reason };
+    const amount = swapAmount(input.onBreak);
+    if (!amount) return { status: "invalid", text, reason: INVALID_REASON };
+    onBreak = { kind: "swap", from: input.onBreak.from, to: swapTo.token, amount };
+  }
+  const parsed = parseCheck({ version: CHECK_VERSION, mode: input.mode ?? "all", terms: input.terms ?? [], ...(onBreak ? { onBreak } : {}) });
   if (!parsed.ok) return { status: "invalid", text, reason: INVALID_REASON };
   // The rule's own words must carry its numbers too: they are checked again when it is saved.
   if (ungroundedNumbers(parsed.check, text).length > 0) return { status: "invalid", text, reason: INVALID_REASON };
@@ -117,6 +142,34 @@ export function compiledOrRejected(
   return { status: "compiled", text, check, preview: describeCheck(check), note: tradeIgnored ? NO_TRADE_NOTE : null };
 }
 
+/** Whether the model's "to" names something (a placeholder like "?" or "" does not). */
+const namesToken = (to: string) => /[\p{L}\p{N}]/u.test(to);
+
+/** One of percent or units (not both, not neither); units as a plain decimal string. */
+function swapAmount(action: NonNullable<CompileRuleInput["onBreak"]>): { percent: number } | { units: string } | null {
+  const hasPercent = action.percent !== undefined;
+  const hasUnits = action.units !== undefined;
+  if (hasPercent === hasUnits) return null;
+  if (hasPercent) return { percent: action.percent as number };
+  const units = action.units as number;
+  return Number.isFinite(units) && units > 0 ? { units: String(units) } : null;
+}
+
+/**
+ * Resolves the token a compile_rule input's action swaps into (network: a
+ * CoinGecko lookup), for interpretCompile. Null when the input has no action;
+ * a refusal when it can't be resolved or no resolver is wired.
+ */
+export async function resolveAction(input: CompileRuleInput, resolver: TokenResolver | undefined): Promise<ResolvedToken | null> {
+  if (input.outcome !== "rule" || !input.onBreak || !namesToken(input.onBreak.to)) return null;
+  if (!resolver) return { ok: false, reason: NO_RESOLVER_REASON };
+  try {
+    return await resolver(input.onBreak.to);
+  } catch {
+    return { ok: false, reason: NO_RESOLVER_REASON };
+  }
+}
+
 /** Tickers safe to show the model: letters and digits only (token symbols are third-party text). */
 export function safeTickers(coins: Iterable<string>): string[] {
   return [...coins].filter((c) => /^[A-Z0-9.]{1,12}$/.test(c)).slice(0, 30);
@@ -132,11 +185,14 @@ export async function compileRule({
   text,
   model,
   heldCoins,
+  resolveToken,
   abortSignal,
 }: {
   text: string;
   model: LanguageModel;
   heldCoins: ReadonlySet<string> | null;
+  /** Resolves the token a rule's action swaps into; without it, a rule with an action is refused. */
+  resolveToken?: TokenResolver;
   abortSignal?: AbortSignal;
 }): Promise<CompileResult> {
   const held = heldCoins ? safeTickers(heldCoins) : [];
@@ -153,5 +209,5 @@ export async function compileRule({
   const call = result.toolCalls.find((c) => c.toolName === "compile_rule");
   const parsed = compileRuleInput.safeParse(call?.input);
   if (!parsed.success) return { status: "invalid", text, reason: INVALID_REASON };
-  return interpretCompile(parsed.data, { sourceText: text, text, heldCoins });
+  return interpretCompile(parsed.data, { sourceText: text, text, heldCoins, swapTo: await resolveAction(parsed.data, resolveToken) });
 }

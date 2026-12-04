@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, inArray } from "drizzle-orm";
 
-import { alerts, squadDrafts } from "@/features/treasury/data/db/schema";
+import { alerts, squadDrafts, treasuries } from "@/features/treasury/data/db/schema";
 import type { TreasuryDb } from "@/features/treasury/data/db/treasury-repository";
 
 import { draftLink } from "@/features/vote-drafts/domain/vote-draft";
@@ -64,10 +64,14 @@ export class AlertRepository implements AlertStore {
     await this.db.update(alerts).set({ telegramStatus: status }).where(eq(alerts.id, id));
   }
 
-  /** The link to a stored draft vote on Solana Explorer; null when the draft is gone. */
+  /** The link to a stored draft vote on Solana Explorer (on its treasury's network); null when the draft is gone. */
   async draftUrl(squadDraftId: string): Promise<string | null> {
-    const [row] = await this.db.select({ signature: squadDrafts.signature, proposalPda: squadDrafts.proposalPda }).from(squadDrafts).where(eq(squadDrafts.id, squadDraftId));
-    return row ? draftLink(row.signature, row.proposalPda) : null;
+    const [row] = await this.db
+      .select({ signature: squadDrafts.signature, proposalPda: squadDrafts.proposalPda, network: treasuries.network })
+      .from(squadDrafts)
+      .innerJoin(treasuries, eq(squadDrafts.treasuryId, treasuries.id))
+      .where(eq(squadDrafts.id, squadDraftId));
+    return row ? draftLink(row.signature, row.proposalPda, row.network) : null;
   }
 
   /** The newest alerts of a treasury, newest first, each with the draft vote it links to. */

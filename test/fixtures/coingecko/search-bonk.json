@@ -1,0 +1,60 @@
+{
+  "coins": [
+    {
+      "id": "bonk",
+      "name": "Bonk",
+      "api_symbol": "bonk",
+      "symbol": "BONK",
+      "market_cap_rank": 160
+    },
+    {
+      "id": "dogebonk",
+      "name": "DogeBonk",
+      "api_symbol": "dogebonk",
+      "symbol": "DOBO",
+      "market_cap_rank": 2190
+    },
+    {
+      "id": "bonkearn",
+      "name": "BonkEarn",
+      "api_symbol": "bonkearn",
+      "symbol": "BERN",
+      "market_cap_rank": 3096
+    },
+    {
+      "id": "babybonk-3",
+      "name": "BabyBonk",
+      "api_symbol": "babybonk-3",
+      "symbol": "BABYBONK",
+      "market_cap_rank": 3360
+    },
+    {
+      "id": "bitci-bonk",
+      "name": "Bitci Bonk",
+      "api_symbol": "bitci-bonk",
+      "symbol": "BBK",
+      "market_cap_rank": 3924
+    },
+    {
+      "id": "bag-on-bonk",
+      "name": "Bag on Bonk",
+      "api_symbol": "bag-on-bonk",
+      "symbol": "BAG",
+      "market_cap_rank": 4600
+    },
+    {
+      "id": "let-s-bonk-ai",
+      "name": "Let's Bonk AI",
+      "api_symbol": "let-s-bonk-ai",
+      "symbol": "BONKAI",
+      "market_cap_rank": 4971
+    },
+    {
+      "id": "lets-bonk",
+      "name": "Let's BONK",
+      "api_symbol": "lets-bonk",
+      "symbol": "LETSBONK",
+      "market_cap_rank": 4996
+    }
+  ]
+}

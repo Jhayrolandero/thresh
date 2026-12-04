@@ -17,7 +17,6 @@ import { latestPaymentsOut } from "@/features/treasury/domain/payments";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 import { draftVoteForRule } from "@/features/vote-drafts/application/server-vote-drafts";
 import { SquadDraftRepository } from "@/features/vote-drafts/data/squad-draft-repository";
-import { MAINNET_READ_ONLY_LINE } from "@/features/vote-drafts/domain/proposer-permission";
 
 import { AlertRepository } from "../data/alert-repository";
 import { createTelegramPoster } from "../data/telegram-poster";
@@ -27,14 +26,13 @@ import type { Headline } from "../domain/alert";
 import { createExplainer, type Narrate } from "./explain-alert";
 import { heldCoins } from "./held-coins";
 import { createTreasuryProcessor, type ProcessDeps, type TreasuryResult, type TreasuryWorld, type VoteResult } from "./process-treasury";
-import { runWatchTick, TREASURY_LEASE_MS, type TickDeps, type TickSummary } from "./run-watch-tick";
+import { runWatchTick, TREASURY_LEASE_MS, type TickDeps, type TickFilter, type TickSummary } from "./run-watch-tick";
 
 /** The model gets this long to write two sentences; after that the template speaks. */
 const NARRATE_TIMEOUT_MS = 15_000;
 const HEADLINES_PER_ALERT = 2;
-const NO_VOTE_REASON = "Thresh couldn't reach Solana devnet to draft a vote just now. It will say so again if the rule is still broken on a later check.";
-
-const MAINNET_NO_VOTE_REASON = "Mainnet treasuries are read-only: Thresh drafts votes only on devnet.";
+const noVoteReason = (network: WatchedTreasury["network"]) =>
+  `Thresh couldn't reach Solana ${network} to draft a vote just now. It will say so again if the rule is still broken on a later check.`;
 
 const narrate: Narrate = async ({ instructions, prompt }) => {
   const { text } = await generateText({
@@ -78,16 +76,16 @@ async function readWorld(treasury: WatchedTreasury, rules: RuleRepository): Prom
 async function voteFor(treasury: WatchedTreasury, ruleId: string, drafts: SquadDraftRepository): Promise<VoteResult> {
   try {
     const outcome = await draftVoteForRule({ address: treasury.address, network: treasury.network }, ruleId);
-    if (outcome.status === "refused") return { status: "none", reason: outcome.reason === MAINNET_READ_ONLY_LINE ? MAINNET_NO_VOTE_REASON : outcome.reason };
+    if (outcome.status === "refused") return { status: "none", reason: outcome.reason };
     const row = (await drafts.listByTreasury(treasury.id)).find((r) => r.proposalPda === outcome.draft.proposalPda);
     return { status: outcome.status, squadDraftId: row?.id ?? null };
   } catch {
-    return { status: "none", reason: NO_VOTE_REASON };
+    return { status: "none", reason: noVoteReason(treasury.network) };
   }
 }
 
 /** The tick on the real services: Neon, CoinGecko, Solana, the model, Telegram. Built per tick. */
-export function createServerTickDeps(onResult?: (result: TreasuryResult) => void): TickDeps {
+export function createServerTickDeps(onResult?: (result: TreasuryResult) => void, only?: TickFilter): TickDeps {
   const db = createServerDb();
   const treasuries = new TreasuryRepository(db);
   const rules = new RuleRepository(db);
@@ -117,10 +115,11 @@ export function createServerTickDeps(onResult?: (result: TreasuryResult) => void
     recordError: (treasury, message) => state.saveError(treasury.id, message),
     now: Date.now,
     onResult,
+    ...(only ? { only } : {}),
   };
 }
 
-/** One tick of the watch loop on the real services (the runner script and the cron route call this). */
-export function runServerWatchTick(onResult?: (result: TreasuryResult) => void): Promise<TickSummary> {
-  return runWatchTick(createServerTickDeps(onResult));
+/** One tick of the watch loop on the real services (the runner script and the cron route call this); only limits it to one treasury. */
+export function runServerWatchTick(onResult?: (result: TreasuryResult) => void, only?: TickFilter): Promise<TickSummary> {
+  return runWatchTick(createServerTickDeps(onResult, only));
 }
