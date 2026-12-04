@@ -8,7 +8,7 @@
  *   - the Jito Foundation vault (mainnet)
  *   - the devnet demo treasury (?network=devnet)
  * Screenshots go to .qa/dashboard (or --shots=<dir>). Exits 1 on any failure.
- * Run: pnpm e2e:dashboard http://localhost:3300 [--shots=<dir>]
+ * Run: pnpm e2e:dashboard http://localhost:3300 [--shots=<dir>] [--width=<px>]
  * Chrome path: CHROME_PATH, else the macOS default install.
  */
 import { mkdirSync } from "node:fs";
@@ -60,6 +60,7 @@ const TARGETS: Target[] = [
 
 const args = process.argv.slice(2);
 const baseUrl = args.find((a) => !a.startsWith("--"));
+const width = Number(args.find((a) => a.startsWith("--width="))?.slice("--width=".length)) || 1360;
 const shotsDir = args.find((a) => a.startsWith("--shots="))?.slice("--shots=".length) ?? ".qa/dashboard";
 
 /** The tiles of the grid: the timeline below it has no fixed size. */
@@ -174,7 +175,7 @@ async function main() {
   try {
     for (const target of TARGETS) {
       console.log(target.name);
-      const context = await browser.newContext({ viewport: { width: 1360, height: 1000 } });
+      const context = await browser.newContext({ viewport: { width, height: 1000 } });
       try {
         await check(await context.newPage(), target, failures);
       } catch (error) {

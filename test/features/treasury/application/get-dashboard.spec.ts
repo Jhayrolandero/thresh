@@ -14,7 +14,7 @@ const DEVNET_VAULT = "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn";
 /** The last point of the recorded 30-day chart: "now" for the tests, so the 7D and 30D ranges have data. */
 const NOW = (fixture("market-chart-sol-30d") as { prices: [number, number][] }).prices.at(-1)![0];
 
-type Answers = Partial<Record<"balances" | "transfers" | "news" | "global" | "trending" | "pools" | "chart" | "price", () => Response>>;
+type Answers = Partial<Record<"balances" | "transfers" | "news" | "global" | "trending" | "pools" | "chart" | "price" | "images", () => Response>>;
 
 /** A CoinGecko client answering from recorded fixtures by endpoint; `answers` replaces some of them. */
 function coingecko(answers: Answers = {}, transfers = "wallet-transfers-30d-jito_unix") {
@@ -23,6 +23,7 @@ function coingecko(answers: Answers = {}, transfers = "wallet-transfers-30d-jito
     const pick = (key: keyof Answers, fallback: () => Response) => (answers[key] ?? fallback)();
     if (/^\/onchain\/wallets\/[^/]+\/balances$/.test(path)) return pick("balances", () => json(fixture("wallet-balances-jito")));
     if (/\/wallets\/[^/]+\/transfers$/.test(path)) return pick("transfers", () => json(fixture(transfers)));
+    if (path.startsWith("/onchain/networks/solana/tokens/multi/")) return pick("images", () => json(fixture("onchain-tokens-multi")));
     if (/\/tokens\/[^/]+\/pools$/.test(path)) return pick("pools", () => json(fixture("onchain-token-pools-bonk")));
     if (/^\/coins\/[^/]+\/market_chart$/.test(path)) return pick("chart", () => json(fixture("market-chart-sol-30d")));
     if (path === "/news") return pick("news", () => json(fixture("news-jto")));
@@ -62,6 +63,11 @@ describe("getDashboard, mainnet (recorded Jito data)", () => {
     expect(dataOf<{ totalUsd: number }>(tiles.totalValue).totalUsd).toBeCloseTo(3338264.57438151, 4);
     expect(dataOf<{ top: { label: string }[]; moreCount: number }>(tiles.holdings).top[0].label).toBe("JTO");
     expect(dataOf<{ sharePct: number }>(tiles.stableShare).sharePct).toBe(0);
+    // Listed coins come with their CoinGecko image when it knows one (JTO is in the recorded images answer); the rest keep null.
+    const listed = dataOf<{ top: { imageUrl: string | null }[] }>(tiles.holdings).top;
+    expect(listed).toHaveLength(8);
+    expect(listed[0].imageUrl).toMatch(/^https:\/\//);
+    expect(listed[1].imageUrl).toBeNull();
 
     const history = dataOf<{ series: Record<string, { coverage: { coins: number } } | null> }>(tiles.valueHistory);
     expect(history.series["30D"]?.coverage.coins).toBeGreaterThan(3);
@@ -160,6 +166,17 @@ describe("getDashboard, devnet (recorded devnet vault, 2026-12-04)", () => {
     }
 
     const paths = cg.calls.map((c) => c.url.pathname);
-    expect(paths.some((p) => p.includes("/onchain/"))).toBe(false);
+    // The only onchain read on devnet is the optional token-image lookup (mainnet mints only; the devnet-only mints are simply unknown to it).
+    expect(paths.filter((p) => p.includes("/onchain/") && !p.includes("/tokens/multi/"))).toEqual([]);
+  });
+});
+
+describe("getDashboard, holding images are optional", () => {
+  it("keeps the Holdings tile ok, without images, when the image read fails", async () => {
+    const cg = coingecko({ images: () => new Response("no", { status: 500 }) });
+    const tiles = await resolved(getDashboard(deps(cg), { address: JITO, network: "mainnet" }));
+    const listed = dataOf<{ top: { imageUrl: string | null }[] }>(tiles.holdings).top;
+    expect(listed).toHaveLength(8);
+    expect(listed.every((h) => h.imageUrl === null)).toBe(true);
   });
 });
