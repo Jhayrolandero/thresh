@@ -38,6 +38,36 @@ export const rules = pgTable(
   (t) => [index("rules_treasury_id_idx").on(t.treasuryId)],
 );
 
+/** The Telegram group a treasury is linked to: one group per treasury (brief, to confirm). Goes with its treasury. */
+export const telegramLinks = pgTable(
+  "telegram_links",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    treasuryId: uuid("treasury_id")
+      .notNull()
+      .references(() => treasuries.id, { onDelete: "cascade" }),
+    /** Telegram chat ids are 64-bit; supergroups are far past 32 bits (and negative). */
+    chatId: bigint("chat_id", { mode: "number" }).notNull(),
+    chatTitle: text("chat_title").notNull(),
+    linkedAt: timestamp("linked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("telegram_links_treasury_id_unique").on(t.treasuryId), index("telegram_links_chat_id_idx").on(t.chatId)],
+);
+
+/** A one-time code that links a Telegram group to a treasury; valid until expires_at, once. */
+export const linkCodes = pgTable(
+  "link_codes",
+  {
+    code: text("code").primaryKey(),
+    treasuryId: uuid("treasury_id")
+      .notNull()
+      .references(() => treasuries.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (t) => [index("link_codes_treasury_id_idx").on(t.treasuryId)],
+);
+
 /**
  * A Squads vote Thresh drafted on devnet (vote-drafts feature). The proposal
  * itself lives on chain; this row ties it to the rule and treasury it was

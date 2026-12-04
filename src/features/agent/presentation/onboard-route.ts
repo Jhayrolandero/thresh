@@ -69,7 +69,7 @@ export function createOnboardHandler({ deps, model, suggest }: OnboardHandlerDep
           ...(run.reply ? { reply: run.reply } : {}),
         };
         writer.write({ type: "data-outcome", id: "outcome", data: outcome });
-        if (run.votes.length > 0) writer.write({ type: "data-votes", id: "votes", data: run.votes.map((v) => ({ status: v.status, draft: v.draft })) });
+        if (run.votes?.length) writer.write({ type: "data-votes", id: "votes", data: run.votes.map((v) => ({ status: v.status, draft: v.draft })) });
         // After the answer: the starter rules and the member's own, checked on the treasury's data.
         const target = watchTarget(run.result);
         if (suggest && target && !request.signal.aborted) {

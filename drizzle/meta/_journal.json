@@ -22,6 +22,13 @@
       "when": 1796380332977,
       "tag": "0002_redundant_stone_men",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796386590867,
+      "tag": "0003_cuddly_revanche",
+      "breakpoints": true
     }
   ]
 }
