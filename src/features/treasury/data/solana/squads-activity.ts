@@ -17,17 +17,20 @@ const VAULT_INDEXES = [0, 1, 2, 3];
  * transactions one by one and stops at the first proof: a Squads instruction
  * that lists the address as a non-signer and has an account whose vault PDA
  * is the address. Signing Squads transactions means member or proposer, never
- * vault (a PDA cannot sign). Checked live 2026-12-04: the Pyth ops vault's
- * recent transactions are all Jupiter DCA fills, so it reads as "none".
+ * vault (a PDA cannot sign), so one such transaction is enough for "member".
+ * "none" needs every transaction read: if any could not be read, the answer
+ * is "unknown" with the count that was read. Checked live 2026-12-04: the
+ * Pyth ops vault's recent transactions are all Jupiter DCA fills, so it reads
+ * as "none". The signal cancels the reads (and throws).
  */
 export async function squadsActivity(
   rpc: Pick<SolanaRpc, "getSignaturesForAddress" | "getTransaction">,
   network: SolanaNetwork,
   address: string,
-  limit = SQUADS_ACTIVITY_LIMIT,
+  { limit = SQUADS_ACTIVITY_LIMIT, signal }: { limit?: number; signal?: AbortSignal } = {},
 ): Promise<SquadsActivity> {
   if (!isAddressBytes(address)) throw new InvalidAddressError();
-  const signatures = await rpc.getSignaturesForAddress(address, limit);
+  const signatures = await rpc.getSignaturesForAddress(address, limit, signal);
 
   let transactionsRead = 0;
   let squadsTransactions = 0;
@@ -45,8 +48,9 @@ export async function squadsActivity(
   for (const { signature } of signatures) {
     let tx: RpcTransaction | null;
     try {
-      tx = await rpc.getTransaction(signature);
+      tx = await rpc.getTransaction(signature, signal);
     } catch (error) {
+      if (signal?.aborted) throw error;
       // Still limited after the client's retries: stop and report what we read.
       if (error instanceof SolanaRpcRateLimitError) break;
       continue;
@@ -65,8 +69,10 @@ export async function squadsActivity(
     if (vaultOf) return summary("vault", vaultOf);
   }
 
-  if (signatures.length > 0 && transactionsRead === 0) return summary("unknown");
-  return summary(signedSquads > 0 ? "member" : "none");
+  if (signedSquads > 0) return summary("member");
+  // Some transactions went unread: one of them could have been the proof.
+  if (transactionsRead < signatures.length) return summary("unknown");
+  return summary("none");
 }
 
 function findVaultOwner(address: string, accounts: string[]): SquadsActivity["vaultOf"] | undefined {

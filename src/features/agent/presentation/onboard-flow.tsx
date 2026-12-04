@@ -139,7 +139,7 @@ function AgentTurn({
         <>
           {outcome.agent === "offline" && <p className={cn("text-[13.5px] text-muted-foreground", ENTER)}>{OFFLINE_LINE}</p>}
           <Answer
-            line={result?.summary ?? UNDECIDED_LINE}
+            line={result?.summary ?? outcome.undecidedLine ?? UNDECIDED_LINE}
             actions={
               target ? (
                 <>

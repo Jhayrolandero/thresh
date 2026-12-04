@@ -2,6 +2,7 @@ import { DefaultChatTransport, readUIMessageStream } from "ai";
 import { describe, expect, it } from "vitest";
 
 import type { OnboardingDeps } from "@/features/agent/application/onboarding-session";
+import { UNDECIDED_DEVNET_LINE } from "@/features/agent/domain/onboarding-copy";
 import type { OnboardUIMessage } from "@/features/agent/presentation/onboard-message";
 import { createOnboardHandler } from "@/features/agent/presentation/onboard-route";
 import { createSolanaRpc } from "@/features/treasury/data/solana/solana-rpc";
@@ -72,6 +73,27 @@ describe("onboard route handler", () => {
     const message = await send(handler, "asdsada");
     const outcome = message.parts.find((p) => p.type === "data-outcome");
     expect(outcome?.type === "data-outcome" && outcome.data.agent).toBe("offline");
+  });
+
+  it("forwards why the kind is undecided (devnet unreachable after an empty mainnet)", async () => {
+    const devnetMultisig = "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc";
+    const undecidedDeps = (): OnboardingDeps => ({
+      rpc: {
+        mainnet: createSolanaRpc({ url: "https://rpc.test", fetch: fakeRpc(["account-devnet-multisig-on-mainnet"]).fetch }),
+        devnet: createSolanaRpc({ url: "https://rpc.test", fetch: async () => new Response("", { status: 503 }) }),
+      },
+      getHoldings: async () => {
+        throw new Error("no CoinGecko in this test");
+      },
+    });
+    const handler = createOnboardHandler({ deps: undecidedDeps, model: () => failingModel() });
+    const message = await send(handler, devnetMultisig);
+    const outcome = message.parts.find((p) => p.type === "data-outcome");
+    expect(outcome?.type === "data-outcome" && outcome.data).toEqual({
+      agent: "offline",
+      result: null,
+      undecidedLine: UNDECIDED_DEVNET_LINE,
+    });
   });
 
   it("answers 400 to a body without user text", async () => {

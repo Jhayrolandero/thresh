@@ -4,8 +4,13 @@ import { runOnboarding, oneLine } from "@/features/agent/application/onboarding-
 import type { OnboardingDeps } from "@/features/agent/application/onboarding-session";
 import { ONBOARDING_INSTRUCTIONS } from "@/features/agent/application/onboarding-prompt";
 import type { OnboardStep } from "@/features/agent/domain/onboarding";
-import { DEVNET_HOLDINGS_LINE, KIND_LINES } from "@/features/agent/domain/onboarding-copy";
-import { createSolanaRpc } from "@/features/treasury/data/solana/solana-rpc";
+import {
+  DEVNET_HOLDINGS_LINE,
+  KIND_LINES,
+  UNDECIDED_DEVNET_LINE,
+  UNDECIDED_LINE,
+} from "@/features/agent/domain/onboarding-copy";
+import { createSolanaRpc, type FetchLike } from "@/features/treasury/data/solana/solana-rpc";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 
 import { fakeRpc } from "../../treasury/data/solana/fake-rpc";
@@ -51,6 +56,16 @@ function collect() {
 }
 
 const toolsBy = (steps: OnboardStep[], by: OnboardStep["by"]) => steps.filter((s) => s.by === by).map((s) => s.tool);
+
+/** An RPC fetch that never answers; it rejects only when its signal aborts. Records the signals it got. */
+function hangingFetch() {
+  const signals: AbortSignal[] = [];
+  const fetch: FetchLike = (_url, init) => {
+    if (init.signal) signals.push(init.signal);
+    return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+  };
+  return { fetch, signals };
+}
 
 describe("runOnboarding with a scripted model", () => {
   it("garbage: extract only, no network, the model's line", async () => {
@@ -128,6 +143,47 @@ describe("runOnboarding with a scripted model", () => {
 
     expect(run.result?.kind).toBe("token_mint");
     expect(toolsBy(run.steps, "checks")).toEqual(["inspect_solana_account"]);
+    // The model answered without that evidence: its guess is not shown.
+    expect(run.result?.summary).toBe(KIND_LINES.token_mint);
+  });
+
+  it("drops the model's line when the checks add evidence, so a guess never sits next to a verified kind", async () => {
+    const { deps } = testDeps();
+    const model = scriptedModel([[{ tool: "extract_candidates", input: {} }], "This is a token mint, it can't be watched."]);
+    const run = await runOnboarding({ text: PYTH_VAULT, deps, model: () => model });
+
+    expect(run.agent).toBe("answered");
+    expect(run.result).toEqual({ kind: "wallet", address: PYTH_VAULT, network: "mainnet", summary: KIND_LINES.wallet });
+    expect(toolsBy(run.steps, "checks")).toEqual(["inspect_solana_account"]);
+  });
+
+  it("mainnet empty and devnet unreachable: undecided, never 'nothing on either network'", async () => {
+    const { deps } = testDeps();
+    deps.rpc.devnet = createSolanaRpc({ url: "https://rpc.test", fetch: async () => new Response("", { status: 503 }), sleep: async () => {} });
+    const model = scriptedModel([
+      [{ tool: "extract_candidates", input: {} }],
+      [{ tool: "inspect_solana_account", input: { address: DEVNET_MULTISIG, network: "mainnet" } }],
+      "Nothing lives at this address.",
+    ]);
+    const run = await runOnboarding({ text: DEVNET_MULTISIG, deps, model: () => model });
+
+    expect(run.result).toBeNull();
+    expect(run.undecidedLine).toBe(UNDECIDED_DEVNET_LINE);
+    expect(run.steps.filter((s) => s.tool === "inspect_solana_account").map((s) => [s.target, s.status])).toEqual([
+      ["3dnr…LTzc · mainnet", "done"],
+      ["3dnr…LTzc · devnet", "failed"],
+    ]);
+    // The model was told the check failed, not that the address is empty.
+    const toolResult = JSON.stringify(model.doStreamCalls[2].prompt);
+    expect(toolResult).toContain("Do not guess");
+    expect(toolResult).not.toContain("empty_account");
+  });
+
+  it("devnet unreachable with the model offline: the checks stay undecided too", async () => {
+    const { deps } = testDeps();
+    deps.rpc.devnet = createSolanaRpc({ url: "https://rpc.test", fetch: async () => new Response("", { status: 503 }), sleep: async () => {} });
+    const run = await runOnboarding({ text: DEVNET_MULTISIG, deps, model: () => failingModel() });
+    expect(run).toMatchObject({ result: null, agent: "offline", undecidedLine: UNDECIDED_DEVNET_LINE });
   });
 
   it("a multisig on devnet: one mainnet inspect also checks devnet and reports no balances; no CoinGecko call", async () => {
@@ -197,6 +253,68 @@ describe("runOnboarding fallback", () => {
     expect(Date.now() - started).toBeLessThan(5000);
     expect(run.agent).toBe("offline");
     expect(run.result).toEqual({ kind: "not_an_address", summary: KIND_LINES.not_an_address });
+  });
+
+  it("the checks have their own deadline and cancel the RPC call they were waiting on", async () => {
+    const { deps } = testDeps();
+    const hanging = hangingFetch();
+    deps.rpc.mainnet = createSolanaRpc({ url: "https://rpc.test", fetch: hanging.fetch });
+    const started = Date.now();
+    const run = await runOnboarding({ text: PYTH_VAULT, deps, model: () => failingModel(), checksTimeoutMs: 50 });
+
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(run).toMatchObject({ result: null, agent: "offline", undecidedLine: UNDECIDED_LINE });
+    expect(run.steps.find((s) => s.tool === "inspect_solana_account")).toMatchObject({ status: "failed", detail: "ran out of time" });
+    expect(hanging.signals).toHaveLength(1);
+    expect(hanging.signals[0].aborted).toBe(true);
+  });
+
+  it("a dependency that ignores the signal still cannot hold the run past the deadline", async () => {
+    const { deps } = testDeps();
+    deps.getHoldings = () => new Promise(() => {});
+    const started = Date.now();
+    const run = await runOnboarding({ text: PYTH_VAULT, deps, model: () => failingModel(), checksTimeoutMs: 50 });
+
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(run.result?.kind).toBe("wallet");
+    expect(run.steps.find((s) => s.tool === "get_holdings")).toMatchObject({ status: "failed", detail: "ran out of time" });
+  });
+
+  it("the whole run ends by the total ceiling, model and checks together", async () => {
+    const { deps } = testDeps();
+    const started = Date.now();
+    const run = await runOnboarding({
+      text: "asdsada",
+      deps,
+      model: () => stallingModel(),
+      timeoutMs: 10_000,
+      checksTimeoutMs: 10_000,
+      totalTimeoutMs: 100,
+    });
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(run.agent).toBe("offline");
+    expect(run.result).toEqual({ kind: "not_an_address", summary: KIND_LINES.not_an_address });
+  });
+
+  it("the caller's abort stops the model, the running tool and its RPC call", async () => {
+    const { deps } = testDeps();
+    const hanging = hangingFetch();
+    deps.rpc.mainnet = createSolanaRpc({ url: "https://rpc.test", fetch: hanging.fetch });
+    const model = scriptedModel([
+      [{ tool: "extract_candidates", input: {} }],
+      [{ tool: "inspect_solana_account", input: { address: PYTH_VAULT, network: "mainnet" } }],
+      "Never reached.",
+    ]);
+    const caller = new AbortController();
+    setTimeout(() => caller.abort(), 50);
+    const started = Date.now();
+    const run = await runOnboarding({ text: PYTH_VAULT, deps, model: () => model, abortSignal: caller.signal });
+
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(run.result).toBeNull();
+    expect(hanging.signals.length).toBeGreaterThan(0);
+    expect(hanging.signals.every((s) => s.aborted)).toBe(true);
+    expect(toolsBy(run.steps, "checks")).toEqual([]);
   });
 
   it("no result when every inspection failed (never a guessed kind)", async () => {

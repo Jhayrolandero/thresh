@@ -17,7 +17,7 @@ export type OnboardResult = {
   /** For a Squads multisig: its vault 0, the address to watch. */
   vaultAddress?: string;
   network?: SolanaNetwork;
-  /** One line for the user. Written by the model when it answered, from the checks otherwise. */
+  /** One line for the user. Written by the model when it answered with all the evidence, from the checks otherwise. */
   summary: string;
 };
 
@@ -48,6 +48,8 @@ export type OnboardStep = {
 export type OnboardOutcome = {
   /** null when a check failed and the kind could not be decided. */
   result: OnboardResult | null;
+  /** With a null result: why it could not be decided, in one line for the user. */
+  undecidedLine?: string;
   /** "offline": the model failed or timed out; the checks ran without it. */
   agent: "answered" | "offline";
 };

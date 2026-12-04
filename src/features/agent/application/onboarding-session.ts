@@ -8,11 +8,12 @@ import type { HoldingsSummary } from "@/features/treasury/domain/holding";
 import type { AccountInspection, SolanaNetwork, SquadsActivity } from "@/features/treasury/domain/solana-account";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 
-import { classifyOnboarding, type Classification } from "../domain/classify-onboarding";
+import { classifyOnboarding, undecidedReason, type Classification, type UndecidedReason } from "../domain/classify-onboarding";
 import type { OnboardStep, OnboardToolName } from "../domain/onboarding";
 import { DEVNET_HOLDINGS_LINE } from "../domain/onboarding-copy";
 import {
   STEP_LABELS,
+  type FailureReason,
   describeActivity,
   describeCandidates,
   describeFailure,
@@ -22,10 +23,18 @@ import {
 
 export type OnboardingDeps = {
   rpc: Record<SolanaNetwork, SolanaRpc>;
-  /** CoinGecko balances for a mainnet wallet. Only called for mainnet. */
-  getHoldings: (address: string) => Promise<HoldingsSummary>;
+  /** CoinGecko balances for a mainnet wallet. Only called for mainnet. The signal cancels the request. */
+  getHoldings: (address: string, signal: AbortSignal) => Promise<HoldingsSummary>;
   now?: () => number;
 };
+
+/** A tool run cut short because the run was stopped (deadline or the caller went away). */
+export class OnboardingStoppedError extends Error {
+  constructor() {
+    super("The onboarding run was stopped.");
+    this.name = "OnboardingStoppedError";
+  }
+}
 
 type By = OnboardStep["by"];
 
@@ -41,11 +50,14 @@ const WATCHABLE = new Set(["wallet", "squads_multisig"]);
  * The model and the deterministic checks share it, so a fallback reuses
  * whatever the model already ran. Tools only accept addresses that came from
  * the user's text (or a vault derived from one), never one the model made up.
+ * The signal stops the session: every network call is cancelled, running rows
+ * fail as "ran out of time", and no new call starts.
  */
 export function createOnboardingSession(
   text: string,
   deps: OnboardingDeps,
   onStep: (step: OnboardStep) => void = () => {},
+  signal: AbortSignal = new AbortController().signal,
 ) {
   const now = deps.now ?? Date.now;
   const candidates = extractCandidates(text);
@@ -68,18 +80,19 @@ export function createOnboardingSession(
   ): Promise<T> {
     const existing = runs.get(row.id);
     if (existing) return existing as Promise<T>;
+    if (signal.aborted) return Promise.reject(new OnboardingStoppedError());
 
     const startedAt = now();
     const base = { ...row, label: STEP_LABELS[row.tool] };
     emit({ ...base, status: "running" });
-    const promise = run().then(
+    // Raced against the signal: a dependency that ignores it still cannot hold the run.
+    const promise = untilStopped(run(), signal).then(
       (value) => {
         emit({ ...base, status: "done", detail: describe(value), ms: now() - startedAt });
         return value;
       },
       (error: unknown) => {
-        const rateLimited = error instanceof SolanaRpcRateLimitError || error instanceof CoinGeckoRateLimitError;
-        emit({ ...base, status: "failed", detail: describeFailure(row.tool, rateLimited), ms: now() - startedAt });
+        emit({ ...base, status: "failed", detail: describeFailure(row.tool, failureReason(error)), ms: now() - startedAt });
         throw error;
       },
     );
@@ -94,7 +107,7 @@ export function createOnboardingSession(
   async function inspectOn(address: string, network: SolanaNetwork, by: By): Promise<AccountInspection> {
     const inspection = await track(
       { id: `inspect:${key(network, address)}`, tool: "inspect_solana_account", target: `${shortenAddress(address)} · ${network}`, by },
-      () => inspectSolanaAccount(deps.rpc[network], network, address),
+      () => inspectSolanaAccount(deps.rpc[network], network, address, signal),
       describeInspection,
     );
     inspections.set(key(network, address), inspection);
@@ -104,15 +117,17 @@ export function createOnboardingSession(
   /**
    * Inspects on the given network. On mainnet, an address with no account is
    * also checked on devnet (its own row), and the devnet account is returned
-   * when there is one: treasuries can live on either network.
+   * when there is one: treasuries can live on either network. If devnet
+   * cannot be read, this throws: "nothing on either network" needs both
+   * answers.
    */
   async function inspect(address: string, network: SolanaNetwork, by: By): Promise<AccountInspection | Refusal> {
     if (!candidateSet.has(address)) return { refused: "Only addresses found in the user's message can be inspected." };
     const first = await inspectOn(address, network, by);
     let found = first;
     if (network === "mainnet" && first.kind === "empty_account") {
-      const devnet = await inspectOn(address, "devnet", by).catch(() => null);
-      if (devnet && devnet.kind !== "empty_account") found = devnet;
+      const devnet = await inspectOn(address, "devnet", by);
+      if (devnet.kind !== "empty_account") found = devnet;
     }
     if (found.network === "devnet") await reportNoDevnetBalances(found, by);
     return found;
@@ -136,7 +151,7 @@ export function createOnboardingSession(
     }
     return track(
       { id: `activity:${key(network, address)}`, tool: "squads_activity", target: shortenAddress(address), by },
-      () => squadsActivity(deps.rpc[network], network, address),
+      () => squadsActivity(deps.rpc[network], network, address, { signal }),
       describeActivity,
     );
   }
@@ -159,7 +174,7 @@ export function createOnboardingSession(
       // CoinGecko has no devnet wallet data: say so instead of calling it.
       return track(row, async (): Promise<HoldingsSkip> => ({ skipped: DEVNET_HOLDINGS_LINE }), () => DEVNET_HOLDINGS_LINE);
     }
-    return track({ ...row, dataSource: "coingecko" }, () => deps.getHoldings(address), describeHoldings);
+    return track({ ...row, dataSource: "coingecko" }, () => deps.getHoldings(address, signal), describeHoldings);
   }
 
   /**
@@ -169,6 +184,7 @@ export function createOnboardingSession(
    * run the model already made; never throws.
    */
   async function runChecks({ details }: { details: boolean }): Promise<void> {
+    if (signal.aborted) return;
     const by: By = "checks";
     await extract(by);
     let primary: AccountInspection | null = null;
@@ -195,6 +211,7 @@ export function createOnboardingSession(
     holdings,
     runChecks,
     classify: (): Classification | null => classifyOnboarding({ candidates, inspections: [...inspections.values()] }),
+    undecidedReason: (): UndecidedReason => undecidedReason({ candidates, inspections: [...inspections.values()] }),
     steps: (): OnboardStep[] => [...rows.values()],
   };
 }
@@ -209,6 +226,30 @@ async function settle<T>(promise: Promise<T | Refusal>): Promise<T | null> {
   } catch {
     return null;
   }
+}
+
+function failureReason(error: unknown): FailureReason {
+  if (error instanceof OnboardingStoppedError) return "timed_out";
+  if (error instanceof SolanaRpcRateLimitError || error instanceof CoinGeckoRateLimitError) return "rate_limited";
+  return "failed";
+}
+
+/** Settles with the promise, or rejects with OnboardingStoppedError as soon as the signal aborts. */
+function untilStopped<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(new OnboardingStoppedError());
+    signal.addEventListener("abort", stop, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", stop);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", stop);
+        reject(error);
+      },
+    );
+  });
 }
 
 export function isRefusal(value: unknown): value is Refusal {

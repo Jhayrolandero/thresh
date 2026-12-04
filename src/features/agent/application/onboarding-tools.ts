@@ -62,7 +62,7 @@ export function createOnboardingTools(session: OnboardingSession) {
     }),
 
     squads_activity: tool({
-      description: 'Check a wallet\'s recent transactions for Squads v4. verdict "vault" means it is proven to be a Squads vault; "member" means it signs Squads votes (a person, not a vault); "none" means no Squads transactions recently; "unknown" means they could not be read.',
+      description: 'Check a wallet\'s recent transactions for Squads v4. verdict "vault" means it is proven to be a Squads vault; "member" means it signs Squads votes (a person, not a vault); "none" means every recent transaction was read and none was a Squads one; "unknown" means some or all could not be read (transactionsRead of signaturesChecked), so nothing is proven either way.',
       inputSchema: z.object({ address: addressInput, network: networkInput }),
       execute: ({ address, network }) => safely(() => session.activity(address, network, "agent")),
     }),

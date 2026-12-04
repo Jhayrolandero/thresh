@@ -16,15 +16,16 @@ const TOKEN_2022_MINT_TYPE = 1;
 /**
  * Reads one account (getAccountInfo) on the network the rpc serves and says
  * what it is. Throws InvalidAddressError before any network call for a
- * non-address.
+ * non-address. The signal cancels the request.
  */
 export async function inspectSolanaAccount(
   rpc: Pick<SolanaRpc, "getAccountInfo">,
   network: SolanaNetwork,
   address: string,
+  signal?: AbortSignal,
 ): Promise<AccountInspection> {
   if (!isAddressBytes(address)) throw new InvalidAddressError();
-  return classifyAccount(address, network, await rpc.getAccountInfo(address));
+  return classifyAccount(address, network, await rpc.getAccountInfo(address, signal));
 }
 
 /** Pure: owner + executable + data decide the kind. Exported for tests. */

@@ -60,6 +60,24 @@ describe("createSolanaRpc", () => {
     await expect(rpc.getAccountInfo(PYTH_VAULT)).rejects.toBeInstanceOf(SolanaRpcRateLimitError);
   });
 
+  it("passes the caller's signal to fetch, and an aborted one sends nothing", async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const body = solanaFixture("account-pyth-vault").response;
+    const fetch: FetchLike = async (_url, init) => {
+      signals.push(init.signal);
+      return new Response(JSON.stringify(body), { status: 200 });
+    };
+    const rpc = createSolanaRpc({ url: TEST_RPC_URL, fetch });
+    const controller = new AbortController();
+    await rpc.getAccountInfo(PYTH_VAULT, controller.signal);
+    expect(signals).toEqual([controller.signal]);
+
+    controller.abort();
+    const error = await rpc.getAccountInfo(PYTH_VAULT, controller.signal).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SolanaRpcError);
+    expect(signals).toHaveLength(1);
+  });
+
   it("never puts the RPC URL (it can carry a key) into errors", async () => {
     const failures: FetchLike[] = [
       async () => {

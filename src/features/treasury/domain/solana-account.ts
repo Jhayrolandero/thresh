@@ -44,8 +44,9 @@ export type AccountInspection = {
  * transactions. "vault": a Squads transaction lists the address as a
  * non-signer and one of its accounts derives (v4 vault seeds) to it.
  * "member": the address signed Squads transactions (a member or proposer,
- * not a vault). "none": no Squads transaction among those checked.
- * "unknown": none of the transactions could be read.
+ * not a vault). "none": every recent transaction was read and none was a
+ * Squads one. "unknown": some (or all) could not be read, so no claim either
+ * way; transactionsRead says how many were.
  */
 export type SquadsActivity = {
   address: string;

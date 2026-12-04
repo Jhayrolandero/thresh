@@ -52,9 +52,14 @@ export function describeActivity(activity: SquadsActivity): string {
     case "member":
       return "signs Squads votes: a member, not a vault";
     case "none":
-      return `no Squads transactions in the last ${activity.signaturesChecked}`;
+      return activity.signaturesChecked === 0
+        ? "no transactions yet"
+        : `no Squads transactions in the last ${activity.signaturesChecked}`;
     case "unknown":
-      return "couldn't read its transactions";
+      // Say how far the check got: a partial read proves nothing either way.
+      return activity.transactionsRead === 0
+        ? "couldn't read its transactions"
+        : `checked ${activity.transactionsRead} of ${activity.signaturesChecked}, couldn't read the rest`;
   }
 }
 
@@ -63,8 +68,11 @@ export function describeHoldings(summary: HoldingsSummary): string {
   return `${coins} · ${usd.format(summary.totalValueUsd)}`;
 }
 
+export type FailureReason = "rate_limited" | "timed_out" | "failed";
+
 /** Failure text for a row: generic on purpose (errors may not be shown raw). */
-export function describeFailure(tool: OnboardToolName, rateLimited: boolean): string {
-  if (rateLimited) return "rate limited, try again";
+export function describeFailure(tool: OnboardToolName, reason: FailureReason): string {
+  if (reason === "rate_limited") return "rate limited, try again";
+  if (reason === "timed_out") return "ran out of time";
   return tool === "get_holdings" ? "CoinGecko didn't answer" : "Solana didn't answer";
 }

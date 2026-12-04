@@ -1,3 +1,4 @@
+import type { Classification, UndecidedReason } from "./classify-onboarding";
 import type { OnboardKind } from "./onboarding";
 import { AGENT_NAME } from "./onboarding";
 
@@ -6,6 +7,14 @@ export const OFFLINE_LINE = `${AGENT_NAME} is offline, here is what the checks f
 
 /** Shown when a check failed and the kind could not be decided. */
 export const UNDECIDED_LINE = `${AGENT_NAME} couldn't finish the checks on this address. Try again in a moment.`;
+
+/** Mainnet answered "no account" but devnet could not be asked: not proof that nothing is there. */
+export const UNDECIDED_DEVNET_LINE = `Nothing is on mainnet at this address, and ${AGENT_NAME} couldn't reach devnet to check there. Try again in a moment.`;
+
+export const UNDECIDED_LINES: Record<UndecidedReason, string> = {
+  devnet_unreachable: UNDECIDED_DEVNET_LINE,
+  unreachable: UNDECIDED_LINE,
+};
 
 /**
  * One line per kind, built from the checks alone: used when the model is
@@ -22,3 +31,12 @@ export const KIND_LINES: Record<OnboardKind, string> = {
 };
 
 export const DEVNET_HOLDINGS_LINE = "devnet: CoinGecko has no devnet wallet data";
+
+/**
+ * The summary built from the checks alone: used when the model is offline,
+ * wrote nothing, or answered before the checks had to add evidence.
+ */
+export function summarizeResult(classification: Classification): string {
+  const line = KIND_LINES[classification.kind];
+  return classification.network === "devnet" ? `${line} It lives on devnet.` : line;
+}

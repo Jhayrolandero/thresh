@@ -32,12 +32,13 @@ export type RpcTransaction = {
   instructions: RpcInstruction[];
 };
 
+/** Every method takes an optional signal: aborting it cancels the request (and any 429 retry). */
 export type SolanaRpc = {
   /** null when the account does not exist. */
-  getAccountInfo(address: string): Promise<RpcAccount | null>;
-  getSignaturesForAddress(address: string, limit: number): Promise<RpcSignature[]>;
+  getAccountInfo(address: string, signal?: AbortSignal): Promise<RpcAccount | null>;
+  getSignaturesForAddress(address: string, limit: number, signal?: AbortSignal): Promise<RpcSignature[]>;
   /** null when the RPC no longer has the transaction. */
-  getTransaction(signature: string): Promise<RpcTransaction | null>;
+  getTransaction(signature: string, signal?: AbortSignal): Promise<RpcTransaction | null>;
 };
 
 /** Enough data for every check we run: a Squads header plus ~59 members, the Token-2022 account type byte. */
@@ -85,15 +86,16 @@ const rpcEnvelope = z.object({
 });
 
 export function createSolanaRpc(options: SolanaRpcOptions): SolanaRpc {
-  const call = <S extends z.ZodType>(method: string, params: unknown[], schema: S) =>
-    request(options, method, params, schema);
+  const call = <S extends z.ZodType>(method: string, params: unknown[], schema: S, signal?: AbortSignal) =>
+    request(options, { method, params, signal }, schema);
 
   return {
-    async getAccountInfo(address) {
+    async getAccountInfo(address, signal) {
       const result = await call(
         "getAccountInfo",
         [address, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: ACCOUNT_DATA_SLICE } }],
         accountInfoResult,
+        signal,
       );
       const value = result.value;
       if (!value) return null;
@@ -101,16 +103,17 @@ export function createSolanaRpc(options: SolanaRpcOptions): SolanaRpc {
       return { owner: value.owner, executable: value.executable, lamports: value.lamports, space: value.space ?? data.length, data };
     },
 
-    async getSignaturesForAddress(address, limit) {
-      const result = await call("getSignaturesForAddress", [address, { limit, commitment: "confirmed" }], signaturesResult);
+    async getSignaturesForAddress(address, limit, signal) {
+      const result = await call("getSignaturesForAddress", [address, { limit, commitment: "confirmed" }], signaturesResult, signal);
       return result.map((s) => ({ signature: s.signature, failed: s.err != null, blockTime: s.blockTime ?? null }));
     },
 
-    async getTransaction(signature) {
+    async getTransaction(signature, signal) {
       const result = await call(
         "getTransaction",
         [signature, { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }],
         transactionResult,
+        signal,
       );
       return result ? toTransaction(result) : null;
     },
@@ -130,17 +133,16 @@ function toTransaction(tx: NonNullable<z.infer<typeof transactionResult>>): RpcT
   return { accountKeys: keys, signers: message.accountKeys.slice(0, message.header.numRequiredSignatures), instructions };
 }
 
-async function request<S extends z.ZodType>(
-  options: SolanaRpcOptions,
-  method: string,
-  params: unknown[],
-  schema: S,
-): Promise<z.output<S>> {
+type RpcRequest = { method: string; params: unknown[]; signal?: AbortSignal };
+
+async function request<S extends z.ZodType>(options: SolanaRpcOptions, call: RpcRequest, schema: S): Promise<z.output<S>> {
+  const { method, signal } = call;
   const retries = options.rateLimitRetries ?? 2;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   for (let attempt = 0; ; attempt++) {
-    const outcome = await send(options, method, params);
+    if (signal?.aborted) throw new SolanaRpcError(`Solana RPC ${method} was cancelled`, method);
+    const outcome = await send(options, call);
     if (outcome === "rate-limited") {
       if (attempt >= retries) throw new SolanaRpcRateLimitError(method);
       await sleep(1000 * 2 ** attempt);
@@ -154,13 +156,14 @@ async function request<S extends z.ZodType>(
 }
 
 /** One POST. Returns the JSON-RPC result, or "rate-limited" for HTTP 429 / JSON-RPC 429. */
-async function send(options: SolanaRpcOptions, method: string, params: unknown[]): Promise<unknown> {
+async function send(options: SolanaRpcOptions, { method, params, signal }: RpcRequest): Promise<unknown> {
   let response: Response;
   try {
     response = await options.fetch(options.url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      ...(signal ? { signal } : {}),
     });
   } catch {
     // The underlying error is dropped on purpose: it can name the RPC host.

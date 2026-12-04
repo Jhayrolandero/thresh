@@ -47,7 +47,8 @@ export function createOnboardHandler({ deps, model }: OnboardHandlerDeps) {
           abortSignal: request.signal,
           onStep: (step) => writer.write({ type: "data-step", id: step.id, data: step }),
         });
-        writer.write({ type: "data-outcome", id: "outcome", data: { result: run.result, agent: run.agent } });
+        const outcome = { result: run.result, agent: run.agent, ...(run.undecidedLine ? { undecidedLine: run.undecidedLine } : {}) };
+        writer.write({ type: "data-outcome", id: "outcome", data: outcome });
       },
       // Never forward raw errors: they can carry hosts or keys.
       onError: () => "Thresh hit an error. Try again.",
@@ -74,11 +75,12 @@ async function readUserText(request: Request): Promise<string | null> {
 export function createServerOnboardingDeps(): OnboardingDeps {
   return {
     rpc: { mainnet: createServerSolanaRpc("mainnet"), devnet: createServerSolanaRpc("devnet") },
-    getHoldings: (address) =>
+    getHoldings: (address, signal) =>
       getHoldingsSummary(
         createCoinGeckoClient({
           apiKey: readCoinGeckoKey(),
-          fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(COINGECKO_TIMEOUT_MS) }),
+          // The run's signal cancels it too (deadline, or the user left).
+          fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(COINGECKO_TIMEOUT_MS)]) }),
         }),
         address,
       ),
