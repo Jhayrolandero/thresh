@@ -1,27 +1,35 @@
 /**
- * End-to-end check of home page onboarding in headless Chrome (the system
- * Chrome, driven by playwright-core), against a running dev server.
- *   1. garbage -> stays on / and shows the agent's explanation
- *   2. the Pyth ops address -> "Watch this treasury" (focused) -> Enter -> /t/<address>
+ * End-to-end check of the home page chat with Thresh in headless Chrome (the
+ * system Chrome, driven by playwright-core), against a running dev server.
+ *   1. idle: the public-treasury cards show live numbers, a chip fills the composer without sending
+ *   2. a question typed with Shift+Enter (a new line, not a send), then Enter: the answer streams, no Watch
+ *   3. junk text stays on / with a reply and no Watch
+ *   4. the Pyth ops address as a follow-up -> "Watch this treasury" (focused) -> Enter -> /t/<address>
+ *   5. clicking a public-treasury card sends it and offers Watch
+ * With --offline (against a server whose AI proxy is unreachable): a question gets
+ * "Thresh is offline right now, try again in a moment." and no Watch.
  * Exits 1 on any failure.
- * Run: pnpm e2e:onboard http://localhost:3200 [--shots=<dir>]
+ * Run: pnpm e2e:onboard http://localhost:3200 [--shots=<dir>] [--offline]
  * Chrome path: CHROME_PATH, else the macOS default install.
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Locator, type Page } from "playwright-core";
 
-const PYTH_OPS = "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2";
+import { PYTH_OPS_VAULT } from "@/features/treasury/domain/public-treasuries";
+
 const DEFAULT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 /** Model + RPC + CoinGecko, or the 20s fallback: generous but bounded. */
 const ANSWER_TIMEOUT_MS = 60_000;
 /** Lets the 500ms entry fade finish, so shots show the settled state. */
 const SETTLE_MS = 700;
+const OFFLINE_LINE = "Thresh is offline right now, try again in a moment.";
 
 const args = process.argv.slice(2);
 const baseUrl = args.find((a) => !a.startsWith("--"));
 const shotsDir = args.find((a) => a.startsWith("--shots="))?.slice("--shots=".length);
+const offline = args.includes("--offline");
 
 async function shot(page: Page, name: string, { settle = true } = {}) {
   if (!shotsDir) return;
@@ -36,52 +44,147 @@ function fail(message: string): never {
   throw new Error(message);
 }
 
-async function send(page: Page, text: string) {
-  const input = page.getByLabel("Treasury address or Squads link");
-  await input.fill(text);
-  await input.press("Enter");
+const composer = (page: Page) => page.getByLabel("Message Thresh");
+const answers = (page: Page) => page.locator("[data-answer]");
+const watchLink = (page: Page) => page.getByRole("link", { name: "Watch this treasury" });
+
+/** Waits for the next answer (one more than `before`) and for the reply to finish; returns its text. Notes how many distinct states streamed in. */
+async function nextAnswer(page: Page, before: number): Promise<{ text: string; states: number }> {
+  const seen = new Set<string>();
+  const deadline = Date.now() + ANSWER_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const all = answers(page);
+    if ((await all.count()) > before) {
+      seen.add((await all.nth(before).innerText()).trim());
+      if (!(await page.locator("form[aria-busy]").count())) break;
+    }
+    await page.waitForTimeout(40);
+  }
+  const text = [...seen].at(-1);
+  if (!text) fail("no answer arrived in time");
+  if (await page.locator("form[aria-busy]").count()) fail("the reply never finished");
+  return { text, states: seen.size };
 }
 
 async function main() {
-  if (!baseUrl) fail("usage: pnpm e2e:onboard <dev server URL, e.g. http://localhost:3200>");
+  if (!baseUrl) fail("usage: pnpm e2e:onboard <dev server URL, e.g. http://localhost:3200> [--shots=<dir>] [--offline]");
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || DEFAULT_CHROME, headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
     await page.goto(new URL("/", baseUrl).href, { waitUntil: "networkidle" });
-    await page.getByLabel("Treasury address or Squads link").waitFor();
-    await shot(page, "1-idle");
-
-    // 1. Garbage stays on the page with an explanation.
-    await send(page, "asdsada");
-    const answer = page.getByRole("status").filter({ hasText: "In one line:" });
-    await answer.waitFor({ timeout: ANSWER_TIMEOUT_MS });
-    const explanation = (await answer.innerText()).replace("In one line:", "").trim();
-    if (explanation.length < 10) fail("garbage: the explanation is empty");
-    if (new URL(page.url()).pathname !== "/") fail(`garbage: left the page for ${page.url()}`);
-    if (await page.getByRole("link", { name: "Watch this treasury" }).count()) fail("garbage: offered to watch");
-    console.log(`ok  garbage stays on / : "${explanation}"`);
-    await shot(page, "2-junk-input");
-
-    // 2. The Pyth ops wallet gets the button, which opens its treasury page.
-    await send(page, PYTH_OPS);
-    // Mid-run: the extract row is done and the agent is on to the next check.
-    await page.locator("li[data-status]").nth(1).waitFor({ timeout: ANSWER_TIMEOUT_MS });
-    await shot(page, "3-running", { settle: false });
-    const watch = page.getByRole("link", { name: "Watch this treasury" });
-    await watch.waitFor({ timeout: ANSWER_TIMEOUT_MS });
-    const summary = (await page.getByRole("status").filter({ hasText: "In one line:" }).innerText()).trim();
-    console.log(`ok  Pyth ops: button shown : "${summary}"`);
-    await shot(page, "4-wallet-found");
-    // The button takes focus when it appears, so Enter opens the treasury.
-    if (!(await watch.evaluate((el) => el === document.activeElement))) fail("Pyth ops: the Watch button is not focused");
-    await page.keyboard.press("Enter");
-    await page.waitForURL((url) => url.pathname === `/t/${PYTH_OPS}`, { timeout: 20_000 });
-    console.log(`ok  Enter -> ${new URL(page.url()).pathname}`);
-    await shot(page, "5-treasury-page");
+    await composer(page).waitFor();
+    if (offline) {
+      await runOffline(page);
+      console.log("e2e:onboard (offline) passed");
+      return;
+    }
+    await idle(page);
+    await question(page);
+    await junk(page);
+    await addressFollowUp(page);
+    await cardClick(await browser.newPage({ viewport: { width: 1280, height: 1000 } }));
   } finally {
     await browser.close();
   }
   console.log("e2e:onboard passed");
+}
+
+/** The home page before anything is sent: HFHome. */
+async function idle(page: Page) {
+  const heading = await page.getByRole("heading", { level: 1 }).innerText();
+  if (heading !== "Which treasury should I watch?") fail(`idle: heading is "${heading}"`);
+  if (!(await page.getByText("Enter to send · Shift+Enter for a new line").count())) fail("idle: no helper line");
+  // The numbers are live: a dollar figure on the cards and the time they were read.
+  const cards = page.getByRole("region", { name: "Public treasuries" });
+  await cards.getByText(/Prices as of \d\d:\d\d UTC/).waitFor({ timeout: 20_000 });
+  const text = await cards.innerText();
+  if (!/\$\d/.test(text) || !/\d+ coins?/.test(text)) fail("idle: the cards show no live numbers");
+  if (!text.includes("Data by CoinGecko API")) fail("idle: no CoinGecko attribution beside the numbers");
+  console.log(`ok  idle: cards live ("${text.replace(/\s+/g, " ").slice(0, 120)}…")`);
+  await shot(page, "1-idle");
+
+  // A chip fills the composer and does not send it.
+  await page.getByRole("button", { name: "Set a rule" }).click();
+  const filled = await composer(page).inputValue();
+  if (!filled.includes("SOL drops 20%")) fail(`idle: the chip filled "${filled}"`);
+  await page.waitForTimeout(400);
+  if ((await answers(page).count()) || (await page.locator("li[data-status]").count())) fail("idle: a chip sent the message");
+  await composer(page).fill("");
+  console.log("ok  idle: a chip fills the composer and does not send");
+}
+
+async function question(page: Page) {
+  const box = composer(page);
+  await box.fill("what is a Squads multisig?");
+  await box.press("Shift+Enter");
+  await box.pressSequentially("explain it in two sentences");
+  if ((await box.inputValue()) !== "what is a Squads multisig?\nexplain it in two sentences") fail("question: Shift+Enter did not add a new line");
+  if (await answers(page).count()) fail("question: Shift+Enter sent the message");
+  const before = await answers(page).count();
+  await box.press("Enter");
+  const bubble = page.getByText("explain it in two sentences", { exact: false }).first();
+  await bubble.waitFor();
+  const { text, states } = await nextAnswer(page, before);
+  if (text.length < 20) fail(`question: the answer is "${text}"`);
+  if (await watchLink(page).count()) fail("question: offered to watch");
+  if (text.includes("$")) fail("question: a dollar figure with no balance read");
+  console.log(`ok  question: answer streamed (${states} states): "${text.replace(/\s+/g, " ").slice(0, 100)}"`);
+  await shot(page, "2-question-answered");
+}
+
+async function junk(page: Page) {
+  const before = await answers(page).count();
+  await composer(page).fill("asdsada");
+  await composer(page).press("Enter");
+  const { text } = await nextAnswer(page, before);
+  if (text.length < 10) fail("junk: the reply is empty");
+  if (new URL(page.url()).pathname !== "/") fail(`junk: left the page for ${page.url()}`);
+  if (await watchLink(page).count()) fail("junk: offered to watch");
+  console.log(`ok  junk stays on / : "${text.replace(/\s+/g, " ")}"`);
+}
+
+async function addressFollowUp(page: Page) {
+  const before = await answers(page).count();
+  await composer(page).fill(PYTH_OPS_VAULT);
+  await composer(page).press("Enter");
+  // Mid-run: the extract row is done and the agent is on to the next check.
+  await page.locator("li[data-status]").nth(1).waitFor({ timeout: ANSWER_TIMEOUT_MS });
+  await shot(page, "3a-running", { settle: false });
+  const watch = watchLink(page);
+  await watch.waitFor({ timeout: ANSWER_TIMEOUT_MS });
+  const { text } = await nextAnswer(page, before);
+  console.log(`ok  Pyth ops as a follow-up: button shown : "${text.replace(/\s+/g, " ")}"`);
+  await shot(page, "3-two-turn-watch");
+  // The newest Watch button takes focus when it appears, so Enter opens the treasury.
+  await expectFocused(watch, "the Watch button is not focused");
+  await page.keyboard.press("Enter");
+  await page.waitForURL((url) => url.pathname === `/t/${PYTH_OPS_VAULT}`, { timeout: 20_000 });
+  console.log(`ok  Enter -> ${new URL(page.url()).pathname}`);
+  await shot(page, "4-treasury-page");
+}
+
+/** A public-treasury card sends a message about it and gets the Watch button. */
+async function cardClick(page: Page) {
+  await page.goto(new URL("/", baseUrl!).href, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: /Pyth operations/ }).click();
+  await page.getByText(PYTH_OPS_VAULT, { exact: false }).first().waitFor();
+  await watchLink(page).waitFor({ timeout: ANSWER_TIMEOUT_MS });
+  console.log("ok  a public-treasury card sends and gets Watch");
+}
+
+async function runOffline(page: Page) {
+  const before = await answers(page).count();
+  await composer(page).fill("what is a Squads multisig?");
+  await composer(page).press("Enter");
+  const { text } = await nextAnswer(page, before);
+  if (!text.includes(OFFLINE_LINE)) fail(`offline: the reply is "${text}"`);
+  if (await watchLink(page).count()) fail("offline: offered to watch");
+  console.log(`ok  offline question: "${text}"`);
+  await shot(page, "5-offline");
+}
+
+async function expectFocused(locator: Locator, message: string) {
+  if (!(await locator.evaluate((el) => el === document.activeElement))) fail(message);
 }
 
 main().catch((error: unknown) => {

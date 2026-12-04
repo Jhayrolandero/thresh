@@ -1,7 +1,7 @@
 /**
- * Onboarding result types: what the agent tells the page after looking at a
- * pasted text. The kind always comes from tool results (classify-onboarding),
- * never from the model; the model only writes the one-line summary.
+ * Chat result types: what the agent tells the page after a message. The kind
+ * always comes from tool results (classify-onboarding), never from the model;
+ * the model only writes the answer text.
  */
 import type { AccountKind, SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
@@ -50,6 +50,12 @@ export type OnboardOutcome = {
   result: OnboardResult | null;
   /** With a null result: why it could not be decided, in one line for the user. */
   undecidedLine?: string;
+  /**
+   * A turn where no tool ran (a plain question): the model's answer, or the
+   * offline line. Replaces whatever text was streamed. Address turns carry
+   * their answer in result.summary instead.
+   */
+  reply?: string;
   /** "offline": the model failed or timed out; the checks ran without it. */
   agent: "answered" | "offline";
 };

@@ -1,20 +1,16 @@
 import { createUIMessageStream, createUIMessageStreamResponse, type LanguageModel } from "ai";
 import { z } from "zod";
 
-import { createCoinGeckoClient } from "@/features/treasury/data/coingecko/coingecko-client";
-import { readCoinGeckoKey } from "@/features/treasury/data/coingecko/coingecko-env";
-import { getHoldingsSummary } from "@/features/treasury/data/coingecko/holdings-summary";
+import { readServerHoldings } from "@/features/treasury/data/coingecko/server-holdings";
 import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rpc";
 
 import { getModel } from "../application/get-model";
 import { runOnboarding } from "../application/onboarding-agent";
 import type { OnboardingDeps } from "../application/onboarding-session";
-import { MAX_ONBOARD_TEXT, type OnboardUIMessage } from "./onboard-message";
+import { MAX_CHAT_TEXT, sanitizeChat } from "../domain/chat-history";
+import type { OnboardUIMessage } from "./onboard-message";
 
-/** Same ceiling as the Solana client: a slow CoinGecko call must not hang onboarding. */
-const COINGECKO_TIMEOUT_MS = 8000;
-
-/** The useChat/DefaultChatTransport body; we read the last user message's text. */
+/** The useChat/DefaultChatTransport body: the whole conversation. sanitizeChat keeps only the user and assistant text. */
 const requestBody = z.object({
   messages: z
     .array(
@@ -34,20 +30,37 @@ export type OnboardHandlerDeps = {
 /** Builds the POST handler. Injected deps keep it testable without network or env. */
 export function createOnboardHandler({ deps, model }: OnboardHandlerDeps) {
   return async function handleOnboard(request: Request): Promise<Response> {
-    const text = await readUserText(request);
-    if (text === null) return Response.json({ error: "Send the text to check." }, { status: 400 });
-    if (text.length > MAX_ONBOARD_TEXT) return Response.json({ error: "That is too long to check." }, { status: 400 });
+    const chat = await readChat(request);
+    if (chat === null) return Response.json({ error: "Send a message to Thresh." }, { status: 400 });
+    if (chat.text.length > MAX_CHAT_TEXT) return Response.json({ error: "That message is too long." }, { status: 400 });
 
     const stream = createUIMessageStream<OnboardUIMessage>({
       execute: async ({ writer }) => {
+        // One text part per model call that writes an answer; the page shows the last.
+        const textIds = new Set<string>();
         const run = await runOnboarding({
-          text,
+          text: chat.text,
+          history: chat.history,
           deps: deps(),
           model,
           abortSignal: request.signal,
           onStep: (step) => writer.write({ type: "data-step", id: step.id, data: step }),
+          onText: (step, delta) => {
+            const id = `text-${step}`;
+            if (!textIds.has(id)) {
+              textIds.add(id);
+              writer.write({ type: "text-start", id });
+            }
+            writer.write({ type: "text-delta", id, delta });
+          },
         });
-        const outcome = { result: run.result, agent: run.agent, ...(run.undecidedLine ? { undecidedLine: run.undecidedLine } : {}) };
+        for (const id of textIds) writer.write({ type: "text-end", id });
+        const outcome = {
+          result: run.result,
+          agent: run.agent,
+          ...(run.undecidedLine ? { undecidedLine: run.undecidedLine } : {}),
+          ...(run.reply ? { reply: run.reply } : {}),
+        };
         writer.write({ type: "data-outcome", id: "outcome", data: outcome });
       },
       // Never forward raw errors: they can carry hosts or keys.
@@ -57,7 +70,7 @@ export function createOnboardHandler({ deps, model }: OnboardHandlerDeps) {
   };
 }
 
-async function readUserText(request: Request): Promise<string | null> {
+async function readChat(request: Request) {
   let body: unknown;
   try {
     body = await request.json();
@@ -65,25 +78,15 @@ async function readUserText(request: Request): Promise<string | null> {
     return null;
   }
   const parsed = requestBody.safeParse(body);
-  if (!parsed.success) return null;
-  const lastUser = parsed.data.messages.findLast((m) => m.role === "user");
-  const text = lastUser?.parts.flatMap((p) => (p.type === "text" && p.text ? [p.text] : [])).join("\n");
-  return text && text.trim() ? text : null;
+  return parsed.success ? sanitizeChat(parsed.data.messages) : null;
 }
 
-/** Real clients: Solana RPC per network from env, CoinGecko from COIN_GECKO_KEY (read per call, so a missing key fails that row only). */
+/** Real clients: Solana RPC per network from env, CoinGecko from COIN_GECKO_KEY. */
 export function createServerOnboardingDeps(): OnboardingDeps {
   return {
     rpc: { mainnet: createServerSolanaRpc("mainnet"), devnet: createServerSolanaRpc("devnet") },
-    getHoldings: (address, signal) =>
-      getHoldingsSummary(
-        createCoinGeckoClient({
-          apiKey: readCoinGeckoKey(),
-          // The run's signal cancels it too (deadline, or the user left).
-          fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(COINGECKO_TIMEOUT_MS)]) }),
-        }),
-        address,
-      ),
+    // The run's signal cancels it too (deadline, or the user left).
+    getHoldings: readServerHoldings,
   };
 }
 
