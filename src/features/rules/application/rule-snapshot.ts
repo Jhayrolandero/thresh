@@ -20,7 +20,7 @@ import {
   type SnapshotCoin,
   type SnapshotHistory,
   type SnapshotHoldings,
-  type SnapshotPayment,
+  type SnapshotPayments,
 } from "../domain/snapshot";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -59,7 +59,10 @@ export function snapshotHoldings(snapshot: HoldingsSnapshot, network: SolanaNetw
   const coins = [...bySymbol.values()]
     .map((c) => ({ ...c, sharePct: total > 0 ? (c.valueUsd / total) * 100 : 0 }))
     .sort((a, b) => b.valueUsd - a.valueUsd);
-  const stableValueUsd = coins.filter((c) => c.stable).reduce((sum, c) => sum + c.valueUsd, 0);
+  // From the recognised mints, before grouping: another token sharing a stablecoin's ticker must not hide its value.
+  const stableValueUsd = snapshot.holdings
+    .filter((h) => h.valueUsd !== null && h.valueUsd > 0 && isStablecoin(network, h.tokenAddress))
+    .reduce((sum, h) => sum + (h.valueUsd ?? 0), 0);
   return {
     totalValueUsd: total,
     stableValueUsd,
@@ -69,11 +72,19 @@ export function snapshotHoldings(snapshot: HoldingsSnapshot, network: SolanaNetw
   };
 }
 
-/** Pure: payments out in the 24 hours before nowMs, flagged new or known from the whole 30-day window. */
-export function snapshotPayments(window: TransferWindow, prices: PriceByToken, nowMs: number): SnapshotPayment[] {
+/**
+ * Pure: payments out in the 24 hours before nowMs, flagged new or known from
+ * the whole 30-day window. When the transfer cap cut the window short, the
+ * newest transfers were read: the day is complete only if they reach back
+ * past its start.
+ */
+export function snapshotPayments(window: TransferWindow, prices: PriceByToken, nowMs: number): SnapshotPayments {
+  const dayStart = nowMs - DAY_MS;
+  const oldestRead = Math.min(...window.transfers.map((t) => Date.parse(t.blockTimestamp)));
+  const complete = !window.truncated || oldestRead <= dayStart;
   const all = latestPaymentsOut(window.transfers, prices, { complete: !window.truncated }, window.transfers.length);
-  return all
-    .filter((p) => nowMs - Date.parse(p.at) <= DAY_MS)
+  const items = all
+    .filter((p) => Date.parse(p.at) >= dayStart)
     .map((p) => ({
       at: p.at,
       token: (p.symbol?.trim() || shortenAddress(p.tokenAddress)).toUpperCase(),
@@ -81,6 +92,7 @@ export function snapshotPayments(window: TransferWindow, prices: PriceByToken, n
       toAddress: p.toAddress,
       toNewAddress: p.firstToAddress,
     }));
+  return { items, complete };
 }
 
 /** Pure: 7-day changes from the price history of the largest holdings. */
@@ -133,7 +145,7 @@ export async function ruleSnapshotFrom(sources: TreasurySources, { needsHistory 
   if (!transfers || !prices) payments = unknown(DEVNET_UNAVAILABLE);
   else if (!transfers.ok) payments = unknown(describeFailure(transfers.error));
   else if (!prices.ok) payments = unknown(describeFailure(prices.error));
-  else payments = known({ items: snapshotPayments(transfers.value, prices.value, sources.fetchedAt) });
+  else payments = known(snapshotPayments(transfers.value, prices.value, sources.fetchedAt));
 
   let history: RuleSnapshot["history"] = unknown(NO_HISTORY_NEEDED);
   if (needsHistory) {

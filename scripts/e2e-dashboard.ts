@@ -144,7 +144,7 @@ async function check(page: Page, target: Target, failures: string[]) {
   }
 
   // The tabs keep the network of the treasury.
-  const rulesHref = await page.getByRole("link", { name: "Rules" }).getAttribute("href");
+  const rulesHref = await page.getByRole("link", { name: "Rules", exact: true }).getAttribute("href");
   if (target.path.includes("network=devnet") !== Boolean(rulesHref?.includes("network=devnet"))) {
     problems.push(`the Rules tab link lost the network: ${rulesHref}`);
   }

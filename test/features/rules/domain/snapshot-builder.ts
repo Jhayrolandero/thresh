@@ -21,11 +21,14 @@ export const payment = (over: Partial<SnapshotPayment>): SnapshotPayment => ({
 export function snapshot({
   coins = [],
   payments = [],
+  paymentsComplete = true,
   change24hPct = null,
   history,
 }: {
   coins?: SnapshotCoin[];
   payments?: SnapshotPayment[] | string;
+  /** false: the transfers read did not reach back 24 hours. */
+  paymentsComplete?: boolean;
   change24hPct?: number | null;
   history?: { change7dPct: number | null; coinChange7dPct: Record<string, number> } | string;
 }): RuleSnapshot {
@@ -42,6 +45,6 @@ export function snapshot({
         : typeof history === "string"
           ? { status: "unknown", reason: history }
           : { status: "ok", data: history },
-    payments: typeof payments === "string" ? { status: "unknown", reason: payments } : { status: "ok", data: { items: payments } },
+    payments: typeof payments === "string" ? { status: "unknown", reason: payments } : { status: "ok", data: { items: payments, complete: paymentsComplete } },
   };
 }

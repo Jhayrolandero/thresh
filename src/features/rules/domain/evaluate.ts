@@ -54,6 +54,8 @@ function evaluateMetric(term: MetricTerm, snapshot: RuleSnapshot): TermResult {
   const shown = formatReading(spec, reading.value);
   const now = reading.subject && term.coin ? `${reading.subject} ${shown}` : shown;
   const holds = compare(reading.value, term.op, term.threshold);
+  // Some coins had no value: a breach among the others still counts, but "holds" can't be claimed.
+  if (holds && reading.incomplete) return { state: "unknown", close: false, ratio: null, now: "unknown", detail: reading.incomplete };
   const ratio = holds ? towardLimit(reading.value, term.threshold, bound) : 1;
   const close =
     holds &&
@@ -106,6 +108,15 @@ function evaluatePayments(term: PaymentsTerm, snapshot: RuleSnapshot): TermResul
       ratio: 1,
       now: `${hits.length} in ${hours}h`,
       detail: `${hits.length} payment${hits.length === 1 ? "" : "s"} out in the last ${hours}h matched${sized}.`,
+    };
+  }
+  if (!snapshot.payments.data.complete) {
+    return {
+      state: "unknown",
+      close: false,
+      ratio: null,
+      now: "unknown",
+      detail: `Only the latest transfers were read, and they don't reach back ${hours}h: some payments in that time were not checked.`,
     };
   }
   if (maybes > 0) {

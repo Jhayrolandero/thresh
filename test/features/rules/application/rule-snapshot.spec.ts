@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ruleSnapshotFrom, snapshotHoldings } from "@/features/rules/application/rule-snapshot";
+import { ruleSnapshotFrom, snapshotHoldings, snapshotPayments } from "@/features/rules/application/rule-snapshot";
 import type { HoldingsSnapshot } from "@/features/treasury/application/holdings-source";
 import type { TreasurySources } from "@/features/treasury/application/treasury-sources";
 import { DEVNET_UNAVAILABLE } from "@/features/treasury/application/dashboard-tiles";
 import { STABLECOIN_MINTS } from "@/features/treasury/domain/coin-mints";
 import type { Holding } from "@/features/treasury/domain/holding";
+import type { Transfer } from "@/features/treasury/domain/transfer";
 
 const USDC = [...STABLECOIN_MINTS.mainnet][0];
 
@@ -45,10 +46,12 @@ describe("snapshotHoldings", () => {
     const s = snapshotHoldings(HOLDINGS, "mainnet");
     expect(s.coins).toEqual([
       { symbol: "SOL", valueUsd: 600, sharePct: 60, stable: false, change24hPct: -4 },
-      // Not every USDC mint is a known stablecoin, so the merged coin is not counted as one.
+      // Not every USDC mint is a known stablecoin, so the merged coin is not flagged as one…
       { symbol: "USDC", valueUsd: 400, sharePct: 40, stable: false, change24hPct: 0 },
     ]);
-    expect(s.stableValueUsd).toBe(0);
+    // …but the real USDC still counts toward stablecoins (from the mints, before grouping).
+    expect(s.stableValueUsd).toBe(300);
+    expect(s.stableSharePct).toBe(30);
     expect(s.totalValueUsd).toBe(1000);
   });
 
@@ -56,6 +59,50 @@ describe("snapshotHoldings", () => {
     const s = snapshotHoldings({ ...HOLDINGS, holdings: HOLDINGS.holdings.slice(0, 2) }, "mainnet");
     expect(s.stableValueUsd).toBe(300);
     expect(s.stableSharePct).toBe(30);
+  });
+});
+
+const NOW = Date.parse("2026-12-04T12:00:00Z");
+const HOUR = 60 * 60 * 1000;
+const transfer = (hoursAgo: number, over: Partial<Transfer> = {}): Transfer => ({
+  id: `t${hoursAgo}`,
+  txHash: `tx${hoursAgo}`,
+  blockNumber: 1000 - hoursAgo,
+  blockTimestamp: new Date(NOW - hoursAgo * HOUR).toISOString(),
+  direction: "out",
+  tokenAddress: USDC,
+  name: "USD Coin",
+  symbol: "USDC",
+  decimals: 6,
+  amountRaw: "1",
+  amount: 5000,
+  fromAddress: "addr",
+  toAddress: `to${hoursAgo}`,
+  ...over,
+});
+const PRICES = new Map([[USDC, 1]]);
+
+describe("snapshotPayments", () => {
+  it("keeps the last 24 hours, newest first, priced, with first payments flagged", () => {
+    const window = { transfers: [transfer(30, { toAddress: "bob" }), transfer(2, { toAddress: "bob" }), transfer(1)], pagesFetched: 1, truncated: false };
+    const s = snapshotPayments(window, PRICES, NOW);
+    expect(s.complete).toBe(true);
+    expect(s.items.map((p) => [p.toAddress, p.amountUsd, p.toNewAddress])).toEqual([
+      ["to1", 5000, true],
+      ["bob", 5000, false],
+    ]);
+  });
+
+  it("capped transfers that reach back past the day: the day is complete, new-address unknown", () => {
+    const s = snapshotPayments({ transfers: [transfer(30), transfer(1)], pagesFetched: 10, truncated: true }, PRICES, NOW);
+    expect(s.complete).toBe(true);
+    expect(s.items[0].toNewAddress).toBeNull();
+  });
+
+  it("capped transfers that stop inside the day: incomplete", () => {
+    const s = snapshotPayments({ transfers: [transfer(5), transfer(1)], pagesFetched: 10, truncated: true }, PRICES, NOW);
+    expect(s.complete).toBe(false);
+    expect(s.items).toHaveLength(2);
   });
 });
 
@@ -78,7 +125,7 @@ describe("ruleSnapshotFrom", () => {
     const without = await ruleSnapshotFrom(s, { needsHistory: false });
     expect(s.charts).not.toHaveBeenCalled();
     expect(without.history.status).toBe("unknown");
-    expect(without.payments).toEqual({ status: "ok", data: { items: [] } });
+    expect(without.payments).toEqual({ status: "ok", data: { items: [], complete: true } });
     const withHistory = await ruleSnapshotFrom(s, { needsHistory: true });
     expect(s.charts).toHaveBeenCalledOnce();
     expect(withHistory.history.status).toBe("ok");

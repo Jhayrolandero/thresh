@@ -8,7 +8,12 @@ import { describeCheck } from "@/features/rules/domain/describe";
 import { coin, snapshot } from "../domain/snapshot-builder";
 
 const PYTH_HEAVY = snapshot({
-  coins: [coin({ symbol: "PYTH", sharePct: 90, change24hPct: 1.2 }), coin({ symbol: "SOL", sharePct: 6 }), coin({ symbol: "JTO", sharePct: 3 }), coin({ symbol: "BONK", sharePct: 1 })],
+  coins: [
+    coin({ symbol: "PYTH", sharePct: 90, change24hPct: 1.2 }),
+    coin({ symbol: "SOL", sharePct: 6, change24hPct: -3 }),
+    coin({ symbol: "JTO", sharePct: 3, change24hPct: 0.5 }),
+    coin({ symbol: "BONK", sharePct: 1, change24hPct: -7 }),
+  ],
   payments: [],
 });
 

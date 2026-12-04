@@ -144,7 +144,7 @@ async function sidebar(page: Page) {
 }
 
 async function rulesTab(page: Page, kept: string[]) {
-  await page.getByRole("link", { name: "Rules" }).click();
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
   await page.waitForURL((url) => url.pathname.endsWith("/rules"), { timeout: PAGE_TIMEOUT_MS });
   await page.locator("[data-rules-table]").waitFor({ timeout: PAGE_TIMEOUT_MS });
   const texts = await ruleTexts(page);

@@ -44,13 +44,19 @@ export type SnapshotPayment = {
   toNewAddress: boolean | null;
 };
 
+export type SnapshotPayments = { items: SnapshotPayment[]; complete: boolean };
+
 export type RuleSnapshot = {
   /** Unix milliseconds: when the sources were read. */
   fetchedAt: number;
   holdings: Section<SnapshotHoldings>;
   history: Section<SnapshotHistory>;
-  /** Payments out in the last 24 hours, newest first. */
-  payments: Section<{ items: SnapshotPayment[] }>;
+  /**
+   * Payments out in the last 24 hours, newest first. complete: false when the
+   * transfers read (capped) do not reach back 24 hours, so some payments in
+   * that day were not read.
+   */
+  payments: Section<SnapshotPayments>;
 };
 
 export const known = <T,>(data: T): Section<T> => ({ status: "ok", data });

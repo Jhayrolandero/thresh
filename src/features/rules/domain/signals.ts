@@ -20,8 +20,12 @@ export type Window = (typeof WINDOWS)[number];
 /** Which way the limit points: "upper" for < and <=, "lower" for > and >=. For "any" coin it picks the worst coin. */
 export type Bound = "upper" | "lower";
 export type SignalArgs = { coin?: string; window?: Window };
-/** A value with what it is about ("SOL"), or why it cannot be read. */
-export type Reading = { value: number; subject?: string } | { unknown: string };
+/**
+ * A value with what it is about ("SOL"), or why it cannot be read. For "any"
+ * coin, `incomplete` says which coins had no value: the reading can then prove
+ * a breach, but not that the rule holds.
+ */
+export type Reading = { value: number; subject?: string; incomplete?: string } | { unknown: string };
 
 export type SignalSpec = {
   family: Family;
@@ -68,13 +72,23 @@ function coinReading(
       const value = valueOf(c);
       return value === null ? [] : [{ subject: c.symbol, value }];
     });
-    return worst(values, bound) ?? { unknown: missing };
+    const reading = worst(values, bound);
+    if (!reading) return { unknown: missing };
+    const unread = coins.filter((c) => valueOf(c) === null).map((c) => c.symbol);
+    return unread.length === 0 ? reading : { ...reading, incomplete: `${missing.replace(/ for these \w+\.$/, "")} for ${listCoins(unread)}, so not every coin could be checked.` };
   }
   const symbol = (args.coin ?? "").toUpperCase();
   const coin = coins.find((c) => c.symbol === symbol);
   if (!coin) return { unknown: `${symbol} is not held by this treasury.` };
   const value = valueOf(coin);
   return value === null ? { unknown: missing } : { value, subject: symbol };
+}
+
+const COINS_LISTED = 3;
+
+function listCoins(symbols: string[]): string {
+  const shown = symbols.slice(0, COINS_LISTED).join(", ");
+  return symbols.length > COINS_LISTED ? `${shown} and ${symbols.length - COINS_LISTED} more` : shown;
 }
 
 const SIGNAL_SPECS = {

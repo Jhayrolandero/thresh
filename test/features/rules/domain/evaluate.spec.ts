@@ -77,6 +77,18 @@ describe("price changes", () => {
     expect(evaluateCheck(DROP, near)).toMatchObject({ status: "close", ratio: 13 / 15 });
   });
 
+  it("any coin with some changes missing: a known drop still breaks it, but it is never ok", () => {
+    const partial = (sol: number) =>
+      snapshot({ coins: [coin({ symbol: "SOL", sharePct: 60, change24hPct: sol }), coin({ symbol: "DUST", sharePct: 40, change24hPct: null })] });
+    expect(evaluateCheck(DROP, partial(-2))).toEqual({
+      status: "unknown",
+      now: "unknown",
+      detail: "No 24h price change for DUST, so not every coin could be checked.",
+      ratio: null,
+    });
+    expect(evaluateCheck(DROP, partial(-20))).toMatchObject({ status: "broken", now: "SOL −20%" });
+  });
+
   it("no 24h change for any coin: unknown", () => {
     const s = snapshot({ coins: [coin({ symbol: "XYZ", sharePct: 100, change24hPct: null })] });
     expect(evaluateCheck(DROP, s)).toMatchObject({ status: "unknown", detail: "No 24h price change for these coins." });
@@ -127,6 +139,13 @@ describe("payments", () => {
     // A definite match still breaks it, whatever else is unknown.
     const both = snapshot({ payments: [payment({ amountUsd: null, toNewAddress: true }), payment({ amountUsd: 9000, toNewAddress: true })] });
     expect(evaluateCheck(NEW_PAYEE, both).status).toBe("broken");
+  });
+
+  it("transfers that don't reach back 24h: unknown, unless a payment read already breaks it", () => {
+    const partial = snapshot({ payments: [payment({ amountUsd: 100, toNewAddress: true })], paymentsComplete: false });
+    expect(evaluateCheck(NEW_PAYEE, partial)).toMatchObject({ status: "unknown", detail: expect.stringContaining("don't reach back 24h") });
+    const breached = snapshot({ payments: [payment({ amountUsd: 9000, toNewAddress: true })], paymentsComplete: false });
+    expect(evaluateCheck(NEW_PAYEE, breached).status).toBe("broken");
   });
 
   it("token conditions match the ticker", () => {
