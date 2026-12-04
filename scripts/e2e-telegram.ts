@@ -39,7 +39,7 @@ import { NOT_ADMIN_LINE, NOT_ADMIN_TAP_LINE } from "@/features/telegram/domain/c
 import { ACTION_TTL_MS, EXPIRED_TEXT } from "@/features/telegram/domain/pending-action";
 import type { IncomingCallback, IncomingMessage, Sender } from "@/features/telegram/domain/telegram-message";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
-import { linkCodes, telegramActions } from "@/features/treasury/data/db/schema";
+import { linkCodes, telegramActions, telegramLinks } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { JITO_VAULT } from "@/features/treasury/domain/public-treasuries";
 
@@ -125,6 +125,7 @@ async function actionsFlow(page: Page, { db, treasuries, telegram, fail }: Parts
 
   // The demo treasury's own group link, put back at the end (a treasury has one).
   const previousLink = await telegram.findByTreasury(demo.id);
+  console.log(`  the demo treasury ${previousLink ? "had a group link (restored at the end)" : "had no group link"}`);
   const rulesTab = new URL(`/t/${DEMO_VAULT}/rules?network=devnet`, baseUrl).href;
   const fake = fakeTelegram();
   let clock = Date.now();
@@ -237,7 +238,8 @@ async function actionsFlow(page: Page, { db, treasuries, telegram, fail }: Parts
     await tap(toDelete.save, ADMIN, toDelete.messageId);
     if ((await rulesNow()).length > 0) fail("Save on a delete left the rule");
     await page.goto(rulesTab, { waitUntil: "domcontentloaded" });
-    await page.waitForTimeout(2000);
+    // The table must have rendered (its footer) before "gone" means anything.
+    await page.getByText(/^Showing \d+ of \d+/).first().waitFor({ timeout: BANNER_TIMEOUT_MS }).catch(() => fail("the Rules tab did not render after the delete"));
     if (await page.getByText(RULE_TEXT, { exact: true }).count()) fail("the Rules tab still shows the rule deleted from Telegram");
   } finally {
     // Leave the demo treasury as found: our rules and pending actions gone, its own group link back.
@@ -261,6 +263,9 @@ async function main() {
 
   const existing = await treasuries.get(JITO_VAULT, "mainnet");
   const treasury = existing ?? (await treasuries.watch({ address: JITO_VAULT, network: "mainnet", kind: "wallet", label: "Jito Foundation (fixture)" }));
+  // A group the treasury was really linked to is put back at the end (a treasury has one link).
+  const jitoLink = await telegram.findByTreasury(treasury.id);
+  console.log(`groups linked in this database: ${(await db.select().from(telegramLinks)).length}; the Jito treasury ${jitoLink ? "had a link (restored at the end)" : "had none"}`);
   await telegram.unlink(treasury.id);
 
   // The bot's own handler, with a fake Telegram: what it would send is kept here.
@@ -346,6 +351,7 @@ async function main() {
     await telegram.unlink(treasury.id);
     await db.delete(linkCodes).where(eq(linkCodes.treasuryId, treasury.id));
     if (!existing) await treasuries.remove(JITO_VAULT, "mainnet");
+    else if (jitoLink) await telegram.link({ treasuryId: treasury.id, chatId: jitoLink.chatId, chatTitle: jitoLink.chatTitle, now: jitoLink.linkedAt });
   }
   if (problems.length) throw new Error(`\n  ${problems.join("\n  ")}`);
   console.log("e2e:telegram passed");

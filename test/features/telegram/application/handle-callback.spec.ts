@@ -166,6 +166,17 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
     });
   });
 
+  describe("bookkeeping after the change", () => {
+    it("shows Saved even when recording the outcome fails: the change was made", async () => {
+      const buttons = await propose(proposes(stableRuleAction()));
+      vi.spyOn(database.telegram, "finishAction").mockRejectedValueOnce(new Error("connection reset"));
+      await handleCallback(tap(buttons.save));
+      await settle();
+      expect(await rules()).toHaveLength(1);
+      expect(api.edits.map((e) => e.text)).toEqual([`Saved by @maya\nAdded: "${stableRuleAction().text}"`]);
+    });
+  });
+
   describe("one use", () => {
     it("two admins tapping Save together run it once", async () => {
       const buttons = await propose(proposes(stableRuleAction()));

@@ -65,17 +65,19 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
 
   async function finish(action: PendingAction, callback: IncomingCallback) {
     const messageId = action.messageId ?? callback.messageId;
+    let detail: string;
     try {
       const treasury = await deps.treasuries.getById(action.treasuryId);
       if (!treasury) throw new ActionFailedError("this treasury isn't watched any more.");
-      const detail = await deps.execute({ address: treasury.address, network: treasury.network }, action.action);
-      await deps.telegram.finishAction(action.id, "saved", new Date(deps.now()));
-      await edit(action.chatId, messageId, savedText(senderLabel(callback.from), detail));
+      detail = await deps.execute({ address: treasury.address, network: treasury.network }, action.action);
     } catch (error) {
       await deps.telegram.finishAction(action.id, "failed", new Date(deps.now())).catch(() => {});
       const reason = error instanceof ActionFailedError ? error.message : "something went wrong. Nothing was confirmed.";
-      await edit(action.chatId, messageId, failedText(reason));
+      return void (await edit(action.chatId, messageId, failedText(reason)));
     }
+    // The change is made: whatever happens to the bookkeeping, the group must not be told it failed.
+    await deps.telegram.finishAction(action.id, "saved", new Date(deps.now())).catch(() => {});
+    await edit(action.chatId, messageId, savedText(senderLabel(callback.from), detail));
   }
 
   return async function handleCallback(callback: IncomingCallback): Promise<void> {
