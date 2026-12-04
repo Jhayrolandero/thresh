@@ -33,7 +33,7 @@ export function OnboardStepsCard({
   return (
     <div className="rounded-[10px] border border-border bg-card px-3.5 py-1.5">
       <div className={cn("flex items-center gap-2 py-2", open && "border-b border-border")}>
-        <span className="text-[13px] font-semibold">{title}</span>
+        <span className={cn("text-[13px] font-semibold", working && "text-shimmer")}>{title}</span>
         <span className="font-mono text-xs text-dim tabular-nums">
           {done} of {Math.max(steps.length, 1)} · {formatSeconds(elapsedMs)}
         </span>
