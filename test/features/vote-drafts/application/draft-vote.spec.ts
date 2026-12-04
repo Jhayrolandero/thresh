@@ -193,11 +193,22 @@ describe("draftVote", () => {
   });
 
   it("drafts again once the earlier vote is closed (executed, rejected, cancelled)", async () => {
-    for (const status of ["Executed", "Rejected", "Cancelled", "Approved"] as const) {
+    for (const status of ["Executed", "Rejected", "Cancelled"] as const) {
       const store = await storeWith({ transactionIndex: 3, status: "submitted" });
       const { deps, sender } = setup({ store, proposals: { 3: { status, approvals: 2, rejections: 0 } } });
       expect((await draftVote(deps, TREASURY, RULE)).status).toBe("drafted");
       expect(sender.send).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("an approved vote not yet executed still counts as open: no second swap that could oversell", async () => {
+    for (const status of ["Draft", "Active", "Approved", "Executing"] as const) {
+      const store = await storeWith({ transactionIndex: 3, status: "submitted" });
+      const { deps, sender } = setup({ store, proposals: { 3: { status, approvals: status === "Approved" || status === "Executing" ? 2 : 0, rejections: 0 } } });
+      const outcome = await draftVote(deps, TREASURY, RULE);
+      expect(outcome.status, status).toBe("already_open");
+      expect(outcome.status === "already_open" && outcome.draft.proposal?.status).toBe(status);
+      expect(sender.send).not.toHaveBeenCalled();
     }
   });
 

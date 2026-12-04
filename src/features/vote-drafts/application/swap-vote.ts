@@ -1,5 +1,5 @@
 import { JupiterError, type JupiterQuote, type RouteLimits, type SwapQuoter } from "../data/jupiter-client";
-import { fitsOneTransaction, type DraftPlan, type Simulation, type SquadsReader, type VaultAction } from "../data/squads-chain";
+import { fitsExecution, fitsOneTransaction, type DraftPlan, type Simulation, type SquadsReader, type VaultAction } from "../data/squads-chain";
 import type { BrokenRuleInput } from "../domain/broken-rule";
 import { memoOnlyMemo, swapMemo } from "../domain/draft-memo";
 import {
@@ -29,7 +29,7 @@ export const ROUTE_LADDER: readonly RouteLimits[] = [{}, { maxAccounts: 20 }, { 
 export type SwapVoteDeps = {
   jupiter: SwapQuoter;
   reader: Pick<SquadsReader, "tokenBalance" | "lookupTables">;
-  /** Simulates the vault's own message (members' execution, now); a route that fails it is not used. Absent: not simulated. */
+  /** Simulates the vault's own message (members' execution, now); a route that fails or throws is not used. Absent: not simulated. */
   simulateVault?: (plan: DraftPlan) => Promise<Simulation>;
   now: () => number;
 };
@@ -60,23 +60,36 @@ export async function planMainnetVote(deps: SwapVoteDeps, ctx: Context): Promise
   const { amountRaw, capped } = capSale(target.amountRaw, held);
   if (amountRaw <= BigInt(0)) return memoVote(ctx, `${target.suggestion} No swap attached: the vault holds no ${target.sell.symbol} on chain now.`);
 
-  let best: PlannedVote | null = null;
+  let bufferCandidate: PlannedVote | null = null;
   let firstRefusal: string | null = null;
   const cap = (wanted: bigint) => capSale(wanted, held);
   for (const limits of ROUTE_LADDER) {
     const built = await buildSwap(deps, ctx, target, { amountRaw, capped }, cap, limits);
-    const refusal = built.kind === "refused" ? built.reason : await failedSimulation(deps, built.vote);
-    if (refusal !== null || built.kind === "refused") {
-      // This route can't be used: try a smaller one; with none left, the vote is memo-only with the first reason.
+    // A route that can't be used (refused, can't execute, fails its simulation) moves on to the next, smaller one.
+    if (built.kind === "refused") {
+      firstRefusal ??= built.reason;
+      continue;
+    }
+    const plan = { ...built.vote.plan, transactionIndex: 1 };
+    if (!fitsExecution(plan)) {
+      firstRefusal ??= "the route is too big for the transaction members send to execute the vote.";
+      continue;
+    }
+    if (!fitsOneTransaction(plan)) {
+      // Too big to create (or simulate) in one transaction: kept for a Squads transaction buffer, unless a smaller route fits.
+      bufferCandidate ??= built.vote;
+      continue;
+    }
+    const refusal = await failedSimulation(deps, built.vote);
+    if (refusal !== null) {
       firstRefusal ??= refusal;
       continue;
     }
-    best ??= built.vote;
-    if (fitsOneTransaction({ ...built.vote.plan, transactionIndex: 1 })) return built.vote;
+    return built.vote;
   }
-  if (!best) return memoVote(ctx, `${target.suggestion} No swap attached: ${firstRefusal ?? "no route was found."}`);
-  const buffered = best;
-  return { ...buffered, plan: { ...buffered.plan, buffered: true }, swap: buffered.swap && { ...buffered.swap, sizing: "buffer" } };
+  // Every route tried: the first that only a buffer can carry, else memo-only with the first reason.
+  if (bufferCandidate) return { ...bufferCandidate, plan: { ...bufferCandidate.plan, buffered: true }, swap: bufferCandidate.swap && { ...bufferCandidate.swap, sizing: "buffer" } };
+  return memoVote(ctx, `${target.suggestion} No swap attached: ${firstRefusal ?? "no route was found."}`);
 }
 
 type Built = { kind: "swap"; vote: PlannedVote } | { kind: "refused"; reason: string };
@@ -155,7 +168,13 @@ function projection(ctx: Context, target: SwapTarget, amount: bigint, quote: Jup
 /** Why a built swap can't execute now, from simulating the vault's message; null when it can (or nothing simulates). */
 async function failedSimulation(deps: SwapVoteDeps, vote: PlannedVote): Promise<string | null> {
   if (!deps.simulateVault) return null;
-  const result = await deps.simulateVault({ ...vote.plan, transactionIndex: 1 });
+  let result: Simulation;
+  try {
+    result = await deps.simulateVault({ ...vote.plan, transactionIndex: 1 });
+  } catch {
+    // Couldn't be simulated (too big, or the node failed): not proven to execute, so not used.
+    return "the route could not be simulated from the vault.";
+  }
   if (result.ok) return null;
   const code = /"Custom":(\d+)/.exec(result.error ?? "")?.[1];
   return `Jupiter's route failed when simulated from the vault${code ? ` (program error ${code})` : ""}.`;

@@ -35,13 +35,15 @@ function serverDeps(network: SolanaNetwork): DraftDeps & { store: SquadDraftRepo
   const db = createServerDb();
   const connection = new Connection(readSolanaRpcUrl(network), "confirmed");
   const secret = readProposerSecret(network);
+  const proposer = secret ? proposerKeypair(secret) : null;
   return {
     reader: createSquadsReader(connection),
-    sender: secret ? createDraftSender(connection, proposerKeypair(secret), { network }) : null,
+    sender: proposer ? createDraftSender(connection, proposer, { network }) : null,
     store: new SquadDraftRepository(db),
     destination: readDraftDestination(),
     jupiter: network === "mainnet" ? createJupiterClient({ fetch }) : null,
-    simulateVault: (plan) => simulateVaultMessage(connection, plan),
+    // Thresh's funded key pays the simulated fee; the vault stays the signer of its own instructions.
+    simulateVault: proposer ? (plan) => simulateVaultMessage(connection, plan, proposer.publicKey) : undefined,
     onStoreFailure: (draft) => console.error(`squad draft not marked submitted (stays pending): ${draft.proposalPda}`),
   };
 }

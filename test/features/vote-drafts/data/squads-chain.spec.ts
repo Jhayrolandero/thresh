@@ -1,5 +1,5 @@
 import * as multisig from "@sqds/multisig";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { Keypair, PublicKey, type Connection, type VersionedTransaction } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
 
 import { deriveSquadsProposal, deriveSquadsVault } from "@/features/treasury/data/solana/squads";
@@ -13,7 +13,10 @@ import {
   buildDraftTransaction,
   draftTransactionSize,
   fitsOneTransaction,
+  MAX_TRANSACTION_ACCOUNTS,
+  executeTransactionShape,
   messageKeys,
+  simulateVaultMessage,
   proposalAddress,
   transactionBufferAddress,
   vaultAddress,
@@ -179,5 +182,48 @@ describe("messageKeys", () => {
         tables,
       ),
     ).toEqual(["s0", "s1", "a2", "b1", "a0", "b0"]);
+  });
+});
+
+describe("simulateVaultMessage: Thresh pays the fee, the vault signs its own instructions", () => {
+  const payer = Keypair.generate().publicKey;
+  function fakeConnection() {
+    const sent: VersionedTransaction[] = [];
+    const connection = {
+      simulateTransaction: async (tx: VersionedTransaction) => {
+        sent.push(tx);
+        return { context: { slot: 1 }, value: { err: null, logs: [], unitsConsumed: 1, accounts: null, returnData: null } };
+      },
+    } as unknown as Pick<Connection, "simulateTransaction">;
+    return { connection, sent };
+  }
+
+  it("simulates with the funded key as fee payer, so a vault with no SOL can still swap a token", async () => {
+    const { connection, sent } = fakeConnection();
+    const result = await simulateVaultMessage(connection, swapPlan(), payer);
+    expect(result.ok).toBe(true);
+    const keys = sent[0].message.staticAccountKeys.map((k) => k.toBase58());
+    expect(keys[0]).toBe(payer.toBase58());
+    // The vault is the second signer: its instructions still need its signature, as when the Squads program signs for it.
+    expect(sent[0].message.header.numRequiredSignatures).toBe(2);
+    expect(keys[1]).toBe(CHECK_VAULT);
+  });
+
+  it("throws for a message too big to simulate as one transaction, without calling the node", async () => {
+    const { connection, sent } = fakeConnection();
+    await expect(async () => simulateVaultMessage(connection, swapPlan(40), payer)).rejects.toThrow(/too big/);
+    expect(sent).toHaveLength(0);
+  });
+});
+
+describe("executeTransactionShape: what members must send to execute the vote", () => {
+  it("the recorded route executes within Solana's limits", () => {
+    const shape = executeTransactionShape(swapPlan());
+    expect(shape.bytes).toBeLessThanOrEqual(MAX_TRANSACTION_BYTES);
+    expect(shape.accounts).toBeLessThanOrEqual(MAX_TRANSACTION_ACCOUNTS);
+  });
+
+  it("a route with too many accounts does not, even though a buffer could create it (synthetic: 70 extra accounts)", () => {
+    expect(executeTransactionShape(swapPlan(70)).accounts).toBeGreaterThan(MAX_TRANSACTION_ACCOUNTS);
   });
 });

@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { NATIVE_SOL_ADDRESS, WRAPPED_SOL_MINT } from "@/features/treasury/domain/coin-mints";
 import { ROUTE_LADDER, planMainnetVote, type SwapVoteDeps } from "@/features/vote-drafts/application/swap-vote";
-import { createJupiterClient } from "@/features/vote-drafts/data/jupiter-client";
-import { fitsOneTransaction, type Simulation } from "@/features/vote-drafts/data/squads-chain";
+import { createJupiterClient, type RouteLimits } from "@/features/vote-drafts/data/jupiter-client";
+import { fitsExecution, fitsOneTransaction, type Simulation } from "@/features/vote-drafts/data/squads-chain";
 import type { BrokenRuleInput } from "@/features/vote-drafts/domain/broken-rule";
 import { isSwapMemo } from "@/features/vote-drafts/domain/draft-memo";
 import { USDC, type HoldingsView } from "@/features/vote-drafts/domain/swap-plan";
@@ -35,6 +35,20 @@ function setup(options: { quotes?: QuoteAnswer | QuoteAnswer[]; held?: bigint; s
   };
   const quoteCalls = () => jupiter.calls.filter((c) => c.url.pathname.endsWith("/quote"));
   return { deps, quoteCalls };
+}
+
+/** Synthetic: the recorded swap with extra (non-signer) accounts, on the rungs chosen by when. */
+function oversized(deps: SwapVoteDeps, extraAccounts: number, when: (limits: RouteLimits) => boolean) {
+  const real = deps.jupiter;
+  const extra = Array.from({ length: extraAccounts }, () => ({ pubkey: Keypair.generate().publicKey.toBase58(), isSigner: false, isWritable: false }));
+  let limits: RouteLimits = {};
+  deps.jupiter = {
+    quote: (request) => ((limits = request.limits ?? {}), real.quote(request)),
+    swapInstructions: async (quote, user) => {
+      const instructions = await real.swapInstructions(quote, user);
+      return when(limits) ? { ...instructions, swap: { ...instructions.swap, accounts: [...instructions.swap.accounts, ...extra] } } : instructions;
+    },
+  };
 }
 
 const ctx = (extra: Partial<Parameters<typeof planMainnetVote>[1]> = {}) => ({ multisig: CHECK_MULTISIG, vault: CHECK_VAULT, vaultIndex: 0, rule: RULE, holdings: HOLDINGS, ...extra });
@@ -130,6 +144,60 @@ describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
     expect(vote.plan.memo).toContain("Jupiter's route failed when simulated from the vault (program error 6001).");
   });
 
+  it("a simulation that throws is that route's failure: the next route is tried, not the draft aborted", async () => {
+    const { deps, quoteCalls } = setup();
+    vi.mocked(deps.simulateVault!).mockRejectedValueOnce(new RangeError("encoding overruns Uint8Array"));
+    const vote = await planMainnetVote(deps, ctx());
+    expect(vote.action).toBe("swap");
+    expect(vote.plan.buffered).toBeFalsy();
+    expect(quoteCalls()[1].url.searchParams.get("maxAccounts")).toBe("20");
+  });
+
+  it("every simulation throwing: memo-only once the ladder is exhausted, saying why", async () => {
+    const { deps, quoteCalls } = setup();
+    vi.mocked(deps.simulateVault!).mockRejectedValue(new Error("rpc down"));
+    const vote = await planMainnetVote(deps, ctx());
+    expect(vote.action).toBe("memo");
+    expect(vote.plan.memo).toContain("No swap attached: the route could not be simulated from the vault.");
+    expect(quoteCalls()).toHaveLength(ROUTE_LADDER.length);
+  });
+
+  it("an oversized best route is not simulated: a smaller route that fits one transaction wins over the buffer (synthetic: 14 extra accounts on the unlimited route)", async () => {
+    const { deps, quoteCalls } = setup();
+    oversized(deps, 14, (limits) => limits.maxAccounts === undefined);
+    const vote = await planMainnetVote(deps, ctx());
+    expect(vote.action).toBe("swap");
+    expect(vote.plan.buffered).toBeFalsy();
+    expect(quoteCalls()).toHaveLength(2);
+    expect(deps.simulateVault).toHaveBeenCalledTimes(1);
+  });
+
+  it("a route too big for the members' execute transaction is never used, not even through a buffer (synthetic: 70 extra accounts)", async () => {
+    const { deps } = setup();
+    oversized(deps, 70, () => true);
+    const vote = await planMainnetVote(deps, ctx());
+    expect(vote.action).toBe("memo");
+    expect(vote.plan.memo).toContain("No swap attached: the route is too big for the transaction members send to execute the vote.");
+    expect(deps.simulateVault).not.toHaveBeenCalled();
+  });
+
+  it("a rule's own action still obeys every cap: 90% of the position, and memo-only over 3% price impact", async () => {
+    const action = { kind: "swap" as const, from: "SOL", to: USDC, amount: { percent: 100 } };
+    const own: BrokenRuleInput = { ruleId: "r", ruleText: "if SOL drops 10% swap all SOL into USDC", now: "-12%", shareCap: null, onBreak: action };
+    const capped = await planMainnetVote(setup().deps, ctx({ rule: own }));
+    expect(capped.swap).toMatchObject({ sell: "0.0135 SOL", capped: true });
+    const impact = await planMainnetVote(setup({ quotes: "high_impact" }).deps, ctx({ rule: own }));
+    expect(impact.action).toBe("memo");
+    expect(impact.plan.memo).toContain("over the 3% limit");
+  });
+
+  it("a rule's own action still swaps only inside the vault: a route needing another signer is refused", async () => {
+    const own: BrokenRuleInput = { ruleId: "r", ruleText: "swap half", now: "-12%", shareCap: null, onBreak: { kind: "swap", from: "SOL", to: USDC, amount: { percent: 50 } } };
+    const vote = await planMainnetVote(setup().deps, ctx({ rule: own, vault: "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn" }));
+    expect(vote.action).toBe("memo");
+    expect(vote.plan.memo).toContain("the route needs a signer other than the vault.");
+  });
+
   it("a route that needs a signer other than the vault is refused", async () => {
     const { deps } = setup();
     const vote = await planMainnetVote(deps, ctx({ vault: "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn" }));
@@ -158,6 +226,9 @@ describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
     const vote = await planMainnetVote(deps, ctx());
     expect(vote.action).toBe("swap");
     expect(vote.plan.buffered).toBe(true);
+    // Too big to simulate as one transaction: checked against the execute transaction's limits instead.
+    expect(deps.simulateVault).not.toHaveBeenCalled();
+    expect(fitsExecution({ ...vote.plan, transactionIndex: 2 })).toBe(true);
     expect(vote.swap?.sizing).toBe("buffer");
     expect(quoteCalls()).toHaveLength(ROUTE_LADDER.length);
     expect(fitsOneTransaction({ ...vote.plan, transactionIndex: 2 })).toBe(false);

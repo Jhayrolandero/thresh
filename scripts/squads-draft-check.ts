@@ -217,7 +217,7 @@ async function mainnetCheck(mode: "dry-run" | "send") {
     store,
     destination: readDraftDestination(),
     jupiter: createJupiterClient({ fetch }),
-    simulateVault: (plan) => simulateVaultMessage(connection, plan),
+    simulateVault: (plan) => simulateVaultMessage(connection, plan, proposer.publicKey),
   };
   const treasury: DraftTreasury = { id: watched.id, network: "mainnet", address: watched.address, multisig: MAINNET_CHECK_MULTISIG };
   const stateBefore = await reader.readMultisig(MAINNET_CHECK_MULTISIG);
@@ -232,9 +232,10 @@ async function mainnetCheck(mode: "dry-run" | "send") {
     const sims = await simulateDraft(connection, proposer.publicKey, preview.plan);
     console.log(`[2 simulate, nothing sent]`);
     printSimulation(preview.plan.buffered ? "first buffer transaction" : "create transaction (vault transaction + proposal)", sims.create);
-    printSimulation("vault message as members would execute it (vault as fee payer)", sims.vault);
+    if (sims.vault) printSimulation("vault message as members would execute it (vault signs; Thresh pays the fee)", sims.vault);
+    else console.log("    vault message: too big to simulate as one transaction (buffered); its execute transaction was checked against Solana's limits");
     if (!sims.create.ok) fail("the create transaction does not simulate");
-    if (!sims.vault.ok) fail("the vault's own message does not simulate: the swap could not execute as built");
+    if (sims.vault && !sims.vault.ok) fail("the vault's own message does not simulate: the swap could not execute as built");
     console.log("    approve by Thresh: not simulated in a dry run (no proposal exists yet; --send simulates it after the draft)");
     console.log("PASS (dry run: nothing was sent)");
     return;

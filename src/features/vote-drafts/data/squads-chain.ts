@@ -199,8 +199,10 @@ function vaultMessage(plan: DraftPlan, blockhash: string): TransactionMessage {
 const proposalCreate = (plan: DraftPlan, proposer: PublicKey) =>
   multisig.instructions.proposalCreate({ multisigPda: new PublicKey(plan.multisig), transactionIndex: BigInt(plan.transactionIndex), creator: proposer, rentPayer: proposer, isDraft: false });
 
-const compile = (payer: PublicKey, blockhash: string, instructions: TransactionInstruction[]) =>
-  new VersionedTransaction(new TransactionMessage({ payerKey: payer, recentBlockhash: blockhash, instructions }).compileToV0Message());
+const compile = (payer: PublicKey, blockhash: string, instructions: TransactionInstruction[]) => compileWith(payer, blockhash, instructions, []);
+
+const compileWith = (payer: PublicKey, blockhash: string, instructions: TransactionInstruction[], tables: AddressLookupTableAccount[]) =>
+  new VersionedTransaction(new TransactionMessage({ payerKey: payer, recentBlockhash: blockhash, instructions }).compileToV0Message(tables));
 
 /**
  * The vault transaction (its action plus a Memo with the reason) and its
@@ -237,6 +239,49 @@ export function draftTransactionSize(plan: DraftPlan): number {
 }
 
 export const fitsOneTransaction = (plan: DraftPlan) => draftTransactionSize(plan) <= MAX_TRANSACTION_BYTES;
+
+/**
+ * Accounts one transaction may lock. 64 is the long-standing runtime limit;
+ * kept as the bound (our choice) so a vote never relies on a raised limit.
+ */
+export const MAX_TRANSACTION_ACCOUNTS = 64;
+
+export type ExecuteShape = { bytes: number; accounts: number };
+
+/**
+ * The shape of the transaction a member sends to execute this vote
+ * (vault_transaction_execute): the Squads accounts, then the message's lookup
+ * tables and every account of the vault message as remaining accounts, the
+ * same layout as the SDK's accountsForTransactionExecute, compiled with the
+ * route's lookup tables. The message's data stays on chain, so this is what
+ * must fit Solana's limits at execution, buffered or not. Pure.
+ */
+export function executeTransactionShape(plan: DraftPlan, member: PublicKey = SIZE_PROBE_KEY): ExecuteShape {
+  const multisigPda = new PublicKey(plan.multisig);
+  const tables = planTables(plan);
+  try {
+    const message = vaultMessage(plan, SIZE_PROBE_BLOCKHASH).compileToV0Message(tables);
+    const keys = message.getAccountKeys({ addressLookupTableAccounts: tables });
+    const remaining = [
+      ...message.addressTableLookups.map((l) => ({ pubkey: l.accountKey, isSigner: false, isWritable: false })),
+      ...Array.from({ length: keys.length }, (_, i) => ({ pubkey: keys.get(i) as PublicKey, isSigner: false, isWritable: message.isAccountWritable(i) })),
+    ];
+    const [transaction] = multisig.getTransactionPda({ multisigPda, index: BigInt(plan.transactionIndex) });
+    const [proposal] = multisig.getProposalPda({ multisigPda, transactionIndex: BigInt(plan.transactionIndex) });
+    const execute = multisig.generated.createVaultTransactionExecuteInstruction({ multisig: multisigPda, proposal, transaction, member, anchorRemainingAccounts: remaining });
+    const tx = compileWith(member, SIZE_PROBE_BLOCKHASH, [execute], tables);
+    const looked = tx.message.addressTableLookups.reduce((sum, l) => sum + l.writableIndexes.length + l.readonlyIndexes.length, 0);
+    return { bytes: tx.serialize().length, accounts: tx.message.staticAccountKeys.length + looked };
+  } catch {
+    return { bytes: Number.POSITIVE_INFINITY, accounts: Number.POSITIVE_INFINITY };
+  }
+}
+
+/** Whether members could execute this vote: its execute transaction within 1232 bytes and the account limit. */
+export function fitsExecution(plan: DraftPlan): boolean {
+  const shape = executeTransactionShape(plan);
+  return shape.bytes <= MAX_TRANSACTION_BYTES && shape.accounts <= MAX_TRANSACTION_ACCOUNTS;
+}
 
 /** Bytes of the vault message carried per buffer transaction: each one then stays well under 1232 bytes. */
 export const BUFFER_CHUNK_BYTES = 800;
@@ -371,31 +416,48 @@ export function createDraftSender(connection: Connection, proposer: Keypair, opt
 /** Placeholder blockhash for simulations: the node replaces it (replaceRecentBlockhash). */
 const SIMULATION_BLOCKHASH = SIZE_PROBE_BLOCKHASH;
 
-async function simulate(connection: Connection, tx: VersionedTransaction): Promise<Simulation> {
+async function simulate(connection: Pick<Connection, "simulateTransaction">, tx: VersionedTransaction): Promise<Simulation> {
   // sigVerify off and the blockhash replaced: nothing needs a real signature, nothing goes stale.
   const { value } = await connection.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" });
   return { ok: value.err === null, error: value.err === null ? null : JSON.stringify(value.err), logs: value.logs ?? [], unitsConsumed: value.unitsConsumed ?? null };
 }
 
 /**
- * The vault's own message as members would execute it, simulated with the
- * vault as fee payer: proves the swap can execute now (a route whose quote
- * can't be met at once never will be). Sends nothing.
+ * The vault's own instructions as members would execute them, simulated now:
+ * proves the swap can execute (a route whose quote can't be met at once never
+ * will be). The fee is paid by feePayer (Thresh's funded key, standing in for
+ * the member who executes; at execution a member pays it, never the vault),
+ * and the vault stays the signer of its instructions, so a vault holding no
+ * SOL can still swap a token. Throws when the message can't be built into one
+ * transaction (too big): the caller treats that route as unusable. Sends nothing.
  */
-export function simulateVaultMessage(connection: Connection, plan: DraftPlan): Promise<Simulation> {
-  const [vault] = multisig.getVaultPda({ multisigPda: new PublicKey(plan.multisig), index: plan.vaultIndex });
-  const tx = new VersionedTransaction(new TransactionMessage({ payerKey: vault, recentBlockhash: SIMULATION_BLOCKHASH, instructions: vaultInstructions(plan) }).compileToV0Message(planTables(plan)));
+export function vaultMessageTransaction(plan: DraftPlan, feePayer: PublicKey): VersionedTransaction {
+  return compileWith(feePayer, SIMULATION_BLOCKHASH, vaultInstructions(plan), planTables(plan));
+}
+
+export function simulateVaultMessage(connection: Pick<Connection, "simulateTransaction">, plan: DraftPlan, feePayer: PublicKey): Promise<Simulation> {
+  const tx = vaultMessageTransaction(plan, feePayer);
+  // A transaction over the packet limit can't be simulated (web3.js can't even serialize it); say so instead of sending it.
+  let bytes: number;
+  try {
+    bytes = tx.serialize().length;
+  } catch {
+    bytes = Number.POSITIVE_INFINITY;
+  }
+  if (bytes > MAX_TRANSACTION_BYTES) return Promise.reject(new RangeError("the vault message is too big to simulate as one transaction"));
   return simulate(connection, tx);
 }
 
 /**
  * Simulates a draft without sending anything: the create transaction (for a
  * buffered plan, its first buffer transaction) as the proposer would send it,
- * and the vault's own message (simulateVaultMessage).
+ * and the vault's own message with the proposer paying the fee
+ * (simulateVaultMessage). A buffered plan's message is too big to simulate as
+ * one transaction: vault is null, and its execute shape was checked instead.
  */
-export async function simulateDraft(connection: Connection, proposer: PublicKey, plan: DraftPlan): Promise<{ create: Simulation; vault: Simulation }> {
+export async function simulateDraft(connection: Connection, proposer: PublicKey, plan: DraftPlan): Promise<{ create: Simulation; vault: Simulation | null }> {
   const createTx = plan.buffered ? buildBufferedDraft(plan, proposer, SIMULATION_BLOCKHASH, 0)[0] : buildDraftTransaction(plan, proposer, SIMULATION_BLOCKHASH);
-  const [create, vault] = await Promise.all([simulate(connection, createTx), simulateVaultMessage(connection, plan)]);
+  const [create, vault] = await Promise.all([simulate(connection, createTx), plan.buffered ? null : simulateVaultMessage(connection, plan, proposer)]);
   return { create, vault };
 }
 

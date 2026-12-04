@@ -6,9 +6,13 @@ export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
 
 export type ProposalState = { status: ProposalStatus; approvals: number; rejections: number };
 
-/** A proposal still waiting for votes: a second draft for the same rule is not made while one is. */
+/**
+ * A proposal not yet settled: waiting for votes (Draft, Active), or approved
+ * but not executed yet (Approved, Executing). No second draft is made for the
+ * same rule while one is: two approved swaps could both execute and oversell.
+ */
 export function isOpen(status: ProposalStatus): boolean {
-  return status === "Active" || status === "Draft";
+  return status === "Draft" || status === "Active" || status === "Approved" || status === "Executing";
 }
 
 /** A vote Thresh drafted, as the app shows it. */
