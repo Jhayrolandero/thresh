@@ -49,7 +49,10 @@ function decideCandidate(address: string, inspections: AccountInspection[]): Acc
   if (!mainnet) return null;
   if (mainnet.kind !== "empty_account") return mainnet;
   // "Nothing on either network" needs devnet's answer too.
-  return inspectionOn(inspections, address, "devnet") ?? null;
+  const devnet = inspectionOn(inspections, address, "devnet");
+  if (!devnet) return null;
+  // Empty on both: report mainnet's answer, so nothing claims the address is on devnet.
+  return devnet.kind === "empty_account" ? mainnet : devnet;
 }
 
 function inspectionOn(inspections: AccountInspection[], address: string, network: string): AccountInspection | undefined {

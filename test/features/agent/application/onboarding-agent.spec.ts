@@ -179,6 +179,20 @@ describe("runOnboarding with a scripted model", () => {
     expect(toolResult).not.toContain("empty_account");
   });
 
+  it("empty on both networks: 'nothing here', with no claim that it is on devnet", async () => {
+    const missing = "HAioGt6j4sKiwTgqd2ygpiiyRLaPGuNHAFMLBREBkVwh";
+    const { deps } = testDeps();
+    deps.rpc.mainnet = createSolanaRpc({ url: "https://rpc.test", fetch: fakeRpc(["account-missing"]).fetch });
+    deps.rpc.devnet = createSolanaRpc({ url: "https://rpc.test", fetch: fakeRpc(["account-missing"]).fetch });
+    const run = await runOnboarding({ text: missing, deps, model: () => failingModel() });
+
+    expect(run.result).toEqual({ kind: "empty_account", address: missing, network: "mainnet", summary: KIND_LINES.empty_account });
+    expect(run.steps.filter((s) => s.tool === "inspect_solana_account").map((s) => [s.target, s.status])).toEqual([
+      ["HAio…kVwh · mainnet", "done"],
+      ["HAio…kVwh · devnet", "done"],
+    ]);
+  });
+
   it("devnet unreachable with the model offline: the checks stay undecided too", async () => {
     const { deps } = testDeps();
     deps.rpc.devnet = createSolanaRpc({ url: "https://rpc.test", fetch: async () => new Response("", { status: 503 }), sleep: async () => {} });

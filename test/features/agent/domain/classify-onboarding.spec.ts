@@ -14,9 +14,14 @@ function seen(address: string, network: SolanaNetwork, kind: AccountKind): Accou
 }
 
 describe("classifyOnboarding", () => {
-  it("empty on both networks: empty_account", () => {
+  it("empty on both networks: empty_account, and no claim that it is on devnet", () => {
     const evidence = { candidates: candidates(A), inspections: [seen(A, "mainnet", "empty_account"), seen(A, "devnet", "empty_account")] };
-    expect(classifyOnboarding(evidence)).toMatchObject({ kind: "empty_account", network: "devnet" });
+    expect(classifyOnboarding(evidence)).toEqual({ kind: "empty_account", address: A, network: "mainnet" });
+  });
+
+  it("empty on mainnet, an account on devnet: the devnet account", () => {
+    const evidence = { candidates: candidates(A), inspections: [seen(A, "mainnet", "empty_account"), seen(A, "devnet", "wallet")] };
+    expect(classifyOnboarding(evidence)).toMatchObject({ kind: "wallet", network: "devnet" });
   });
 
   it("empty on mainnet with no devnet answer: undecided (devnet unreachable), not empty", () => {

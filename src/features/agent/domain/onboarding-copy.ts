@@ -38,5 +38,6 @@ export const DEVNET_HOLDINGS_LINE = "devnet: CoinGecko has no devnet wallet data
  */
 export function summarizeResult(classification: Classification): string {
   const line = KIND_LINES[classification.kind];
-  return classification.network === "devnet" ? `${line} It lives on devnet.` : line;
+  const exists = classification.kind !== "not_an_address" && classification.kind !== "empty_account";
+  return exists && classification.network === "devnet" ? `${line} It lives on devnet.` : line;
 }

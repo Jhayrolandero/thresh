@@ -37,4 +37,8 @@ describe("summarizeResult", () => {
     expect(summarizeResult({ kind: "wallet", network: "mainnet" })).toBe(KIND_LINES.wallet);
     expect(summarizeResult({ kind: "squads_multisig", network: "devnet" })).toBe(`${KIND_LINES.squads_multisig} It lives on devnet.`);
   });
+
+  it("never says an empty address lives on devnet", () => {
+    expect(summarizeResult({ kind: "empty_account", network: "devnet" })).toBe(KIND_LINES.empty_account);
+  });
 });
