@@ -1,8 +1,9 @@
 import { isStepCount, streamText, type LanguageModel } from "ai";
 
+import type { ChatTurn } from "../domain/chat-history";
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
-import { UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
-import { ONBOARDING_INSTRUCTIONS } from "./onboarding-prompt";
+import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
+import { onboardingInstructions, type PromptMode } from "./onboarding-prompt";
 import { createOnboardingSession, type OnboardingDeps, type OnboardingSession } from "./onboarding-session";
 import { createOnboardingTools } from "./onboarding-tools";
 
@@ -14,14 +15,24 @@ export const ONBOARDING_CHECKS_TIMEOUT_MS = 10_000;
 export const ONBOARDING_TOTAL_TIMEOUT_MS = 25_000;
 /** extract, inspect x2 (mainnet, devnet), activity + holdings, answer, with room to spare. */
 export const ONBOARDING_MAX_STEPS = 8;
-const MAX_SUMMARY_CHARS = 280;
+/** A plain-text answer is a few sentences; this only guards against a runaway model. */
+const MAX_ANSWER_CHARS = 900;
 
 export type RunOnboardingInput = {
+  /** The newest user message. */
   text: string;
+  /** Earlier messages, oldest first: user and assistant text only (see sanitizeChat). */
+  history?: readonly ChatTurn[];
   deps: OnboardingDeps;
   /** Resolved lazily, so a missing provider config also counts as "offline". */
   model: () => LanguageModel;
   onStep?: (step: OnboardStep) => void;
+  /**
+   * The answer as the model writes it, one call per piece. `step` is the model
+   * call it belongs to, so a new number starts a new text. The forced tool
+   * calls of an address turn write no answer and call nothing here.
+   */
+  onText?: (step: number, delta: string) => void;
   timeoutMs?: number;
   checksTimeoutMs?: number;
   totalTimeoutMs?: number;
@@ -37,11 +48,14 @@ export type OnboardingRun = OnboardOutcome & {
 };
 
 /**
- * The onboarding agent: the model picks tools and writes one line; the kind
- * comes from tool results only. If the model fails, stalls past its timeout
- * or stops early, the deterministic checks finish the job within their own
- * deadline. The whole run ends by the total ceiling, and every network call
- * still in flight then is cancelled: it never hangs and never guesses.
+ * One chat turn with Thresh: the model picks tools and writes the answer; the
+ * kind comes from tool results only. A message with an address runs the
+ * forced find, check, answer flow; a plain question runs one model call with
+ * no tools and no rows (a reply with no tool call is the normal path, not
+ * "offline"). If the model fails, stalls past its timeout or stops early, the
+ * deterministic checks finish an address turn within their own deadline. The
+ * whole run ends by the total ceiling, and every network call still in flight
+ * then is cancelled: it never hangs and never guesses.
  */
 export async function runOnboarding(input: RunOnboardingInput): Promise<OnboardingRun> {
   const startedAt = Date.now();
@@ -52,7 +66,8 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
   const totalTimer = setTimeout(stop, totalMs);
 
   try {
-    const session = createOnboardingSession(input.text, input.deps, input.onStep, run.signal);
+    const earlier = (input.history ?? []).flatMap((turn) => (turn.role === "user" ? [turn.text] : []));
+    const session = createOnboardingSession({ latest: input.text, earlier }, input.deps, input.onStep, run.signal);
 
     let modelLine: string | null = null;
     let modelCalls: number | undefined;
@@ -74,6 +89,10 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
 
     const agent = offline ? "offline" : "answered";
     const steps = session.steps();
+    if (session.candidates.length === 0 && steps.length === 0) {
+      // A plain question: no tool ran, so there is no kind, only the answer.
+      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls };
+    }
     const classification = session.classify();
     if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls };
 
@@ -91,24 +110,35 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
 
 /** The tools for the one "check" turn: the model calls them together, in parallel, for a candidate. */
 const CHECK_TOOLS = ["inspect_solana_account", "squads_activity", "get_holdings"] as const;
+/** Model calls spent finding and checking an address before the answer. */
+const FORCED_STEPS = 2;
 
 async function askModel(
   input: RunOnboardingInput,
   session: OnboardingSession,
   signal: AbortSignal,
 ): Promise<{ line: string | null; calls: number }> {
+  // An address in the latest message: find, check, then answer. Otherwise the
+  // model answers at once; it gets tools only if the user wrote an address earlier.
+  const forced = session.candidates.length > 0 ? FORCED_STEPS : 0;
+  const mode: PromptMode = forced > 0 ? "address" : session.hasAddresses ? "follow_up" : "chat";
   const result = streamText({
     model: input.model(),
-    instructions: ONBOARDING_INSTRUCTIONS,
+    instructions: onboardingInstructions(mode),
     // The user's text goes here only, never into the instructions.
-    messages: [{ role: "user", content: input.text }],
-    tools: createOnboardingTools(session),
+    messages: [...(input.history ?? []).map((turn) => ({ role: turn.role, content: turn.text })), { role: "user" as const, content: input.text }],
+    tools: session.hasAddresses ? createOnboardingTools(session) : undefined,
     stopWhen: isStepCount(input.maxSteps ?? ONBOARDING_MAX_STEPS),
-    // Turn 1 finds the candidates; turn 2 must check one (all three tools at once); turn 3 answers.
     prepareStep: ({ stepNumber }) => {
-      if (stepNumber === 0) return { toolChoice: { type: "tool", toolName: "extract_candidates" } };
-      if (stepNumber === 1 && session.candidates.length > 0) return { toolChoice: "required", activeTools: [...CHECK_TOOLS] };
-      return undefined;
+      if (forced > 0) {
+        // Turn 1 finds the candidates; turn 2 must check one (all three tools at once); turn 3 answers.
+        if (stepNumber === 0) return { toolChoice: { type: "tool", toolName: "extract_candidates" } };
+        if (stepNumber === 1) return { toolChoice: "required", activeTools: [...CHECK_TOOLS] };
+        return undefined;
+      }
+      if (!session.hasAddresses) return undefined;
+      // A follow-up about an address from earlier: one optional round of checks, then the answer.
+      return stepNumber === 0 ? { activeTools: [...CHECK_TOOLS] } : { toolChoice: "none" };
     },
     timeout: { totalMs: input.timeoutMs ?? ONBOARDING_TIMEOUT_MS },
     // A dead proxy should fall back in seconds, not after retries.
@@ -116,11 +146,14 @@ async function askModel(
     abortSignal: signal,
   });
 
+  let step = -1;
   for await (const part of result.stream) {
     if (part.type === "error") throw part.error;
     if (part.type === "abort") throw new Error("model call aborted");
+    if (part.type === "start-step") step += 1;
+    if (part.type === "text-delta" && step >= forced) input.onText?.(step, part.text);
   }
-  return { line: oneLine(await result.text), calls: (await result.steps).length };
+  return { line: cleanAnswer(await result.text), calls: (await result.steps).length };
 }
 
 /** Calls stop when the caller's signal aborts (now or later); returns the unlink. */
@@ -134,12 +167,13 @@ function linkAbort(signal: AbortSignal | undefined, stop: () => void): () => voi
   return () => signal.removeEventListener("abort", stop);
 }
 
-/** The first non-empty line, without markdown emphasis, capped. Null when the model wrote nothing. */
-export function oneLine(text: string): string | null {
-  const line = text
-    .split("\n")
-    .map((l) => l.replace(/[*_`#>]/g, "").trim())
-    .find((l) => l.length > 0);
-  if (!line) return null;
-  return line.length > MAX_SUMMARY_CHARS ? `${line.slice(0, MAX_SUMMARY_CHARS - 1).trimEnd()}…` : line;
+/** The answer as plain text: no markdown marks, tidy blank lines, capped. Null when the model wrote nothing. */
+export function cleanAnswer(text: string): string | null {
+  const clean = text
+    .replace(/[*`]/g, "")
+    .replace(/^[#> \t]+/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!clean) return null;
+  return clean.length > MAX_ANSWER_CHARS ? `${clean.slice(0, MAX_ANSWER_CHARS - 1).trimEnd()}…` : clean;
 }

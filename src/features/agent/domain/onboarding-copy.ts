@@ -30,6 +30,22 @@ export const KIND_LINES: Record<OnboardKind, string> = {
   empty_account: `Nothing lives at this address on mainnet or devnet. Check it for typos.`,
 };
 
+/** Shown in place of a chat answer when the model is down or slow and no address was involved. */
+export const CHAT_OFFLINE_LINE = `${AGENT_NAME} is offline right now, try again in a moment.`;
+
+/** A turn failed outright (the stream broke): nothing was checked or answered. */
+export const CHAT_ERROR_LINE = `${AGENT_NAME} couldn't answer that. Try again in a moment.`;
+
+/** The model answered with no text at all. */
+export const CHAT_EMPTY_LINE = `${AGENT_NAME} had nothing to add. Try rephrasing, or paste an address to check.`;
+
+/**
+ * What Thresh says when the user states a rule (rules are not built yet). The
+ * prompt pins this sentence and the eval checks for it: a rule is noted,
+ * never claimed as saved.
+ */
+export const RULE_NOTED_LINE = "Noted for when rules are built; nothing is saved yet.";
+
 export const DEVNET_HOLDINGS_LINE = "devnet: CoinGecko has no devnet wallet data";
 
 /**
