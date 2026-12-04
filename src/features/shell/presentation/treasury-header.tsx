@@ -1,25 +1,20 @@
 import { Suspense } from "react";
 
-import { shortenAddress } from "@/features/treasury/domain/solana-address";
-import { CopyAddressButton } from "./copy-address-button";
-import { TreasuryStatus } from "./treasury-status";
+import { TreasuryHeading, TreasuryHeadingFallback } from "./treasury-heading";
 import { TreasuryTabs } from "./treasury-tabs";
-import { TreasuryTitle, TreasuryTitleFallback } from "./treasury-title";
 
+/** The treasury's header: a band of moving light dots behind the avatar, name and tags, then the tabs. */
 export function TreasuryHeader({ address }: { address: string }) {
   return (
-    <header className="border-b border-border pt-6">
-      <div className="flex flex-wrap items-center gap-3">
-        <Suspense fallback={<TreasuryTitleFallback />}>
-          <TreasuryTitle address={address} />
+    <header className="relative overflow-hidden border-b border-border">
+      <div className="t-band absolute inset-0 opacity-20" aria-hidden />
+      <div className="absolute inset-0 bg-[linear-gradient(90deg,#0a0a0a_0%,rgba(10,10,10,0.55)_40%,rgba(10,10,10,0)_75%)]" aria-hidden />
+      <div className="relative flex flex-col gap-5 px-7 pt-14">
+        <Suspense fallback={<TreasuryHeadingFallback />}>
+          <TreasuryHeading address={address} />
         </Suspense>
-        <span className="flex items-center gap-1 rounded-md border border-input bg-secondary py-0.5 pr-0.5 pl-2 font-mono text-xs text-muted-foreground">
-          <span title={address}>{shortenAddress(address)}</span>
-          <CopyAddressButton address={address} />
-        </span>
-        <TreasuryStatus address={address} />
+        <TreasuryTabs address={address} />
       </div>
-      <TreasuryTabs address={address} />
     </header>
   );
 }

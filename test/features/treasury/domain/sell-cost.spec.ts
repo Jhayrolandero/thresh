@@ -44,9 +44,9 @@ describe("sellEverythingCost", () => {
   it("sums each coin's impact into its deepest pool; stablecoins cost nothing", () => {
     const result = sellEverythingCost(
       [
-        { valueUsd: 10_000, stable: false, pools: [pool(1_000_000), pool(200_000)] }, // 0.5% = 50
-        { valueUsd: 4_000, stable: false, pools: [pool(400_000)] }, // 0.5% = 20
-        { valueUsd: 6_000, stable: true, pools: null },
+        { tokenAddress: "mint", label: "COIN", valueUsd: 10_000, stable: false, pools: [pool(1_000_000), pool(200_000)] }, // 0.5% = 50
+        { tokenAddress: "mint", label: "COIN", valueUsd: 4_000, stable: false, pools: [pool(400_000)] }, // 0.5% = 20
+        { tokenAddress: "mint", label: "COIN", valueUsd: 6_000, stable: true, pools: null },
       ],
       20_000,
     );
@@ -59,8 +59,8 @@ describe("sellEverythingCost", () => {
   it("covers only the coins with pool data and says how much of the value that is", () => {
     const result = sellEverythingCost(
       [
-        { valueUsd: 1_000, stable: false, pools: [pool(1_000_000)] },
-        { valueUsd: 1_000, stable: false, pools: null },
+        { tokenAddress: "mint", label: "COIN", valueUsd: 1_000, stable: false, pools: [pool(1_000_000)] },
+        { tokenAddress: "mint", label: "COIN", valueUsd: 1_000, stable: false, pools: null },
       ],
       4_000,
     );
@@ -69,11 +69,30 @@ describe("sellEverythingCost", () => {
   });
 
   it("is null when no volatile coin has pool data", () => {
-    expect(sellEverythingCost([{ valueUsd: 100, stable: false, pools: null }, { valueUsd: 50, stable: true, pools: null }], 150)).toBeNull();
+    expect(sellEverythingCost([{ tokenAddress: "mint", label: "COIN", valueUsd: 100, stable: false, pools: null }, { tokenAddress: "mint", label: "COIN", valueUsd: 50, stable: true, pools: null }], 150)).toBeNull();
     expect(sellEverythingCost([], 0)).toBeNull();
   });
 
+  it("lists the largest coins with pool data, each with its own cost, and what selling returns", () => {
+    const result = sellEverythingCost(
+      [
+        { tokenAddress: "a", label: "AAA", valueUsd: 10_000, stable: false, pools: [pool(1_000_000)] }, // 0.5%
+        { tokenAddress: "b", label: "BBB", valueUsd: 4_000, stable: false, pools: [pool(400_000)] }, // 0.5%
+        { tokenAddress: "c", label: "CCC", valueUsd: 3_000, stable: false, pools: [pool(30_000)] }, // 5%
+        { tokenAddress: "d", label: "DDD", valueUsd: 2_000, stable: false, pools: [pool(10_000)] }, // 10%
+        { tokenAddress: "e", label: "EEE", valueUsd: 6_000, stable: true, pools: null },
+        { tokenAddress: "f", label: "FFF", valueUsd: 1_000, stable: false, pools: null },
+      ],
+      26_000,
+    );
+    expect(result?.byCoin.map((c) => [c.label, c.valueUsd])).toEqual([["AAA", 10_000], ["BBB", 4_000], ["CCC", 3_000]]);
+    expect(result?.byCoin[2].costPct).toBeCloseTo(5, 8);
+    // Covered: everything but FFF = 25,000; cost 50 + 20 + 150 + 200 = 420.
+    expect(result?.backUsd).toBeCloseTo(25_000 - 420, 8);
+    expect(result?.backPct).toBeCloseTo(100 - (420 / 25_000) * 100, 8);
+  });
+
   it("is zero for a treasury of stablecoins only", () => {
-    expect(sellEverythingCost([{ valueUsd: 50, stable: true, pools: null }], 50)?.costUsd).toBe(0);
+    expect(sellEverythingCost([{ tokenAddress: "mint", label: "COIN", valueUsd: 50, stable: true, pools: null }], 50)?.costUsd).toBe(0);
   });
 });

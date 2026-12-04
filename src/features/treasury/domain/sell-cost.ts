@@ -20,6 +20,9 @@ export function priceImpactPct(sellValueUsd: number, poolLiquidityUsd: number): 
 }
 
 export type SellInput = {
+  tokenAddress: string;
+  /** The coin as the page names it (its symbol). */
+  label: string;
   valueUsd: number;
   /** Dollar stablecoins are already dollars: selling them costs nothing. */
   stable: boolean;
@@ -35,7 +38,15 @@ export type SellCost = {
   coins: { counted: number; of: number };
   /** Share of the total value the estimate covers. */
   coveredSharePct: number;
+  /** What selling would return, of the value covered: its value less the cost, in dollars and percent. */
+  backUsd: number;
+  backPct: number;
+  /** The largest coins that have pool data and are not stablecoins, with the cost of selling each one alone. */
+  byCoin: { tokenAddress: string; label: string; valueUsd: number; costPct: number }[];
 };
+
+/** Coins listed in SellCost.byCoin. */
+export const SELL_COST_COINS_LISTED = 3;
 
 /**
  * Price impact of selling every coin at once, each into its deepest pool,
@@ -48,6 +59,7 @@ export function sellEverythingCost(inputs: SellInput[], totalValueUsd: number): 
   let coveredUsd = 0;
   let counted = 0;
   let poolBacked = 0;
+  const byCoin: SellCost["byCoin"] = [];
   for (const input of valued) {
     if (input.stable) {
       coveredUsd += input.valueUsd;
@@ -56,7 +68,9 @@ export function sellEverythingCost(inputs: SellInput[], totalValueUsd: number): 
     }
     const pool = input.pools ? deepestPool(input.pools) : null;
     if (!pool) continue;
-    costUsd += input.valueUsd * (priceImpactPct(input.valueUsd, pool.liquidityUsd) / 100);
+    const impactPct = priceImpactPct(input.valueUsd, pool.liquidityUsd);
+    costUsd += input.valueUsd * (impactPct / 100);
+    byCoin.push({ tokenAddress: input.tokenAddress, label: input.label, valueUsd: input.valueUsd, costPct: impactPct });
     coveredUsd += input.valueUsd;
     counted += 1;
     poolBacked += 1;
@@ -69,5 +83,8 @@ export function sellEverythingCost(inputs: SellInput[], totalValueUsd: number): 
     costPct: (costUsd / coveredUsd) * 100,
     coins: { counted, of: valued.length },
     coveredSharePct: totalValueUsd > 0 ? Math.min(100, (coveredUsd / totalValueUsd) * 100) : 0,
+    backUsd: coveredUsd - costUsd,
+    backPct: 100 - (costUsd / coveredUsd) * 100,
+    byCoin: byCoin.sort((a, b) => b.valueUsd - a.valueUsd).slice(0, SELL_COST_COINS_LISTED),
   };
 }

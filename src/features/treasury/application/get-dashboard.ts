@@ -43,6 +43,7 @@ export type DashboardDeps = HoldingsDeps & {
     | "getMarketChart"
     | "getNews"
     | "getGlobal"
+    | "getGlobalMarketCap24h"
     | "getTrending"
     | "getTokenPools"
     | "getTokenImages"
@@ -90,7 +91,7 @@ export function getDashboard(
   const cg = deps.coingecko;
   const { holdings, transfers, transferPrices } = sources;
 
-  const market = Promise.allSettled([cg.getGlobal(), cg.getTrending()]);
+  const market = Promise.allSettled([cg.getGlobal(), cg.getTrending(), cg.getGlobalMarketCap24h()]);
   const charts = sources.charts();
   const pools = network === "mainnet" ? observed(holdings.then((h) => loadPools(cg, h, network))) : null;
   const news = observed(holdings.then((h) => loadNews(cg, h, network)));
@@ -109,13 +110,20 @@ export function getDashboard(
     }),
     moneyFlow: settle(async () => {
       if (!transfers || !transferPrices) return unavailable(DEVNET_UNAVAILABLE);
-      return moneyFlowTile(await transfers, await transferPrices);
+      return moneyFlowTile(await transfers, await transferPrices, nowMs);
     }),
     market: settle(async () => {
-      const [global, trending] = await market;
+      const [global, trending, marketCap] = await market;
       if (global.status === "rejected") throw global.reason;
       const snapshot = await holdings.catch(() => null);
-      return marketTile(global.value, trending.status === "fulfilled" ? trending.value : null, snapshot);
+      const held = new Map(await images.catch(() => new Map<string, string>()));
+      return marketTile(
+        global.value,
+        trending.status === "fulfilled" ? trending.value : null,
+        snapshot,
+        marketCap.status === "fulfilled" ? marketCap.value : null,
+        held,
+      );
     }),
     sellCost: settle(async () => {
       if (!pools) return unavailable(DEVNET_UNAVAILABLE);

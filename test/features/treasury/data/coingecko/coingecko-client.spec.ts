@@ -265,6 +265,17 @@ describe("getGlobal", () => {
   });
 });
 
+describe("getGlobalMarketCap24h", () => {
+  it("reads the hourly total market cap of the last day", async () => {
+    const { client, calls } = clientServing(fixture("global-market-cap-chart"));
+    const points = await client.getGlobalMarketCap24h();
+    expect(calls[0].url.pathname).toBe("/api/v3/global/market_cap_chart");
+    expect(calls[0].url.searchParams.get("days")).toBe("1");
+    expect(points).toHaveLength(24);
+    expect(points[0]).toEqual({ timestamp: 1796310000000, priceUsd: 1967109114098.2102 });
+  });
+});
+
 describe("getTrending", () => {
   it("maps trending coins with their USD 24h change", async () => {
     const { client, calls } = clientServing(fixture("trending"));

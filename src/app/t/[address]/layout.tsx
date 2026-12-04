@@ -16,7 +16,7 @@ async function TreasuryScope({
   return (
     <>
       <TreasuryHeader address={address} />
-      {children}
+      <div className="flex flex-1 flex-col gap-5 px-7 pt-7 pb-8">{children}</div>
     </>
   );
 }

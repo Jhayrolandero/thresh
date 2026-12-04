@@ -10,10 +10,12 @@ import type { Transfer } from "../../domain/transfer";
 import type { TrendingCoin } from "../../domain/trending-coin";
 import {
   globalDto,
+  globalMarketCapChartDto,
   marketChartDto,
   simplePriceDto,
   toCoinPrices,
   toMarketSummary,
+  toMarketCapPoints,
   toPricePoints,
   toTrendingCoins,
   trendingDto,
@@ -82,6 +84,8 @@ export type CoinGeckoClient = {
   getMarketChart(coinId: string, days: number | "max"): Promise<PricePoint[]>;
   getNews(options?: { coinId?: string }): Promise<NewsItem[]>;
   getGlobal(): Promise<MarketSummary>;
+  /** Total crypto market cap over the last day, hourly (a paid-plan endpoint). */
+  getGlobalMarketCap24h(): Promise<PricePoint[]>;
   getTrending(): Promise<TrendingCoin[]>;
   /** DEX pools trading a Solana token, with liquidity per pool. */
   getTokenPools(tokenAddress: string): Promise<PoolDepth[]>;
@@ -146,6 +150,10 @@ export function createCoinGeckoClient(options: CoinGeckoClientOptions): CoinGeck
 
     async getGlobal() {
       return toMarketSummary(await get("/global", {}, globalDto));
+    },
+
+    async getGlobalMarketCap24h() {
+      return toMarketCapPoints(await get("/global/market_cap_chart", { days: 1, vs_currency: "usd" }, globalMarketCapChartDto));
     },
 
     async getTrending() {

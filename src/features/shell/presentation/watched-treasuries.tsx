@@ -5,15 +5,10 @@ import { watchHref } from "@/features/agent/domain/onboarding";
 import { brokenRuleCount, listWatchedTreasuries } from "@/features/rules/application/server-rules";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
+import { initialsOf } from "./initials";
 import { SidebarTreasuryLink } from "./sidebar-treasury-link";
 
 const NOTE = "px-3 py-2 text-[13px] leading-normal text-muted-foreground";
-
-/** Two letters for the avatar square: the first letters of the label's first two words. */
-export function initialsOf(label: string): string {
-  const words = label.split(/\s+/).filter(Boolean);
-  return (words.length > 1 ? words[0][0] + words[1][0] : label.slice(0, 2)).toUpperCase();
-}
 
 /** The sidebar's treasuries, from the database, newest first. Each broken-rule badge streams in on its own. */
 export async function WatchedTreasuries() {
