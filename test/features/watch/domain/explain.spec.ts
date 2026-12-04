@@ -40,10 +40,33 @@ describe("number grounding", () => {
     expect(ungroundedInText("That is 45% of the stablecoins.", payment)).toEqual([45]);
   });
 
-  it("ignores minus signs (the facts keep direction in words) and digits glued to letters, like a shortened address", () => {
+  it("ignores minus signs: the facts keep direction in words", () => {
     expect(ungroundedInText("It dropped −2.3% so far.", rule)).toEqual([]);
+  });
+
+  it("checks unit-suffixed numbers too: h, d, m, k, x, % and $ do not hide a number", () => {
+    expect(ungroundedInText("SOL is down 12.3% in 999h.", price)).toEqual([999]);
+    expect(ungroundedInText("SOL fell 12.3% in 24h.", price)).toEqual([]);
+    expect(ungroundedInText("SOL fell 12.3% in 7d.", price)).toEqual([7]);
+    expect(ungroundedInText("It was a 30m move.", price)).toEqual([30]);
+    expect(ungroundedInText("It is 5x the usual size.", price)).toEqual([5]);
+    expect(ungroundedInText("Worth $9,999 now.", price)).toEqual([9999]);
+    expect(acceptableExplanation("SOL is down 12.3% in 999h, a big fall.", price)).toBe(false);
+    expect(acceptableExplanation("SOL is down 12.3% in 24h, a big fall.", price)).toBe(true);
+  });
+
+  it("does not read k, m or b as a multiplier: write the number as the facts write it", () => {
+    expect(ungroundedInText("It sent 4k USDC.", payment)).toEqual([4]);
+    expect(ungroundedInText("It sent 4,000 USDC.", payment)).toEqual([]);
+    expect(ungroundedInText("It sent $4,000 of USDC.", payment)).toEqual([]);
+    expect(ungroundedInText("The treasury holds 12.4k.", price)).toEqual([12.4]);
+  });
+
+  it("allows a shortened address only as the facts write it, and its digits are no number", () => {
     expect(ungroundedInText("Sent to 7Gk2…9vQp.", payment)).toEqual([]);
-    expect(ungroundedInText("Sent to 9xQeW…2abc.", payment)).toEqual([]);
+    expect(ungroundedInText("Sent to 9xQeW…2abc.", payment)).toEqual([9, 2]);
+    // The digits of the address in the facts do not let a made-up 7 through.
+    expect(ungroundedInText("That is 7 times more.", payment)).toEqual([7]);
   });
 
   it("does not let the digits of a timestamp or an id make a number grounded", () => {

@@ -52,6 +52,10 @@ export type ProcessDeps = {
   appBaseUrl: string;
   /** Unix milliseconds. */
   now(): number;
+  /** A fresh owner token for each time a treasury is taken. */
+  newOwner(): string;
+  /** How long a treasury's lease lasts: longer than its time limit, so a live tick never loses it. */
+  leaseTtlMs: number;
 };
 
 /** Handed to a treasury's work: it throws once the treasury's time is up, so a late finisher makes no side effect. */
@@ -61,7 +65,8 @@ export type TreasuryResult = {
   treasuryId: string;
   address: string;
   network: SolanaNetwork;
-  status: "ok" | "error" | "timeout";
+  /** busy: another tick (pnpm watch or the cron route) holds this treasury; it is left to that tick. */
+  status: "ok" | "error" | "timeout" | "busy";
   /** Why it failed, in words with no secrets. */
   error?: string;
   /** Alerts made this tick. */
@@ -71,8 +76,8 @@ export type TreasuryResult = {
   postFailed: number;
   /** First read of this treasury's payments: no alerts, only a baseline. */
   baseline: boolean;
-  /** New payments beyond what one tick alerts. */
-  skippedPayments: number;
+  /** New payments beyond what one tick alerts: they come on the next ticks. */
+  deferredPayments: number;
   notes: string[];
 };
 
@@ -85,7 +90,7 @@ export const emptyResult = (t: WatchedTreasury): TreasuryResult => ({
   posted: 0,
   postFailed: 0,
   baseline: false,
-  skippedPayments: 0,
+  deferredPayments: 0,
   notes: [],
 });
 
@@ -104,9 +109,22 @@ const withVote = (draft: AlertDraft, result: VoteResult): AlertDraft => {
  * post that never happened is retried.
  */
 export function createTreasuryProcessor(deps: ProcessDeps) {
-  return async function processTreasury(treasury: WatchedTreasury, ctx: TickContext): Promise<TreasuryResult> {
+  const processTreasury = async function (treasury: WatchedTreasury, ctx: TickContext): Promise<TreasuryResult> {
     const result = emptyResult(treasury);
     const nowMs = deps.now();
+    // One tick per treasury at a time: two (pnpm watch and the cron route) would draft and post twice.
+    const owner = deps.newOwner();
+    if (!(await deps.state.claim(treasury.id, owner, new Date(nowMs), deps.leaseTtlMs))) {
+      return { ...result, status: "busy", notes: ["Another tick is reading this treasury."] };
+    }
+    try {
+      return await work(treasury, ctx, result, nowMs);
+    } finally {
+      await deps.state.release(treasury.id, owner).catch(() => undefined);
+    }
+  };
+
+  async function work(treasury: WatchedTreasury, ctx: TickContext, result: TreasuryResult, nowMs: number): Promise<TreasuryResult> {
     const state = await deps.state.get(treasury.id);
     const world = await deps.world(treasury);
     ctx.assertLive();
@@ -120,7 +138,7 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
       drafts.push(...found.alerts);
       cursor = found.cursor;
       result.baseline = found.baseline;
-      result.skippedPayments = found.skipped;
+      result.deferredPayments = found.deferred;
     }
 
     if (world.coins) {
@@ -155,7 +173,9 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
     ctx.assertLive();
     await deps.state.save({ treasuryId: treasury.id, paymentCursor: cursor, ruleStatuses: next, lastTickAt: new Date(nowMs) });
     return result;
-  };
+  }
+
+  return processTreasury;
 }
 
 /** A price move with its newest headlines (CoinGecko news); without them when the lookup fails. */

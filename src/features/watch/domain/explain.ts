@@ -1,5 +1,3 @@
-import { numbersIn } from "@/features/rules/domain/grounding";
-
 import type { AlertDraft, AlertFacts, PaymentFacts, PriceFacts, RuleFacts } from "./alert";
 
 /** The explanation without a model: plain sentences filled from the facts. The fallback when the model is offline or strays. */
@@ -45,23 +43,39 @@ export function narrationFacts(facts: AlertFacts): Record<string, unknown> {
   return Object.fromEntries(Object.entries(facts).filter(([key]) => !NOT_FOR_NARRATION.has(key)));
 }
 
+/**
+ * Every number as written: "4,000" 4000, "12.3%" 12.3, "999h" 999, "$4,000" 4000, "4k" 4, "5x" 5. Strict on purpose:
+ * a digit run is a number whatever letter or sign sits next to it, and no "k" or "m" multiplies it, so
+ * "down 12.3% in 999h" is caught and "4k" does not pass for "4,000". The minus sign is dropped (the facts keep direction in words).
+ */
+export function writtenNumbers(text: string): number[] {
+  return (text.match(/\d[\d,]*(?:\.\d+)?/g) ?? []).map((m) => Number(m.replace(/,/g, ""))).filter(Number.isFinite);
+}
+
+/** Facts whose text is shown to the model as an address, the one place digits may sit among letters: the note may repeat it exactly, and its digits are no number. */
+const ADDRESS_KEYS = new Set(["toAddressShort"]);
+
 /** The numbers a text may use: everything the model is shown, as written there (and the plain values behind formatted ones). */
 export function allowedNumbers(facts: AlertFacts): number[] {
   const found: number[] = [];
   const walk = (value: unknown) => {
     if (typeof value === "number") found.push(Math.abs(value));
-    else if (typeof value === "string") found.push(...numbersIn(value));
+    else if (typeof value === "string") found.push(...writtenNumbers(value));
     else if (Array.isArray(value)) value.forEach(walk);
-    else if (value && typeof value === "object") Object.values(value).forEach(walk);
+    else if (value && typeof value === "object") {
+      for (const [key, inner] of Object.entries(value)) if (!ADDRESS_KEYS.has(key)) walk(inner);
+    }
   };
   walk(narrationFacts(facts));
   return found;
 }
 
-/** Numbers in the text that the facts do not contain. Digits glued to letters ("24h", "7Gk2") are not numbers here. */
+/** Numbers in the text that the facts do not contain, units and all: "999h" counts as 999. A shortened address is only allowed written exactly as in the facts. */
 export function ungroundedInText(text: string, facts: AlertFacts): number[] {
   const allowed = allowedNumbers(facts);
-  return numbersIn(text).filter((n) => !allowed.some((a) => Math.abs(a - n) < 1e-9));
+  const shorts = Object.entries(facts).flatMap(([key, v]) => (ADDRESS_KEYS.has(key) && typeof v === "string" && v ? [v] : []));
+  const prose = shorts.reduce((t, s) => t.split(s).join(" "), text);
+  return writtenNumbers(prose).filter((n) => !allowed.some((a) => Math.abs(a - n) < 1e-9));
 }
 
 const MAX_EXPLANATION_CHARS = 420;

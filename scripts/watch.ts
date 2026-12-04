@@ -28,9 +28,11 @@ const stamp = () => new Date().toISOString().slice(11, 19);
 
 function line(r: TreasuryResult): string {
   const parts = [`${stamp()} ${r.network} ${shortenAddress(r.address)} ${r.status}`];
-  if (r.status === "ok") {
+  if (r.status === "busy") {
+    parts.push("left to the tick already running");
+  } else if (r.status === "ok") {
     parts.push(`alerts=${r.alerts} posted=${r.posted}${r.postFailed ? ` post_failed=${r.postFailed}` : ""}${r.baseline ? " (payments baseline)" : ""}`);
-    if (r.skippedPayments) parts.push(`skipped_payments=${r.skippedPayments}`);
+    if (r.deferredPayments) parts.push(`deferred_payments=${r.deferredPayments}`);
     if (r.notes.length) parts.push(`| ${r.notes.join(" ")}`);
   } else {
     parts.push(r.error ?? "");
@@ -41,9 +43,11 @@ function line(r: TreasuryResult): string {
 async function tick(): Promise<boolean> {
   try {
     const summary = await runServerWatchTick((r) => console.log(line(r)));
-    const ok = summary.treasuries.filter((t) => t.status === "ok").length;
+    // busy is not a failure: another tick holds that treasury and does its work.
+    const ok = summary.treasuries.filter((t) => t.status === "ok" || t.status === "busy").length;
+    const busy = summary.treasuries.filter((t) => t.status === "busy").length;
     const alerts = summary.treasuries.reduce((n, t) => n + t.alerts, 0);
-    console.log(`${stamp()} tick done: ${summary.treasuries.length} treasuries, ${ok} ok, ${alerts} new alerts, ${(summary.durationMs / 1000).toFixed(1)}s`);
+    console.log(`${stamp()} tick done: ${summary.treasuries.length} treasuries, ${ok} ok (${busy} busy), ${alerts} new alerts, ${(summary.durationMs / 1000).toFixed(1)}s`);
     return ok === summary.treasuries.length;
   } catch (error) {
     // The message of a driver error can echo connection details: print the type only.

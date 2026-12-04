@@ -11,8 +11,10 @@
  *   5. the dashboard's "What Thresh noticed" lists it too
  *   6. "Ask why" opens the home chat with "Why: <title>" in the box
  *   7. a second tick makes no second alert for the same break
- * Finally removes the alerts it made and puts every watch state back as it was
- * (on-chain proposals stay). Refuses to run when any treasury is linked to Telegram:
+ * Finally removes only the alert rows it asserted on (by id) and puts back only the demo
+ * treasury's watch state, and only if no other tick changed it since the test last wrote it
+ * (on-chain proposals stay). Other treasuries' alerts and states are the real loop's: the tick
+ * the test triggers may add some, and they are left alone. Refuses to run when any treasury is linked to Telegram:
  * the tick would post to a real group. Screenshots go to .qa/alerts (or --shots=<dir>).
  * Needs DATABASE_URL and CRON_SECRET (the server reads the same .env), and the migrated tables.
  * Run: pnpm e2e:alerts http://localhost:3700 [--shots=<dir>]
@@ -22,7 +24,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { config } from "dotenv";
-import { and, eq, gte, notInArray } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull } from "drizzle-orm";
 import { chromium, type Page } from "playwright-core";
 
 import { RuleRepository } from "@/features/rules/data/rule-repository";
@@ -77,18 +79,22 @@ async function main() {
   if (!rule) fail("the demo treasury has no 40% rule");
 
   const startedAt = new Date();
-  const alertsBefore = (await db.select({ id: alerts.id }).from(alerts)).map((a) => a.id);
-  const statesBefore = await db.select().from(watchState);
+  const demoState = async () => (await db.select().from(watchState).where(eq(watchState.treasuryId, treasury.id)))[0];
+  const stateBefore = await demoState();
+  /** The demo state as this test last left it: what the cleanup may put back, if nothing else has touched it since. */
+  let stateWritten: Awaited<ReturnType<typeof demoState>> | null = null;
+  /** The alert rows this test asserted on: the only ones the cleanup deletes. */
+  const createdAlertIds = new Set<string>();
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || DEFAULT_CHROME, headless: true });
   const pageErrors: string[] = [];
   try {
     // 1. The rule was fine at the last tick; the tick will see it break.
-    const mine = statesBefore.find((s) => s.treasuryId === treasury.id);
     const seeded = {
-      lastRuleStatuses: { ...(mine?.lastRuleStatuses as Record<string, string> | undefined), [rule.id]: "ok" },
+      lastRuleStatuses: { ...(stateBefore?.lastRuleStatuses as Record<string, string> | undefined), [rule.id]: "ok" },
       lastTickAt: new Date(Date.now() - 5 * 60_000),
     };
     await db.insert(watchState).values({ treasuryId: treasury.id, ...seeded }).onConflictDoUpdate({ target: watchState.treasuryId, set: seeded });
+    stateWritten = (await demoState()) ?? null;
     console.log(`ok  seeded: "${rule.text}" was ok at the last tick`);
 
     // 2. The cron route.
@@ -99,6 +105,7 @@ async function main() {
     const summary = (await first.json()) as TickSummary;
     const mineResult = summary.treasuries.find((t) => t.address === DEMO_VAULT && t.network === "devnet");
     if (!mineResult || mineResult.status !== "ok") fail(`the tick did not read the demo treasury: ${mineResult?.status ?? "missing"} ${mineResult?.error ?? ""}`);
+    stateWritten = (await demoState()) ?? null;
     console.log(`ok  tick: ${summary.treasuries.map((t) => `${t.network} ${t.status} alerts=${t.alerts}`).join(" | ")}`);
 
     // 3. The alert in the database.
@@ -109,6 +116,7 @@ async function main() {
     const forRule = made.filter((a) => (a.facts as { ruleId?: string }).ruleId === rule.id);
     if (forRule.length !== 1) fail(`expected 1 rule_broken alert for the 40% rule, found ${forRule.length}`);
     const alert = forRule[0];
+    createdAlertIds.add(alert.id);
     if (!alert.squadDraftId) fail(`the alert has no draft vote (${JSON.stringify((alert.facts as { vote?: unknown }).vote)})`);
     if (alert.telegramStatus !== "not_linked") fail(`the alert's telegram status is ${alert.telegramStatus}`);
     console.log(`ok  alert: "${alert.title}" · "${alert.body}" · vote ${JSON.stringify((alert.facts as { vote?: unknown }).vote)}`);
@@ -169,6 +177,7 @@ async function main() {
     // 7. A second tick makes no second alert for the same break.
     const second = await tick(secret);
     if (second.status !== 200) fail(`the second tick answered ${second.status}`);
+    stateWritten = (await demoState()) ?? null;
     const again = ((await second.json()) as TickSummary).treasuries.find((t) => t.address === DEMO_VAULT && t.network === "devnet");
     if (again?.status !== "ok") fail(`the second tick did not read the demo treasury (${again?.status ?? "missing"})`);
     const after = (await db.select().from(alerts).where(and(eq(alerts.treasuryId, treasury.id), eq(alerts.kind, "rule_broken")))).filter(
@@ -180,15 +189,34 @@ async function main() {
     if (pageErrors.length) fail(`page errors: ${pageErrors.join(" | ")}`);
   } finally {
     await browser.close();
-    // Leave the database as found: no alerts of ours, every watch state as it was.
-    const removed = await db.delete(alerts).where(alertsBefore.length ? notInArray(alerts.id, alertsBefore) : undefined).returning({ id: alerts.id });
-    const now = await db.select({ id: watchState.treasuryId }).from(watchState);
-    for (const row of now) {
-      const before = statesBefore.find((s) => s.treasuryId === row.id);
-      if (!before) await db.delete(watchState).where(eq(watchState.treasuryId, row.id));
-      else await db.update(watchState).set(before).where(eq(watchState.treasuryId, row.id));
+    // Leave our own traces out of the database: the alert rows asserted on, and the demo treasury's state.
+    const removed = createdAlertIds.size ? await db.delete(alerts).where(inArray(alerts.id, [...createdAlertIds])).returning({ id: alerts.id }) : [];
+    let restored = "left the demo watch state alone (nothing written, or another tick changed it)";
+    // Only when the row is still exactly what this test left (same last tick, no lease held): then no other tick has run on it.
+    const untouched = stateWritten
+      ? and(
+          eq(watchState.treasuryId, treasury.id),
+          stateWritten.lastTickAt ? eq(watchState.lastTickAt, stateWritten.lastTickAt) : isNull(watchState.lastTickAt),
+          isNull(watchState.leaseOwner),
+        )
+      : null;
+    if (untouched) {
+      const back = stateBefore
+        ? await db
+            .update(watchState)
+            .set({
+              lastPaymentCursor: stateBefore.lastPaymentCursor,
+              lastPaymentTime: stateBefore.lastPaymentTime,
+              lastRuleStatuses: stateBefore.lastRuleStatuses,
+              lastTickAt: stateBefore.lastTickAt,
+              lastError: stateBefore.lastError,
+            })
+            .where(untouched)
+            .returning({ id: watchState.treasuryId })
+        : await db.delete(watchState).where(untouched).returning({ id: watchState.treasuryId });
+      if (back.length > 0) restored = stateBefore ? "restored the demo watch state" : "removed the demo watch state the test created";
     }
-    console.log(`cleanup: removed ${removed.length} alerts, restored ${statesBefore.length} watch states`);
+    console.log(`cleanup: removed ${removed.length} alerts the test asserted on; ${restored}`);
   }
   console.log("e2e:alerts passed");
 }

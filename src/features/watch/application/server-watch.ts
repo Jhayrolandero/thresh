@@ -27,7 +27,7 @@ import type { Headline } from "../domain/alert";
 import { createExplainer, type Narrate } from "./explain-alert";
 import { heldCoins } from "./held-coins";
 import { createTreasuryProcessor, type ProcessDeps, type TreasuryResult, type TreasuryWorld, type VoteResult } from "./process-treasury";
-import { runWatchTick, type TickDeps, type TickSummary } from "./run-watch-tick";
+import { runWatchTick, TREASURY_LEASE_MS, type TickDeps, type TickSummary } from "./run-watch-tick";
 
 /** The model gets this long to write two sentences; after that the template speaks. */
 const NARRATE_TIMEOUT_MS = 15_000;
@@ -108,6 +108,8 @@ export function createServerTickDeps(onResult?: (result: TreasuryResult) => void
     voteUrl: (id) => alerts.draftUrl(id),
     appBaseUrl: readAppBaseUrl(),
     now: Date.now,
+    newOwner: () => crypto.randomUUID(),
+    leaseTtlMs: TREASURY_LEASE_MS,
   };
   return {
     treasuries: () => treasuries.list(),

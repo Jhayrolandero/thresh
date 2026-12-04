@@ -6,39 +6,63 @@ import { tokenAmount, usd } from "./format-facts";
 
 /** The window "first payment to this address" looks back over (what the transfers read covers). */
 export const PAYMENT_WINDOW_DAYS = 30;
-/** More new payments than this in one tick are not all alerted: the newest are, the rest are counted. */
+/** More new payments than this in one tick: the oldest are alerted now, the rest on the next ticks. */
 export const MAX_PAYMENT_ALERTS_PER_TICK = 10;
 
-/** Where payment watching stands: the newest payment seen (its time and key), null until a baseline was taken. */
-export type PaymentCursor = { time: Date | null; key: string | null } | null;
+/**
+ * Where payment watching stands: the time of the newest payment dealt with, and the keys of the payments
+ * dealt with at exactly that time (several transfers can share a timestamp, and one can be indexed late).
+ * null until a baseline was taken.
+ */
+export type PaymentCursor = { time: Date | null; keys: string[] } | null;
 
 export type PaymentDetection = {
   alerts: AlertDraft[];
-  /** More new payments than MAX_PAYMENT_ALERTS_PER_TICK: how many were left out. */
-  skipped: number;
-  /** The cursor to store; null leaves it as it was (nothing was read). */
-  cursor: { time: Date | null; key: string };
+  /** New payments beyond MAX_PAYMENT_ALERTS_PER_TICK: left for the next ticks (the cursor stays before them). */
+  deferred: number;
+  /** The cursor to store. */
+  cursor: NonNullable<PaymentCursor>;
   /** True on the first read: the payments seen are the baseline, no alerts. */
   baseline: boolean;
 };
 
 export const paymentKey = (p: Pick<PaymentOut, "transferId">): string => `payment:${p.transferId}`;
 
+const timeOf = (p: PaymentOut): number => Date.parse(p.at);
+const oldestFirst = (a: PaymentOut, b: PaymentOut): number => timeOf(a) - timeOf(b) || a.transferId.localeCompare(b.transferId);
+
 /**
- * Pure: payments out newer than the cursor become alerts. The first read of a
- * treasury (no cursor) only records where it stands, so a treasury with a
- * month of history does not flood its group. Payments are read newest first.
+ * Pure: payments out the cursor has not dealt with become alerts, oldest first. The read overlaps the
+ * cursor's own timestamp (at or after it), and a payment there is new unless its key is in the cursor,
+ * so a transfer indexed late with the same timestamp is not missed. The first read of a treasury
+ * (no cursor) only records where it stands, so a month of history does not flood the group. When more
+ * than MAX_PAYMENT_ALERTS_PER_TICK are new, the cursor moves only through the last one alerted.
  */
 export function detectPaymentsOut(treasuryId: string, payments: PaymentOut[], cursor: PaymentCursor): PaymentDetection {
-  const newest = payments.reduce<PaymentOut | null>((best, p) => (best === null || Date.parse(p.at) > Date.parse(best.at) ? p : best), null);
-  const baselineCursor = { time: newest ? new Date(newest.at) : (cursor?.time ?? null), key: newest ? paymentKey(newest) : (cursor?.key ?? "none") };
-  if (cursor === null) return { alerts: [], skipped: 0, cursor: baselineCursor, baseline: true };
+  const sorted = [...payments].sort(oldestFirst);
+  const newest = sorted.at(-1);
+
+  if (cursor === null) {
+    const keys = newest ? sorted.filter((p) => timeOf(p) === timeOf(newest)).map(paymentKey) : [];
+    return { alerts: [], deferred: 0, cursor: { time: newest ? new Date(newest.at) : null, keys }, baseline: true };
+  }
 
   const since = cursor.time?.getTime() ?? Number.NEGATIVE_INFINITY;
-  const fresh = payments.filter((p) => Date.parse(p.at) > since).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const kept = fresh.slice(-MAX_PAYMENT_ALERTS_PER_TICK);
-  const advanced = newest && Date.parse(newest.at) > since ? baselineCursor : { time: cursor.time, key: cursor.key ?? "none" };
-  return { alerts: kept.map((p) => toAlert(treasuryId, p)), skipped: fresh.length - kept.length, cursor: advanced, baseline: false };
+  const seen = new Set(cursor.keys);
+  const fresh = sorted.filter((p) => timeOf(p) > since || (timeOf(p) === since && !seen.has(paymentKey(p))));
+  const kept = fresh.slice(0, MAX_PAYMENT_ALERTS_PER_TICK);
+  const last = kept.at(-1);
+  if (!last) return { alerts: [], deferred: 0, cursor, baseline: false };
+
+  const lastTime = timeOf(last);
+  const keys = new Set(lastTime === since ? cursor.keys : []);
+  for (const p of kept) if (timeOf(p) === lastTime) keys.add(paymentKey(p));
+  return {
+    alerts: kept.map((p) => toAlert(treasuryId, p)),
+    deferred: fresh.length - kept.length,
+    cursor: { time: new Date(last.at), keys: [...keys] },
+    baseline: false,
+  };
 }
 
 function toAlert(treasuryId: string, p: PaymentOut): AlertDraft {

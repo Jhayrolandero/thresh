@@ -1,10 +1,11 @@
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import * as schema from "@/features/treasury/data/db/schema";
-import { alerts, squadDrafts, treasuries } from "@/features/treasury/data/db/schema";
+import { alerts, squadDrafts, treasuries, watchState } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { SquadDraftRepository } from "@/features/vote-drafts/data/squad-draft-repository";
 import { AlertRepository, type AlertToStore } from "@/features/watch/data/alert-repository";
@@ -101,16 +102,16 @@ describe("alerts and watch state (in-process Postgres, real migration files)", (
     const t = await seed();
     expect(await stateRepo.get(t.id)).toBeNull();
     const tickAt = new Date("2026-12-04T10:00:00Z");
-    await stateRepo.save({ treasuryId: t.id, paymentCursor: { time: new Date("2026-12-03T00:00:00Z"), key: "payment:a" }, ruleStatuses: { r1: "broken", r2: "ok" }, lastTickAt: tickAt });
+    await stateRepo.save({ treasuryId: t.id, paymentCursor: { time: new Date("2026-12-03T00:00:00Z"), keys: ["payment:a"] }, ruleStatuses: { r1: "broken", r2: "ok" }, lastTickAt: tickAt });
     await stateRepo.saveError(t.id, "CoinGecko is down (Error)");
     expect(await stateRepo.get(t.id)).toEqual({
       treasuryId: t.id,
-      paymentCursor: { time: new Date("2026-12-03T00:00:00Z"), key: "payment:a" },
+      paymentCursor: { time: new Date("2026-12-03T00:00:00Z"), keys: ["payment:a"] },
       ruleStatuses: { r1: "broken", r2: "ok" },
       lastTickAt: tickAt,
       lastError: "CoinGecko is down (Error)",
     });
-    await stateRepo.save({ treasuryId: t.id, paymentCursor: { time: null, key: "none" }, ruleStatuses: {}, lastTickAt: tickAt });
+    await stateRepo.save({ treasuryId: t.id, paymentCursor: { time: null, keys: [] }, ruleStatuses: {}, lastTickAt: tickAt });
     expect((await stateRepo.get(t.id))?.lastError).toBeNull();
   });
 
@@ -118,5 +119,51 @@ describe("alerts and watch state (in-process Postgres, real migration files)", (
     const t = await seed();
     await stateRepo.saveError(t.id, "boom");
     expect(await stateRepo.get(t.id)).toEqual({ treasuryId: t.id, paymentCursor: null, ruleStatuses: {}, lastTickAt: null, lastError: "boom" });
+  });
+
+  describe("the treasury lease", () => {
+    const at = new Date("2026-12-04T10:00:00Z");
+    const later = (ms: number) => new Date(at.getTime() + ms);
+
+    it("is taken by one owner at a time, in one statement, and given back only by its owner", async () => {
+      const t = await seed();
+      expect(await stateRepo.claim(t.id, "a", at, 60_000)).toBe(true);
+      expect(await stateRepo.claim(t.id, "b", later(1000), 60_000)).toBe(false);
+      await stateRepo.release(t.id, "b"); // not the owner: no effect
+      expect(await stateRepo.claim(t.id, "b", later(2000), 60_000)).toBe(false);
+      await stateRepo.release(t.id, "a");
+      expect(await stateRepo.claim(t.id, "b", later(3000), 60_000)).toBe(true);
+    });
+
+    it("runs out: a stale claim is taken over after its time", async () => {
+      const t = await seed();
+      expect(await stateRepo.claim(t.id, "dead", at, 60_000)).toBe(true);
+      expect(await stateRepo.claim(t.id, "b", later(59_000), 60_000)).toBe(false);
+      expect(await stateRepo.claim(t.id, "b", later(61_000), 60_000)).toBe(true);
+      const [row] = await db.select().from(watchState).where(eq(watchState.treasuryId, t.id));
+      expect(row.leaseOwner).toBe("b");
+    });
+
+    it("lets only one of several simultaneous claims win", async () => {
+      const t = await seed();
+      const claims = await Promise.all(["a", "b", "c", "d"].map((owner) => stateRepo.claim(t.id, owner, at, 60_000)));
+      expect(claims.filter(Boolean)).toHaveLength(1);
+    });
+
+    it("does not touch the baseline: a claim keeps it, and saving a baseline keeps the lease", async () => {
+      const t = await seed();
+      await stateRepo.save({ treasuryId: t.id, paymentCursor: { time: at, keys: ["payment:a", "payment:b"] }, ruleStatuses: { r1: "ok" }, lastTickAt: at });
+      expect(await stateRepo.claim(t.id, "a", at, 60_000)).toBe(true);
+      expect((await stateRepo.get(t.id))?.paymentCursor).toEqual({ time: at, keys: ["payment:a", "payment:b"] });
+      await stateRepo.save({ treasuryId: t.id, paymentCursor: { time: at, keys: ["payment:c"] }, ruleStatuses: {}, lastTickAt: at });
+      await stateRepo.saveError(t.id, "boom");
+      expect(await stateRepo.claim(t.id, "b", later(1000), 60_000)).toBe(false);
+    });
+
+    it("claims a treasury that has no state row yet, and a claim leaves it without a baseline", async () => {
+      const t = await seed();
+      expect(await stateRepo.claim(t.id, "a", at, 60_000)).toBe(true);
+      expect((await stateRepo.get(t.id))?.paymentCursor).toBeNull();
+    });
   });
 });

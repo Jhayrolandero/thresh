@@ -148,5 +148,8 @@ export const watchState = pgTable("watch_state", {
   lastTickAt: timestamp("last_tick_at", { withTimezone: true }),
   /** What went wrong in the last tick, in words with no secrets; null when it went well. */
   lastError: text("last_error"),
+  /** The tick working on this treasury holds this lease until lease_until, so two ticks (pnpm watch and the cron route) never run it at once. */
+  leaseOwner: text("lease_owner"),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
 });
 

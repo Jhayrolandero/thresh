@@ -7,6 +7,8 @@ import { emptyResult, type TickContext, type TreasuryResult } from "./process-tr
 export const TICK_CONCURRENCY = 3;
 /** One treasury gets this long (reading it, drafting a vote that waits for the chain, posting). */
 export const TREASURY_TIMEOUT_MS = 90_000;
+/** A treasury's lease outlasts its time limit by this much, so a live tick never loses it; a tick that died frees it when this runs out. */
+export const TREASURY_LEASE_MS = TREASURY_TIMEOUT_MS + 30_000;
 
 export class TreasuryTimeoutError extends Error {
   constructor(ms: number) {

@@ -19,6 +19,7 @@ type Harness = ReturnType<typeof harness>;
 function harness(current: { world: TreasuryWorld; chat?: number | null } = { world: world() }) {
   const state = memoryWatchStateStore();
   let clock = NOW;
+  let owners = 0;
   const alerts = memoryAlertStore(() => clock);
   const posts: { chatId: number; text: string }[] = [];
   const post = vi.fn(async (chatId: number, text: string) => {
@@ -36,6 +37,8 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
     voteUrl: async (id) => `https://explorer.solana.com/tx/${id}?cluster=devnet`,
     appBaseUrl: "http://localhost:3100",
     now: () => clock,
+    newOwner: () => `owner-${++owners}`,
+    leaseTtlMs: 120_000,
   };
   const run = () => createTreasuryProcessor(deps)(treasury, live);
   return { current, state, alerts, posts, post, deps, run, tick: (ms: number) => void (clock += ms) };
@@ -49,7 +52,7 @@ describe("processing a treasury", () => {
     h.current.world = world({ payments: [pay("a", "2026-12-03T00:00:00Z")] });
     expect(await h.run()).toMatchObject({ status: "ok", alerts: 0, baseline: true });
     expect(h.alerts.rows).toEqual([]);
-    expect((await h.state.get("t1"))?.paymentCursor).toMatchObject({ key: "payment:a" });
+    expect((await h.state.get("t1"))?.paymentCursor).toMatchObject({ keys: ["payment:a"] });
 
     h.tick(300_000);
     h.current.world = world({ payments: [pay("b", "2026-12-04T09:58:00Z"), pay("a", "2026-12-03T00:00:00Z")] });
@@ -143,7 +146,79 @@ describe("processing a treasury", () => {
     h.current.world = world({ payments: null, notes: ["Payments: We could not reach CoinGecko."] });
     const result = await h.run();
     expect(result.notes).toEqual(["Payments: We could not reach CoinGecko."]);
-    expect((await h.state.get("t1"))?.paymentCursor).toMatchObject({ key: "payment:a" });
+    expect((await h.state.get("t1"))?.paymentCursor).toMatchObject({ keys: ["payment:a"] });
+  });
+});
+
+describe("payments flood", () => {
+  it("alerts on 11 new payments over two ticks: ten now, the eleventh next, none lost or doubled", async () => {
+    const at = (i: number) => new Date(Date.UTC(2026, 11, 3, i)).toISOString();
+    const h = harness({ world: world({ payments: [pay("old", "2026-12-02T00:00:00Z")] }) });
+    await h.run(); // baseline
+    h.tick(300_000);
+    h.current.world = world({ payments: [pay("old", "2026-12-02T00:00:00Z"), ...Array.from({ length: 11 }, (_, i) => pay(`n${i}`, at(i)))].reverse() });
+    expect(await h.run()).toMatchObject({ alerts: 10, deferredPayments: 1 });
+    expect((await h.state.get("t1"))?.paymentCursor).toEqual({ time: new Date(at(9)), keys: ["payment:n9"] });
+    h.tick(300_000);
+    expect(await h.run()).toMatchObject({ alerts: 1, deferredPayments: 0 });
+    h.tick(300_000);
+    expect((await h.run()).alerts).toBe(0);
+    expect(h.alerts.rows.filter((a) => a.kind === "payment_out")).toHaveLength(11);
+    expect(new Set(h.alerts.rows.map((a) => a.dedupeKey)).size).toBe(11);
+  });
+
+  it("alerts on a transfer indexed late with the cursor's own timestamp", async () => {
+    const h = harness({ world: world({ payments: [pay("a", "2026-12-03T00:00:00Z")] }) });
+    await h.run();
+    h.tick(300_000);
+    h.current.world = world({ payments: [pay("late", "2026-12-03T00:00:00Z"), pay("a", "2026-12-03T00:00:00Z")] });
+    expect(await h.run()).toMatchObject({ alerts: 1 });
+    expect(h.alerts.rows[0].dedupeKey).toBe("t1:payment:late");
+  });
+});
+
+describe("two ticks on one treasury", () => {
+  const brokenWorld = () => world({ rules: [rule("broken")] });
+
+  it("leaves a treasury to the tick already working on it: nothing is drafted, stored or posted twice", async () => {
+    const h = harness({ world: brokenWorld() });
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const slowWorld = h.deps.world;
+    h.deps.world = async (t) => {
+      await gate;
+      return slowWorld(t);
+    };
+    const first = h.run();
+    await Promise.resolve();
+    const second = await h.run();
+    expect(second).toMatchObject({ status: "busy", alerts: 0, posted: 0 });
+    open();
+    expect(await first).toMatchObject({ status: "ok", alerts: 1, posted: 1 });
+    expect(h.posts).toHaveLength(1);
+    expect(h.deps.vote).toHaveBeenCalledTimes(1);
+    expect(h.alerts.rows).toHaveLength(1);
+  });
+
+  it("gives the treasury back after a good tick, and after one that fails", async () => {
+    const h = harness({ world: brokenWorld() });
+    expect((await h.run()).status).toBe("ok");
+    h.tick(300_000);
+    h.deps.world = async () => {
+      throw new Error("down");
+    };
+    await expect(h.run()).rejects.toThrow("down");
+    h.tick(300_000);
+    h.deps.world = async () => h.current.world;
+    expect((await h.run()).status).toBe("ok");
+  });
+
+  it("takes the treasury over when the tick holding it died and its lease ran out", async () => {
+    const h = harness({ world: brokenWorld() });
+    expect(await h.state.claim("t1", "dead-tick", new Date(NOW), 120_000)).toBe(true); // never released
+    expect((await h.run()).status).toBe("busy");
+    h.tick(120_001);
+    expect(await h.run()).toMatchObject({ status: "ok", alerts: 1 });
   });
 });
 

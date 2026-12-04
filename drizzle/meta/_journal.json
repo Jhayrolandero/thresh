@@ -43,6 +43,13 @@
       "when": 1796388957645,
       "tag": "0005_lame_winter_soldier",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796390408891,
+      "tag": "0006_cool_hex",
+      "breakpoints": true
     }
   ]
 }
