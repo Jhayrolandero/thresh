@@ -1,0 +1,35 @@
+/* Dashboard motion, from HFDashboard's .grow and .pop; off for reduced motion. */
+@keyframes dash-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes dash-grow-y {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes dash-draw {
+  from {
+    stroke-dashoffset: 3000;
+  }
+}
+.dash-grow-x {
+  transform-origin: left;
+  animation: dash-grow-x 1.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.dash-grow-y {
+  transform-origin: bottom;
+  animation: dash-grow-y 1.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.dash-draw {
+  stroke-dasharray: 3000;
+  animation: dash-draw 2.2s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dash-grow-x,
+  .dash-grow-y,
+  .dash-draw {
+    animation: none;
+  }
+}

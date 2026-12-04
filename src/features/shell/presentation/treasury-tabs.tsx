@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { BellIcon, LayoutDashboardIcon, ListChecksIcon, type LucideIcon } from "lucide-react";
+import { parseNetwork } from "@/features/treasury/domain/network";
 import { cn } from "@/lib/utils";
 
 type Tab = { label: string; segment: string; icon: LucideIcon };
@@ -16,12 +17,16 @@ const TABS: Tab[] = [
 export function TreasuryTabs({ address }: { address: string }) {
   const pathname = usePathname();
   const base = `/t/${address}`;
+  // A devnet treasury keeps its network when you switch tabs.
+  const network = parseNetwork(useSearchParams().get("network") ?? undefined);
+  const query = network === "mainnet" ? "" : `?network=${network}`;
 
   return (
     <nav className="mt-2.5 flex" aria-label="Treasury sections">
       {TABS.map(({ label, segment, icon: Icon }) => {
-        const href = base + segment;
-        const active = pathname === href;
+        const path = base + segment;
+        const href = path + query;
+        const active = pathname === path;
         return (
           <Link
             key={label}

@@ -1,0 +1,22 @@
+{
+  "recorded": "2026-12-04",
+  "source": "https://api.devnet.solana.com",
+  "method": "getBalance",
+  "params": [
+    "3XftR1J3kexxQAq3Schgj8eJPo4gBwZzQuM4y7Uvp6Wa",
+    {
+      "commitment": "confirmed"
+    }
+  ],
+  "response": {
+    "jsonrpc": "2.0",
+    "result": {
+      "context": {
+        "apiVersion": "4.5.0-rc.1",
+        "slot": 529330015
+      },
+      "value": 5447290640
+    },
+    "id": 1
+  }
+}

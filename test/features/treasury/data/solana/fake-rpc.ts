@@ -14,9 +14,16 @@ export function solanaFixture(name: string): Recorded {
 
 export type RpcCall = { method: string; params: unknown[] };
 
+/** Route key: method and first param, plus the program id of a getTokenAccountsByOwner call. */
+function routeKey(method: string, params: unknown[]): string {
+  const filter = params[1] as { programId?: string } | undefined;
+  return `${method} ${String(params[0])}${filter?.programId ? ` ${filter.programId}` : ""}`;
+}
+
 /**
  * A fetch that answers JSON-RPC calls from recorded fixtures, keyed by
- * method and first param (address or signature). Unknown calls answer HTTP
+ * method and first param (address or signature), and the program id for
+ * token accounts. Unknown calls answer HTTP
  * 500, so a test never reaches the network and a missing fixture shows.
  */
 export function fakeRpc(files: string[]): { fetch: FetchLike; calls: RpcCall[] } {
@@ -26,14 +33,14 @@ export function fakeRpc(files: string[]): { fetch: FetchLike; calls: RpcCall[] }
     if (recorded.responses) {
       for (const [signature, body] of Object.entries(recorded.responses)) routes.set(`${recorded.method} ${signature}`, body);
     } else {
-      routes.set(`${recorded.method} ${String(recorded.params[0])}`, recorded.response);
+      routes.set(routeKey(recorded.method, recorded.params), recorded.response);
     }
   }
   const calls: RpcCall[] = [];
   const fetch: FetchLike = async (_url, init) => {
     const { method, params } = JSON.parse(String(init.body)) as RpcCall;
     calls.push({ method, params });
-    const body = routes.get(`${method} ${String(params[0])}`);
+    const body = routes.get(routeKey(method, params));
     if (body === undefined) return new Response("no fixture", { status: 500 });
     return new Response(JSON.stringify(body), { status: 200 });
   };

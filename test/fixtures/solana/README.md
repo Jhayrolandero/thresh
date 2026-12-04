@@ -23,4 +23,8 @@ before trusting the numbers.
 | signatures-/transactions-raydium-upgrade-vault | FytDrVzD…, last 6 | Squads executes with the vault as non-signer (multisig tr8rgazU…) |
 | signatures-/transactions-pyth-member | 3ouXHhNH… (a Pyth multisig member), last 6 | Squads transactions signed by the address |
 
+| devnet-balance-vault / devnet-token-accounts-vault-token(2022) | getBalance, getTokenAccountsByOwner BvshGQBH… on devnet | 0.01 SOL, no tokens |
+| devnet-balance-usdc-holder / devnet-token-accounts-usdc-holder-token(2022) | the same calls for 3XftR1J3… (a devnet wallet holding devnet USDC) | 5.4 SOL; 12 token accounts, one with 3 USDC |
+| account-raydium-upgrade-vault / account-raydium-multisig | getAccountInfo FytDrVzD… and tr8rgazU… on mainnet | a vault and the Squads multisig that owns it |
+
 Account calls use `dataSlice` {offset 0, length 2048}, as the app does.

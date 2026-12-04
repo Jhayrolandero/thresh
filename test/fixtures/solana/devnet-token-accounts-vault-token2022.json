@@ -1,0 +1,26 @@
+{
+  "recorded": "2026-12-04",
+  "source": "https://api.devnet.solana.com",
+  "method": "getTokenAccountsByOwner",
+  "params": [
+    "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn",
+    {
+      "programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+    },
+    {
+      "encoding": "jsonParsed",
+      "commitment": "confirmed"
+    }
+  ],
+  "response": {
+    "jsonrpc": "2.0",
+    "result": {
+      "context": {
+        "apiVersion": "4.5.0-rc.1",
+        "slot": 529329855
+      },
+      "value": []
+    },
+    "id": 1
+  }
+}
