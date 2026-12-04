@@ -18,6 +18,8 @@ export type SquadsReader = {
   vaultLamports(vault: string): Promise<number>;
   /** null when the proposal account does not exist. */
   readProposal(multisig: string, transactionIndex: number): Promise<ProposalState | null>;
+  /** Who created the vault transaction at this index; null when there is none. */
+  transactionCreator(multisig: string, transactionIndex: number): Promise<string | null>;
 };
 
 export type DraftPlan = {
@@ -33,7 +35,10 @@ export type DraftPlan = {
 export type DraftSender = {
   /** The proposer's public key (base58). */
   proposer: string;
+  /** Sends (preflight on) and returns at once; throws DraftTransactionError("failed") when refused at send. */
   send(plan: DraftPlan): Promise<{ signature: string }>;
+  /** Waits for confirmation; throws DraftTransactionError with outcome "failed" or "unknown". */
+  confirm(signature: string): Promise<void>;
 };
 
 export const vaultAddress = (multisigAddress: string, index = 0) =>
@@ -55,6 +60,13 @@ export function createSquadsReader(connection: Connection): SquadsReader {
       if (!info || info.owner.toBase58() !== SQUADS_V4_PROGRAM_ID) return null;
       const [proposal] = multisig.accounts.Proposal.fromAccountInfo(info);
       return { status: proposalStatus(proposal.status.__kind), approvals: proposal.approved.length, rejections: proposal.rejected.length };
+    },
+    async transactionCreator(multisigAddress, transactionIndex) {
+      const [address] = multisig.getTransactionPda({ multisigPda: new PublicKey(multisigAddress), index: BigInt(transactionIndex) });
+      const info = await connection.getAccountInfo(address);
+      if (!info || info.owner.toBase58() !== SQUADS_V4_PROGRAM_ID) return null;
+      const [transaction] = multisig.accounts.VaultTransaction.fromAccountInfo(info);
+      return transaction.creator.toBase58();
     },
   };
 }
@@ -114,19 +126,25 @@ export async function confirmSignature(connection: Connection, signature: string
     const { value } = await connection.getSignatureStatuses([signature], { searchTransactionHistory: true });
     const status = value[0];
     if (status && (status.confirmationStatus === "confirmed" || status.confirmationStatus === "finalized")) {
-      if (status.err) throw new DraftTransactionError(`transaction failed on chain: ${JSON.stringify(status.err)}`, signature);
+      if (status.err) throw new DraftTransactionError(`transaction failed on chain: ${JSON.stringify(status.err)}`, signature, "failed");
       return status;
     }
     await sleep(intervalMs);
   }
-  throw new DraftTransactionError("transaction not confirmed in time", signature);
+  throw new DraftTransactionError("sent, but not confirmed yet. It is tracked: check the Rules tab again in a minute.", signature, "unknown");
 }
 
 export function createDraftSender(connection: Connection, proposer: Keypair, confirm: ConfirmOptions = {}): DraftSender {
   return {
     proposer: proposer.publicKey.toBase58(),
     async send(plan) {
-      const { blockhash } = await connection.getLatestBlockhash("confirmed");
+      let blockhash: string;
+      try {
+        ({ blockhash } = await connection.getLatestBlockhash("confirmed"));
+      } catch {
+        // Nothing was sent: a definite failure (the message carries no RPC details).
+        throw new DraftTransactionError("couldn't reach devnet to send the draft", null, "failed");
+      }
       const tx = buildDraftTransaction(plan, proposer.publicKey, blockhash);
       tx.sign([proposer]);
       let signature: string;
@@ -134,10 +152,12 @@ export function createDraftSender(connection: Connection, proposer: Keypair, con
         // Preflight on: a refused draft (e.g. a permission error) fails here and costs nothing.
         signature = await connection.sendTransaction(tx, { preflightCommitment: "confirmed" });
       } catch (error) {
-        throw new DraftTransactionError(`send failed: ${programLogs(error)}`, null);
+        throw new DraftTransactionError(`send failed: ${programLogs(error)}`, null, "failed");
       }
-      await confirmSignature(connection, signature, confirm);
       return { signature };
+    },
+    async confirm(signature) {
+      await confirmSignature(connection, signature, confirm);
     },
   };
 }

@@ -17,9 +17,9 @@ import { readDraftDestination, readProposerSecret } from "../data/draft-env";
 import { SquadDraftRepository } from "../data/squad-draft-repository";
 import { createDraftSender, createSquadsReader, proposerKeypair } from "../data/squads-chain";
 import { MAINNET_READ_ONLY_LINE } from "../domain/proposer-permission";
-import { explorerTxUrl, isOpen, squadsProposalUrl, type ChatRule, type DraftOutcome, type VoteDraft } from "../domain/vote-draft";
+import { isOpen, type ChatRule, type DraftOutcome, type VoteDraft } from "../domain/vote-draft";
 import { brokenRuleInput } from "./broken-rule-source";
-import { checkDraftAvailability, draftVote, type Availability, type DraftDeps, type DraftTreasury } from "./draft-vote";
+import { checkDraftAvailability, draftVote, fromStored, settlePending, type Availability, type DraftDeps, type DraftTreasury } from "./draft-vote";
 
 export type Target = { address: string; network: SolanaNetwork };
 
@@ -35,7 +35,7 @@ function serverDeps(): DraftDeps & { store: SquadDraftRepository } {
     sender: secret ? createDraftSender(connection, proposerKeypair(secret)) : null,
     store: new SquadDraftRepository(db),
     destination: readDraftDestination(),
-    onStoreFailure: (draft) => console.error(`squad draft not stored: ${draft.signature}`),
+    onStoreFailure: (draft) => console.error(`squad draft not marked submitted (stays pending): ${draft.proposalPda}`),
   };
 }
 
@@ -52,8 +52,9 @@ export async function getDraftAvailability(treasury: WatchedTreasury): Promise<A
 }
 
 /**
- * The open votes Thresh drafted for these rules, by rule id (latest draft per
- * rule, still Active or Draft on chain). Empty when none, or when chain or
+ * The open votes Thresh drafted for these rules, by rule id: per rule, a
+ * pending draft is settled from chain first, then the latest one on chain is
+ * shown while it is still Active or Draft. Empty when none, or when chain or
  * database could not be read: the page still shows the rules.
  */
 export async function getOpenDrafts(treasury: WatchedTreasury, ruleIds: string[], threshold: number): Promise<Record<string, VoteDraft>> {
@@ -61,26 +62,15 @@ export async function getOpenDrafts(treasury: WatchedTreasury, ruleIds: string[]
   try {
     const deps = serverDeps();
     const rows = await deps.store.listByTreasury(treasury.id);
-    const latest = new Map<string, (typeof rows)[number]>();
-    for (const row of rows) if (row.ruleId && ruleIds.includes(row.ruleId) && !latest.has(row.ruleId)) latest.set(row.ruleId, row);
     const entries = await Promise.all(
-      [...latest.values()].map(async (row) => {
+      ruleIds.map(async (ruleId) => {
+        const mine = rows.filter((r) => r.ruleId === ruleId);
+        const pending = mine.find((r) => r.status === "pending");
+        const landed = pending && deps.sender && (await settlePending(deps, deps.sender.proposer, pending)) === "landed" ? pending : null;
+        const row = landed ?? mine.find((r) => r.status === "submitted");
+        if (!row) return null;
         const proposal = await deps.reader.readProposal(row.multisig, row.transactionIndex);
-        if (!proposal || !isOpen(proposal.status)) return null;
-        const draft: VoteDraft = {
-          ruleId: row.ruleId,
-          multisig: row.multisig,
-          transactionIndex: row.transactionIndex,
-          proposalPda: row.proposalPda,
-          signature: row.signature,
-          explorerUrl: explorerTxUrl(row.signature),
-          squadsUrl: squadsProposalUrl(),
-          threshold,
-          proposal,
-          transfer: null,
-          memo: null,
-        };
-        return [row.ruleId as string, draft] as const;
+        return proposal && isOpen(proposal.status) ? ([ruleId, fromStored(row, threshold, proposal)] as const) : null;
       }),
     );
     return Object.fromEntries(entries.filter((e) => e !== null));

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { checkDraftAvailability, draftVote, type DraftDeps, type DraftTreasury } from "@/features/vote-drafts/application/draft-vote";
-import { memoryDraftStore, type DraftStore } from "@/features/vote-drafts/data/squad-draft-repository";
+import { IN_FLIGHT_LINE, PENDING_EXPIRY_MS, checkDraftAvailability, draftVote, type DraftDeps, type DraftTreasury } from "@/features/vote-drafts/application/draft-vote";
+import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors";
+import { memoryDraftStore, type DraftStore, type StoredDraft } from "@/features/vote-drafts/data/squad-draft-repository";
 import type { DraftPlan, SquadsReader } from "@/features/vote-drafts/data/squads-chain";
 import type { DecodedMultisigState } from "@/features/treasury/data/solana/squads";
 import type { BrokenRuleInput } from "@/features/vote-drafts/domain/broken-rule";
@@ -27,12 +28,20 @@ const state = (permissions: number, transactionIndex = 4): DecodedMultisigState 
   ],
 });
 
+/** A store holding one earlier draft for the rule. */
+async function storeWith(row: Partial<StoredDraft> & Pick<StoredDraft, "transactionIndex" | "status">) {
+  const store = memoryDraftStore();
+  store.rows.push({ id: "earlier", treasuryId: TREASURY.id, ruleId: RULE_ID, multisig: DEMO, proposalPda: "p", signature: "old", createdAt: new Date(), ...row });
+  return store;
+}
+
 function setup(options: { permissions?: number; vault?: number; proposals?: Record<number, ProposalState | null>; store?: DraftStore } = {}) {
   const proposals = { ...options.proposals };
   const reader: SquadsReader = {
     readMultisig: vi.fn(async () => state(options.permissions ?? 1)),
     vaultLamports: vi.fn(async () => options.vault ?? 10 * SOL),
     readProposal: vi.fn(async (_m: string, index: number) => (index in proposals ? proposals[index] : { status: "Active" as const, approvals: 0, rejections: 0 })),
+    transactionCreator: vi.fn(async () => PROPOSER),
   };
   const sent: DraftPlan[] = [];
   const sender = {
@@ -41,8 +50,10 @@ function setup(options: { permissions?: number; vault?: number; proposals?: Reco
       sent.push(plan);
       return { signature: `sig-${plan.transactionIndex}` };
     }),
+    confirm: vi.fn(async () => {}),
   };
-  const store = options.store ?? memoryDraftStore();
+  // Every store in these tests is (or spreads) a memory store, so its rows can be read.
+  const store = (options.store ?? memoryDraftStore()) as ReturnType<typeof memoryDraftStore>;
   const deps: DraftDeps = { reader, sender, store, destination: DESTINATION };
   return { deps, reader, sender, sent, store };
 }
@@ -106,7 +117,7 @@ describe("draftVote", () => {
       proposal: { status: "Active", approvals: 0, rejections: 0 },
       transfer: { basis: "share_cap", destination: DESTINATION },
     });
-    expect(await store.latestForRule(TREASURY.id, RULE_ID)).toMatchObject({ transactionIndex: 5, signature: "sig-5", proposalPda: outcome.draft.proposalPda });
+    expect(await store.latestSubmittedForRule(TREASURY.id, RULE_ID)).toMatchObject({ transactionIndex: 5, signature: "sig-5", proposalPda: outcome.draft.proposalPda, status: "submitted" });
   });
 
   it.each([
@@ -145,8 +156,7 @@ describe("draftVote", () => {
 
   it("drafts again once the earlier vote is closed (executed, rejected, cancelled)", async () => {
     for (const status of ["Executed", "Rejected", "Cancelled", "Approved"] as const) {
-      const store = memoryDraftStore();
-      await store.add({ ruleId: RULE_ID, treasuryId: TREASURY.id, multisig: DEMO, transactionIndex: 3, proposalPda: "p", signature: "old" });
+      const store = await storeWith({ transactionIndex: 3, status: "submitted" });
       const { deps, sender } = setup({ store, proposals: { 3: { status, approvals: 2, rejections: 0 } } });
       expect((await draftVote(deps, TREASURY, RULE)).status).toBe("drafted");
       expect(sender.send).toHaveBeenCalledTimes(1);
@@ -161,8 +171,7 @@ describe("draftVote", () => {
   });
 
   it("does not draft when the earlier draft's status cannot be read", async () => {
-    const store = memoryDraftStore();
-    await store.add({ ruleId: RULE_ID, treasuryId: TREASURY.id, multisig: DEMO, transactionIndex: 3, proposalPda: "p", signature: "old" });
+    const store = await storeWith({ transactionIndex: 3, status: "submitted" });
     const { deps, reader, sender } = setup({ store });
     vi.mocked(reader.readProposal).mockRejectedValueOnce(new Error("rpc down"));
     await expect(draftVote(deps, TREASURY, RULE)).rejects.toThrow("rpc down");
@@ -176,13 +185,19 @@ describe("draftVote", () => {
     expect(sender.send).toHaveBeenCalledTimes(2);
   });
 
-  it("still returns a draft that landed when storing it fails, and reports it", async () => {
-    const store: DraftStore = { latestForRule: async () => null, add: async () => Promise.reject(new Error("db down")) };
-    const { deps } = setup({ store });
+  it("a draft whose row could not be marked submitted is still shown, and is not drafted twice", async () => {
+    const store = memoryDraftStore();
+    const failing: DraftStore = { ...store, markSubmitted: vi.fn(async () => Promise.reject(new Error("db down"))) };
+    const { deps, sender } = setup({ store: failing });
     const onStoreFailure = vi.fn();
-    const outcome = await draftVote({ ...deps, onStoreFailure }, TREASURY, RULE);
-    expect(outcome.status).toBe("drafted");
+    expect((await draftVote({ ...deps, onStoreFailure }, TREASURY, RULE)).status).toBe("drafted");
     expect(onStoreFailure).toHaveBeenCalledOnce();
+    // The intent (index 5, its proposal) was stored before sending: the retry settles it from chain.
+    expect(store.rows[0]).toMatchObject({ status: "pending", transactionIndex: 5, signature: "sig-5" });
+    const retry = await draftVote({ ...deps, store }, TREASURY, RULE);
+    expect(retry.status).toBe("already_open");
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(store.rows[0].status).toBe("submitted");
   });
 
   it("a failed read-back leaves the proposal unknown, not the draft failed", async () => {
@@ -190,5 +205,90 @@ describe("draftVote", () => {
     vi.mocked(reader.readProposal).mockRejectedValueOnce(new Error("rpc down"));
     const outcome = await draftVote(deps, TREASURY, { ...RULE, ruleId: null });
     expect(outcome.status === "drafted" && outcome.draft.proposal).toBeNull();
+  });
+});
+
+describe("draftVote: one vote per rule, even across failures", () => {
+  it("two concurrent requests for the same rule send once (the reservation decides)", async () => {
+    const { deps, sender } = setup({ proposals: { 5: null } });
+    const [a, b] = await Promise.all([draftVote(deps, TREASURY, RULE), draftVote(deps, TREASURY, RULE)]);
+    expect([a.status, b.status].sort()).toEqual(["drafted", "refused"]);
+    expect([a, b].find((o) => o.status === "refused")).toEqual({ status: "refused", reason: IN_FLIGHT_LINE });
+    expect(sender.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("a request arriving while a draft is still confirming does not send again", async () => {
+    const { deps, sender } = setup({ proposals: { 5: null } });
+    let release!: () => void;
+    vi.mocked(sender.confirm).mockImplementationOnce(() => new Promise<void>((r) => (release = r)));
+    const first = draftVote(deps, TREASURY, RULE);
+    await vi.waitFor(() => expect(sender.confirm).toHaveBeenCalledTimes(1));
+    expect(await draftVote(deps, TREASURY, RULE)).toEqual({ status: "refused", reason: IN_FLIGHT_LINE });
+    release();
+    expect((await first).status).toBe("drafted");
+    expect(sender.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores the intent before sending: index and proposal are reserved first", async () => {
+    const { deps, store, sender } = setup();
+    vi.mocked(sender.send).mockImplementationOnce(async (plan) => {
+      expect(store.rows).toEqual([expect.objectContaining({ status: "pending", transactionIndex: plan.transactionIndex, signature: null })]);
+      return { signature: "sig-5" };
+    });
+    await draftVote(deps, TREASURY, RULE);
+    expect(store.rows[0]).toMatchObject({ status: "submitted", signature: "sig-5" });
+  });
+
+  it("a send refused before landing frees the rule", async () => {
+    const { deps, sender, store } = setup();
+    vi.mocked(sender.send).mockRejectedValueOnce(new DraftTransactionError("send failed: x", null, "failed"));
+    await expect(draftVote(deps, TREASURY, RULE)).rejects.toThrow("send failed");
+    expect(store.rows[0].status).toBe("failed");
+    expect((await draftVote(deps, TREASURY, RULE)).status).toBe("drafted");
+  });
+
+  it("a confirmation timeout stays tracked: no second draft while it may still land, settled from chain later", async () => {
+    const now = Date.parse("2026-12-04T12:00:00Z");
+    const { deps, sender, store, reader } = setup({ proposals: { 5: null } });
+    const clocked = { ...deps, now: () => now };
+    vi.mocked(sender.confirm).mockRejectedValueOnce(new DraftTransactionError("not confirmed", "sig-5", "unknown"));
+    store.rows.length = 0;
+    const realReserve = store.reserve;
+    store.reserve = async (d) => {
+      const row = await realReserve(d);
+      if (row) store.rows[store.rows.length - 1].createdAt = new Date(now);
+      return row;
+    };
+    await expect(draftVote(clocked, TREASURY, RULE)).rejects.toThrow("not confirmed");
+    expect(store.rows[0]).toMatchObject({ status: "pending", signature: "sig-5" });
+
+    // Not on chain yet and not expired: still in flight.
+    expect(await draftVote(clocked, TREASURY, RULE)).toEqual({ status: "refused", reason: IN_FLIGHT_LINE });
+    // It landed after all: the next request finds it, marks it submitted and returns it.
+    vi.mocked(reader.readProposal).mockImplementation(async () => ({ status: "Active", approvals: 0, rejections: 0 }));
+    const found = await draftVote(clocked, TREASURY, RULE);
+    expect(found.status).toBe("already_open");
+    expect(store.rows[0].status).toBe("submitted");
+    expect(sender.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("an unconfirmed draft that never landed is marked failed once its send has expired", async () => {
+    let now = Date.parse("2026-12-04T12:00:00Z");
+    const store = await storeWith({ transactionIndex: 5, status: "pending", signature: "sig-5", createdAt: new Date(now) });
+    const { deps, sender } = setup({ store, proposals: { 5: null } });
+    now += PENDING_EXPIRY_MS + 1;
+    const outcome = await draftVote({ ...deps, now: () => now }, TREASURY, RULE);
+    expect(store.rows[0].status).toBe("failed");
+    expect(outcome.status).toBe("drafted");
+    expect(sender.send).toHaveBeenCalledOnce();
+  });
+
+  it("a pending index taken by someone else's proposal is not mistaken for Thresh's", async () => {
+    const store = await storeWith({ transactionIndex: 4, status: "pending", signature: null });
+    const { deps, reader, sender } = setup({ store });
+    vi.mocked(reader.transactionCreator).mockResolvedValueOnce("EyCaVTrqM7H93RazvTFj8CKyWMQcar2MpM4DNNkzsS1q");
+    expect((await draftVote(deps, TREASURY, RULE)).status).toBe("drafted");
+    expect(store.rows[0].status).toBe("failed");
+    expect(sender.send).toHaveBeenCalledOnce();
   });
 });

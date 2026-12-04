@@ -15,7 +15,9 @@ export type VoteDraft = {
   multisig: string;
   transactionIndex: number;
   proposalPda: string;
-  signature: string;
+  /** null for a draft found on chain whose send was never recorded. */
+  signature: string | null;
+  /** The transaction on Solana Explorer, or the proposal account when the signature is unknown. */
   explorerUrl: string;
   /** null: no Squads web app view of a devnet proposal was found to work (see squadsProposalUrl). */
   squadsUrl: string | null;
@@ -46,6 +48,7 @@ export type DraftOutcome =
 /** Devnet only (brief): every link names the devnet cluster. */
 export const explorerTxUrl = (signature: string) => `https://explorer.solana.com/tx/${signature}?cluster=devnet`;
 export const explorerAddressUrl = (address: string) => `https://explorer.solana.com/address/${address}?cluster=devnet`;
+export const draftLink = (signature: string | null, proposalPda: string) => (signature ? explorerTxUrl(signature) : explorerAddressUrl(proposalPda));
 
 /**
  * No Squads web app link on devnet: app.squads.so/squads/<devnet multisig>/transactions
