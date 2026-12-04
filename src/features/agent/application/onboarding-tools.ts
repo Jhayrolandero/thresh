@@ -1,0 +1,76 @@
+import { tool } from "ai";
+import { z } from "zod";
+
+import { SOLANA_NETWORKS, type AccountInspection } from "@/features/treasury/domain/solana-account";
+
+import { DEVNET_HOLDINGS_LINE } from "../domain/onboarding-copy";
+import { isRefusal, type OnboardingSession } from "./onboarding-session";
+
+const LAMPORTS_PER_SOL = 1_000_000_000;
+
+/** Tool errors reach the model as data it can narrate; messages carry no URLs or keys. */
+async function safely<T>(run: () => Promise<T>): Promise<T | { error: string }> {
+  try {
+    return await run();
+  } catch {
+    return { error: "The check failed (network, timeout or rate limit). Do not guess the result." };
+  }
+}
+
+function forModel(inspection: AccountInspection) {
+  return {
+    address: inspection.address,
+    network: inspection.network,
+    kind: inspection.kind,
+    owner: inspection.owner,
+    sol: inspection.lamports / LAMPORTS_PER_SOL,
+    ...(inspection.multisig
+      ? {
+          multisig: {
+            threshold: inspection.multisig.threshold,
+            voters: inspection.multisig.voterCount,
+            members: inspection.multisig.memberCount,
+            vaultAddress: inspection.multisig.vaultAddress,
+          },
+        }
+      : {}),
+    // Already shown to the user as its own row: no get_holdings call needed.
+    ...(inspection.network === "devnet" ? { balances: `${DEVNET_HOLDINGS_LINE} (already reported; do not call get_holdings)` } : {}),
+  };
+}
+
+const addressInput = z.string().describe("A Solana address returned by extract_candidates (or a vaultAddress from an inspection).");
+const networkInput = z.enum(SOLANA_NETWORKS).describe('Use "mainnet" (it falls back to devnet by itself), or the network an inspection returned.');
+
+/** The agent's tools, bound to one session: every call becomes a step row and evidence. */
+export function createOnboardingTools(session: OnboardingSession) {
+  return {
+    extract_candidates: tool({
+      description: "Find Solana addresses and app.squads.so links in the user's message. Takes no input: it reads the message itself.",
+      inputSchema: z.object({}),
+      execute: () => safely(async () => ({ candidates: await session.extract("agent") })),
+    }),
+
+    inspect_solana_account: tool({
+      description: "Read one account on Solana (owner, executable, balance, data) and say what it is: wallet, squads_multisig (with threshold, voters and vaultAddress), token_mint, program, other_account or empty_account. On mainnet, an address with no account is also checked on devnet; the result's network says where it was found.",
+      inputSchema: z.object({ address: addressInput, network: networkInput }),
+      execute: ({ address, network }) =>
+        safely(async () => {
+          const result = await session.inspect(address, network, "agent");
+          return isRefusal(result) ? result : forModel(result);
+        }),
+    }),
+
+    squads_activity: tool({
+      description: 'Check a wallet\'s recent transactions for Squads v4. verdict "vault" means it is proven to be a Squads vault; "member" means it signs Squads votes (a person, not a vault); "none" means no Squads transactions recently; "unknown" means they could not be read.',
+      inputSchema: z.object({ address: addressInput, network: networkInput }),
+      execute: ({ address, network }) => safely(() => session.activity(address, network, "agent")),
+    }),
+
+    get_holdings: tool({
+      description: "Count and total USD value of a wallet's coins, from CoinGecko. Mainnet only: for a devnet account the inspection already reports that there are no balances, so do not call this. Use a wallet address or a multisig's vaultAddress.",
+      inputSchema: z.object({ address: addressInput }),
+      execute: ({ address }) => safely(() => session.holdings(address, "agent")),
+    }),
+  };
+}

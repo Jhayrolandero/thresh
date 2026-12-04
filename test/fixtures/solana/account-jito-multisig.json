@@ -1,0 +1,37 @@
+{
+  "recorded": "2026-12-04",
+  "source": "https://api.mainnet-beta.solana.com",
+  "method": "getAccountInfo",
+  "params": [
+    "AzYzZ7zjV6xGz1hnREFUA98f6LoTYzpDtYq8m8iGdP65",
+    {
+      "encoding": "base64",
+      "commitment": "confirmed",
+      "dataSlice": {
+        "offset": 0,
+        "length": 2048
+      }
+    }
+  ],
+  "response": {
+    "jsonrpc": "2.0",
+    "result": {
+      "context": {
+        "apiVersion": "4.4.2",
+        "slot": 477278716
+      },
+      "value": {
+        "data": [
+          "4HR5ukShT+wt0pVNbRYcumiAtkj6tEvr3GUpba0u7sjAAVmnIz0MrQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAjgAAAAAAAACMAAAAAAAAAAD/BgAAACaaNGCYLLorKJdYqlV2vkAynOVQPk1ADctPuUDjQHXwAZoiMG+61lWUQlcptB3y05iH3ld6z0XN3BLPqJwWkm+tB57d5ns93xG0fIMNO3tUK55T5FNtMAWF2Ofq6VXQgpwNB6UkNSHQdsL+JLHMLmvW68X3r5q1nS08OA1Rp5WSZU9PB8eWxfE4wBjEcWw3NMeJa/jOVg0EknNxjODfoPWR7Jr6B+Vm5u9RsgvSST2X3vhC+kWXzyUIyy9xfY0pSSqFTUfEB+Vm5u9RsgvSST2X3vhC+kWXzyUIyy9xfY0pSSqFTUfEBwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+          "base64"
+        ],
+        "executable": false,
+        "lamports": 4343040,
+        "owner": "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf",
+        "rentEpoch": 18446744073709552000,
+        "space": 496
+      }
+    },
+    "id": 1
+  }
+}

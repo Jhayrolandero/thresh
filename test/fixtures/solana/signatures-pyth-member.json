@@ -1,0 +1,72 @@
+{
+  "recorded": "2026-12-04",
+  "source": "https://api.mainnet-beta.solana.com",
+  "method": "getSignaturesForAddress",
+  "params": [
+    "3ouXHhNH6QgyxDRLmjgCddbTqYBkPSufLiLgTp2BVy2p",
+    {
+      "limit": 6,
+      "commitment": "confirmed"
+    }
+  ],
+  "response": {
+    "jsonrpc": "2.0",
+    "result": [
+      {
+        "blockTime": 1796318713,
+        "confirmationStatus": "finalized",
+        "err": null,
+        "memo": null,
+        "signature": "1dHxZwcTbRutbZgXgNCVCMQLeSz9mxTJqaVCHJiTiNHvQvvprLUSYSdf9ep297HHnBZK1KkKzhbNC9afPt9C363",
+        "slot": 477053857,
+        "transactionIndex": 366
+      },
+      {
+        "blockTime": 1796318712,
+        "confirmationStatus": "finalized",
+        "err": null,
+        "memo": null,
+        "signature": "4ziiZemZG5bLQjBhwJZWHkZx1wX6u1dc5UXA3K2PyJ3LtMHmktbRgoUtD88oVK93ZaTXCpASbxdHHVf3F9wp1vNi",
+        "slot": 477053851,
+        "transactionIndex": 260
+      },
+      {
+        "blockTime": 1794246032,
+        "confirmationStatus": "finalized",
+        "err": null,
+        "memo": null,
+        "signature": "3zh5RCBfQjaoavCyxtqNim3HX4GfiMC48PPfqYu5sVJbRMg5D8C4H27ugpiyCayLTsMJmorJTvbGpJDbL7P3HBUi",
+        "slot": 467404794,
+        "transactionIndex": 41
+      },
+      {
+        "blockTime": 1793368289,
+        "confirmationStatus": "finalized",
+        "err": null,
+        "memo": null,
+        "signature": "51xqcLTyGAuMAV139aV5hhkkrpdPLPrUJpbVa26P8CqxFsQfiVsi94F9txgSSuGCT2QXuNsHLKrBzGMFhgewp26o",
+        "slot": 463308540,
+        "transactionIndex": 80
+      },
+      {
+        "blockTime": 1793367980,
+        "confirmationStatus": "finalized",
+        "err": null,
+        "memo": null,
+        "signature": "5DanVkZWtxQs9UdNLJbzvHYK9W5agWhBMGHFw1U8WSSBaNz793EyakMMJPuLNQ1VHBQzUk3LVgbYgw92c1FCtTZt",
+        "slot": 463307093,
+        "transactionIndex": 652
+      },
+      {
+        "blockTime": 1793047866,
+        "confirmationStatus": "finalized",
+        "err": null,
+        "memo": null,
+        "signature": "2Qm4pFjY3Kge5CRKmYu1D4m7XnJZUKV7utCJ6LqE6zAcz6aHBTQPW6WV6y38VtK3dE48GWYN17xZjLXqYmxjxrYA",
+        "slot": 461805953,
+        "transactionIndex": 71
+      }
+    ],
+    "id": 1
+  }
+}

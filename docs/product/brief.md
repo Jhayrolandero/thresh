@@ -51,6 +51,7 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 - Wallet transfers: 7 days by default; `from`/`to` gives up to a 30-day window, 100 per page with a cursor (Pyth ops: 100+ transfers in 29 days). Native SOL transfers are not supported (CoinGecko docs), so SOL payments out need another source (**to confirm**: Solana RPC).
 - Wallet PnL returned empty for a real treasury: not used.
 - Fixtures: `experiments/coingecko-contract-check/`.
+- Solana JSON-RPC (`getAccountInfo`, `getSignaturesForAddress`, `getTransaction`) is now used to work out what a pasted address is (wallet, Squads multisig and its vault, token mint, program, other or empty), on mainnet and devnet; env `SOLANA_RPC_URL` / `SOLANA_DEVNET_RPC_URL`, public endpoints by default (**to confirm**).
 - Show "Data by CoinGecko API" wherever its data appears (hackathon). Computed numbers (cost to sell, what-if) are labelled "our estimate" (our choice). No mock numbers ship (hackathon: no fabricated results).
 
 ## Stack
