@@ -1,16 +1,26 @@
 import type { ReactNode } from "react";
-import { AppFooter } from "./app-footer";
-import { AppSidebar } from "./app-sidebar";
 
-/** Sidebar plus main column; every page sits inside it. */
+import { watchIntervalMs, watchIntervalPhrase } from "@/features/watch/domain/watch-interval";
+
+import { AppSidebar } from "./app-sidebar";
+import { ShellStateProvider, SidebarSlot } from "./shell-state";
+import { StatusBar } from "./status-bar";
+import { TopBar } from "./top-bar";
+
+/** Top bar, sidebar, page, status bar; every page sits inside it. */
 export function AppShell({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-h-screen">
-      <AppSidebar />
-      <main className="flex min-w-0 flex-1 flex-col">
-        <div className="flex flex-1 flex-col px-8">{children}</div>
-        <AppFooter />
-      </main>
-    </div>
+    <ShellStateProvider>
+      <div className="flex min-h-screen flex-col">
+        <TopBar />
+        <div className="flex min-h-0 flex-1 flex-wrap items-stretch">
+          <SidebarSlot>
+            <AppSidebar />
+          </SidebarSlot>
+          <main className="flex min-w-0 flex-[999_1_560px] flex-col">{children}</main>
+        </div>
+        <StatusBar pace={watchIntervalPhrase(watchIntervalMs(process.env.WATCH_INTERVAL_MS))} />
+      </div>
+    </ShellStateProvider>
   );
 }

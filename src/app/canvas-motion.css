@@ -1,0 +1,28 @@
+/* Thresh canvas dither + motion recipes (Claude Design canvas, Tokens artboard). Everything here moves and stops under prefers-reduced-motion. */
+@keyframes t-drift{to{background-position:4px 0,6px 2px}}
+@keyframes t-sweep{0%{-webkit-mask-position:0% 0;mask-position:0% 0}100%{-webkit-mask-position:-200% 0;mask-position:-200% 0}}
+.t-dither{background-image:radial-gradient(#ff5a26 0.8px,transparent 1.1px),radial-gradient(#ff5a26 0.8px,transparent 1.1px);background-size:4px 4px,4px 4px;background-position:0 0,2px 2px;-webkit-mask-image:linear-gradient(90deg,#000 0%,rgba(0,0,0,0.12) 25%,#000 50%,rgba(0,0,0,0.12) 75%,#000 100%);mask-image:linear-gradient(90deg,#000 0%,rgba(0,0,0,0.12) 25%,#000 50%,rgba(0,0,0,0.12) 75%,#000 100%);-webkit-mask-size:200% 100%;mask-size:200% 100%;animation:t-drift 1.2s steps(2) infinite,t-sweep 9s linear infinite}
+@keyframes t-pulse{0%{box-shadow:0 0 0 0 rgba(245,245,245,0.5)}100%{box-shadow:0 0 0 6px rgba(245,245,245,0)}}
+.t-live{animation:t-pulse 1.8s ease-out infinite}
+
+@keyframes t-pan{to{background-position:48px 24px,48px 24px}}
+.t-band{background-image:radial-gradient(#f5f5f5 1.4px,transparent 1.8px),radial-gradient(#f5f5f5 1.4px,transparent 1.8px);background-size:6px 6px,6px 6px;background-position:0 0,3px 3px;-webkit-mask-image:radial-gradient(ellipse 22% 60% at 30% 40%,#000 40%,transparent 70%),radial-gradient(ellipse 18% 70% at 58% 70%,#000 30%,transparent 70%),radial-gradient(ellipse 25% 55% at 85% 30%,#000 35%,transparent 72%);mask-image:radial-gradient(ellipse 22% 60% at 30% 40%,#000 40%,transparent 70%),radial-gradient(ellipse 18% 70% at 58% 70%,#000 30%,transparent 70%),radial-gradient(ellipse 25% 55% at 85% 30%,#000 35%,transparent 72%);animation:t-pan 6s linear infinite}
+.t-avatar{background-image:radial-gradient(#ff5a26 1px,transparent 1.4px),radial-gradient(#ff5a26 1px,transparent 1.4px);background-size:4px 4px,4px 4px;background-position:0 0,2px 2px;animation:t-drift 1.2s steps(2) infinite}
+@keyframes t-breathe{0%,100%{transform:scale(1);opacity:.85}50%{transform:scale(1.05);opacity:1}}
+.t-obj{position:absolute;pointer-events:none;background-size:4px 4px,4px 4px;background-position:0 0,2px 2px;animation:t-drift 1.2s steps(2) infinite,t-breathe 5s ease-in-out infinite}
+.t-obj-warm{background-image:radial-gradient(#ffb59c 0.9px,transparent 1.2px),radial-gradient(#ff5a26 0.9px,transparent 1.2px)}
+.t-obj-teal{background-image:radial-gradient(#a7e3dc 0.9px,transparent 1.2px),radial-gradient(#3fa79b 0.9px,transparent 1.2px)}
+.t-orb{-webkit-mask-image:radial-gradient(circle at 50% 50%,#000 0 38%,rgba(0,0,0,.45) 52%,transparent 68%);mask-image:radial-gradient(circle at 50% 50%,#000 0 38%,rgba(0,0,0,.45) 52%,transparent 68%)}
+.t-diamond{-webkit-mask-image:conic-gradient(from 45deg,#000 0 25%,rgba(0,0,0,.35) 0 50%,#000 0 75%,rgba(0,0,0,.35) 0);mask-image:conic-gradient(from 45deg,#000 0 25%,rgba(0,0,0,.35) 0 50%,#000 0 75%,rgba(0,0,0,.35) 0);clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%)}
+.t-ring{-webkit-mask-image:radial-gradient(circle,transparent 0 30%,#000 32% 46%,transparent 49%);mask-image:radial-gradient(circle,transparent 0 30%,#000 32% 46%,transparent 49%)}
+.t-dbar-acc{background-image:radial-gradient(#ff5a26 0.9px,transparent 1.2px),radial-gradient(#ff5a26 0.9px,transparent 1.2px),linear-gradient(rgba(255,90,38,.35),rgba(255,90,38,.35));background-size:3px 3px,3px 3px,100% 100%;background-position:0 0,1.5px 1.5px,0 0;animation:t-drift 1.2s steps(2) infinite}
+.t-dbar-ink{background-image:radial-gradient(#f5f5f5 0.9px,transparent 1.2px),radial-gradient(#f5f5f5 0.9px,transparent 1.2px);background-size:3px 3px,3px 3px;background-position:0 0,1.5px 1.5px;animation:t-drift 1.2s steps(2) infinite}
+@media (prefers-reduced-motion: reduce){.t-band,.t-avatar,.t-obj,.t-dbar-acc,.t-dbar-ink{animation:none}}
+@media (prefers-reduced-motion: reduce){.t-dither,.t-live{animation:none}}
+@media (max-width: 760px){.t-span2{grid-column:auto !important}.t-rspan2{grid-row:auto !important}}
+@keyframes t-rot{to{transform:rotate(360deg)}}.t-spin{animation:t-rot .8s linear infinite}
+@keyframes t-shim{0%{background-position:-200px 0}100%{background-position:200px 0}}
+.t-shimmer{background:linear-gradient(90deg,#181818 0,#262626 50%,#181818 100%);background-size:400px 100%;animation:t-shim 1.4s linear infinite}
+.t-shimtext{background:linear-gradient(90deg,#a1a1a1 0%,#f5f5f5 50%,#a1a1a1 100%);background-size:200px 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:t-shim 1.6s linear infinite}
+@media (prefers-reduced-motion: reduce){.t-spin,.t-shimmer,.t-shimtext{animation:none}}
+@keyframes t-blink{0%,100%{opacity:.25}50%{opacity:1}}.t-dot1{animation:t-blink 1.2s infinite}.t-dot2{animation:t-blink 1.2s .2s infinite}.t-dot3{animation:t-blink 1.2s .4s infinite}@media (prefers-reduced-motion: reduce){.t-dot1,.t-dot2,.t-dot3{animation:none}}
