@@ -36,6 +36,13 @@
       "when": 1796387772686,
       "tag": "0004_panoramic_crystal",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796388957645,
+      "tag": "0005_lame_winter_soldier",
+      "breakpoints": true
     }
   ]
 }

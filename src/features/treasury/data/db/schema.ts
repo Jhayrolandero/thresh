@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { bigint, boolean, index, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 import { RULE_AUTHORS } from "@/features/rules/domain/rule";
+import { ALERT_KINDS, TELEGRAM_STATUSES } from "@/features/watch/domain/alert";
 
 import { SOLANA_NETWORKS } from "../../domain/solana-account";
 import { WATCHABLE_KINDS } from "../../domain/watched-treasury";
@@ -104,3 +105,48 @@ export const squadDrafts = pgTable(
     uniqueIndex("squad_drafts_one_pending_per_rule").on(t.treasuryId, t.ruleId).where(sql`${t.status} = 'pending'`),
   ],
 );
+
+/**
+ * What Thresh noticed (watch feature): one row per event. dedupe_key is unique, so a tick that
+ * runs again cannot make the same alert twice. squad_draft_id is the vote drafted for a broken rule.
+ */
+export const alerts = pgTable(
+  "alerts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    treasuryId: uuid("treasury_id")
+      .notNull()
+      .references(() => treasuries.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ALERT_KINDS }).notNull(),
+    dedupeKey: text("dedupe_key").notNull(),
+    title: text("title").notNull(),
+    /** The explanation: one or two sentences, from the facts. */
+    body: text("body").notNull(),
+    facts: jsonb("facts").notNull(),
+    /** "CoinGecko · wallet transfers": where the facts came from. */
+    source: text("source").notNull(),
+    squadDraftId: uuid("squad_draft_id").references(() => squadDrafts.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    telegramMessageId: bigint("telegram_message_id", { mode: "number" }),
+    /** Where the alert is on its way to Telegram; the failed tries are counted in the value (see watch/domain/alert.ts). */
+    telegramStatus: text("telegram_status", { enum: TELEGRAM_STATUSES }).notNull().default("pending"),
+  },
+  (t) => [unique("alerts_dedupe_key_unique").on(t.dedupeKey), index("alerts_treasury_created_idx").on(t.treasuryId, t.createdAt)],
+);
+
+/** What the watch loop saw last time, per treasury: the baseline the next tick compares with. */
+export const watchState = pgTable("watch_state", {
+  treasuryId: uuid("treasury_id")
+    .primaryKey()
+    .references(() => treasuries.id, { onDelete: "cascade" }),
+  /** Key of the newest payment out seen; null until the first payment read (a baseline). */
+  lastPaymentCursor: text("last_payment_cursor"),
+  lastPaymentTime: timestamp("last_payment_time", { withTimezone: true }),
+  /** Rule id to the status the last tick saw (broken, close, ok or unknown). */
+  lastRuleStatuses: jsonb("last_rule_statuses").notNull().default(sql`'{}'::jsonb`),
+  /** When the last tick that read this treasury finished well. */
+  lastTickAt: timestamp("last_tick_at", { withTimezone: true }),
+  /** What went wrong in the last tick, in words with no secrets; null when it went well. */
+  lastError: text("last_error"),
+});
+

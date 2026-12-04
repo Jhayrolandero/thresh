@@ -1,5 +1,7 @@
 import "./dashboard.css";
 
+import { getLatestAlerts } from "@/features/watch/application/server-alerts";
+
 import type { DashboardRun } from "../../application/get-dashboard";
 import { formatUtcTime } from "./format";
 import { holdingsView } from "./holdings-view";
@@ -31,7 +33,7 @@ export function Dashboard({ run }: { run: DashboardRun }) {
         <TileSlot id="news" network={network} result={tiles.news} view={newsView} />
       </div>
       <RulesStrip address={run.address} network={network} sources={run.sources} />
-      <NoticedSection result={tiles.noticed} />
+      <NoticedSection result={tiles.noticed} alerts={getLatestAlerts({ address: run.address, network })} address={run.address} network={network} />
       <p className="text-right font-mono text-xs text-dim">Prices as of {formatUtcTime(run.fetchedAt)}</p>
     </div>
   );

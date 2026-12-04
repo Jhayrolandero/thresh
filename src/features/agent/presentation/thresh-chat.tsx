@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 
+import { MAX_CHAT_TEXT } from "../domain/chat-history";
 import { ChatComposer } from "./chat-composer";
 import { PublicTreasuryCards } from "./public-treasury-cards";
 import { QuickPromptChips } from "./quick-prompt-chips";
@@ -15,9 +16,9 @@ import { useThreshChat } from "./use-thresh-chat";
  * treasuries, chips), then the conversation with Thresh with the composer
  * pinned under it. Any text can be sent; Thresh works out what it is.
  */
-export function ThreshChat({ hero }: { hero: ReactNode }) {
+export function ThreshChat({ hero, initialDraft }: { hero: ReactNode; initialDraft?: string }) {
   const chat = useThreshChat();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft?.slice(0, MAX_CHAT_TEXT) ?? "");
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 

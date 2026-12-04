@@ -8,6 +8,7 @@ import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 import { countRules } from "../application/treasury-rules";
 import { getServerTreasuryRules } from "../application/server-rules";
 import { getDraftAvailability, getOpenDrafts } from "@/features/vote-drafts/application/server-vote-drafts";
+import { getLastCheckedAt } from "@/features/watch/application/server-alerts";
 
 import { RulesBoard, type DraftingView } from "./rules-board";
 
@@ -41,8 +42,18 @@ export async function RulesRoute({
       </Message>
     );
   }
-  const drafting = await draftingFor(rules);
-  return <RulesBoard address={address} network={network} rows={rules.rows} counts={countRules(rules.rows)} checkedAt={rules.checkedAt} drafting={drafting} />;
+  const [drafting, lastTickAt] = await Promise.all([draftingFor(rules), getLastCheckedAt({ address, network })]);
+  return (
+    <RulesBoard
+      address={address}
+      network={network}
+      rows={rules.rows}
+      counts={countRules(rules.rows)}
+      checkedAt={rules.checkedAt}
+      drafting={drafting}
+      lastTickAt={lastTickAt}
+    />
+  );
 }
 
 /** Squads votes: available only on a devnet Squads where Thresh can propose; the open ones show under their rule. */

@@ -1,0 +1,26 @@
+import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+
+import type { NewAlert } from "./alert";
+
+export const DEFAULT_APP_BASE_URL = "http://localhost:3100";
+
+/** The Alerts tab of a treasury in the app. */
+export function alertsTabUrl(baseUrl: string, address: string, network: SolanaNetwork): string {
+  const base = baseUrl.replace(/\/+$/, "");
+  return `${base}/t/${address}/alerts${network === "mainnet" ? "" : `?network=${network}`}`;
+}
+
+/**
+ * What goes to the group, as plain text (no parse mode, so nothing needs escaping):
+ * the title, the explanation, the vote (a link, or why there is none), the app
+ * link, the source line and the CoinGecko credit.
+ */
+export function telegramText(alert: Pick<NewAlert, "title" | "body" | "source" | "facts">, links: { voteUrl: string | null; alertsUrl: string }): string {
+  const lines = [alert.title, "", alert.body];
+  const vote = alert.facts.kind === "rule_broken" ? alert.facts.vote : null;
+  if (vote && vote.status !== "none" && links.voteUrl) lines.push("", `Review the draft vote: ${links.voteUrl}`);
+  else if (vote && vote.status === "none") lines.push("", `No vote was drafted: ${vote.reason}`);
+  lines.push("", `All alerts: ${links.alertsUrl}`, "", alert.source, COINGECKO_ATTRIBUTION);
+  return lines.join("\n");
+}

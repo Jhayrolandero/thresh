@@ -1,10 +1,14 @@
-import { ArrowUpRightIcon, CircleAlertIcon, DatabaseIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronRightIcon, CircleAlertIcon, DatabaseIcon } from "lucide-react";
+import Link from "next/link";
 import { Suspense } from "react";
 
 import { cn } from "@/lib/utils";
 
 import type { NoticedData, NoticedPayment } from "../../application/dashboard-tiles";
 import { AGENT_NAME } from "@/features/agent/domain/onboarding";
+import type { AlertView } from "@/features/watch/domain/alert-view";
+import { AlertTimeline } from "@/features/watch/presentation/alert-card";
+import type { SolanaNetwork } from "../../domain/solana-account";
 import { shortenAddress } from "../../domain/solana-address";
 import type { TileResult } from "../../domain/tile-result";
 import { formatAmount, formatUsd } from "./format";
@@ -13,21 +17,59 @@ import { SKEL } from "./tile-slot";
 
 const CARD = "rounded-[10px] border border-border bg-card px-[18px] py-4";
 
-/** "What Thresh noticed": the latest payments out in the 30-day window, as plain facts from the transfer data. */
-export function NoticedSection({ result }: { result: Promise<TileResult<NoticedData>> }) {
+/**
+ * "What Thresh noticed": the latest alerts the watch loop made. Until it has made one (or when the
+ * database can't be read), the latest payments out in the 30-day window, as plain facts from the transfer data.
+ */
+export function NoticedSection({
+  result,
+  alerts,
+  address,
+  network,
+}: {
+  result: Promise<TileResult<NoticedData>>;
+  alerts: Promise<AlertView[] | null>;
+  address: string;
+  network: SolanaNetwork;
+}) {
   return (
     <section className="flex flex-col" aria-labelledby="noticed-title">
       <h2 id="noticed-title" className="mb-3.5 text-base font-bold">
         What {AGENT_NAME} noticed
       </h2>
       <Suspense fallback={<NoticedSkeleton />}>
-        <ResolvedNoticed result={result} />
+        <ResolvedNoticed result={result} alerts={alerts} address={address} network={network} />
       </Suspense>
     </section>
   );
 }
 
-async function ResolvedNoticed({ result }: { result: Promise<TileResult<NoticedData>> }) {
+async function ResolvedNoticed({
+  result,
+  alerts,
+  address,
+  network,
+}: {
+  result: Promise<TileResult<NoticedData>>;
+  alerts: Promise<AlertView[] | null>;
+  address: string;
+  network: SolanaNetwork;
+}) {
+  const latest = await alerts;
+  if (latest && latest.length > 0) {
+    return (
+      <div data-tile="noticed" data-state="ok" data-source="alerts" className="flex flex-col">
+        <AlertTimeline alerts={latest} />
+        <Link
+          href={`/t/${address}/alerts${network === "mainnet" ? "" : `?network=${network}`}`}
+          className="inline-flex items-center gap-1 self-start text-[13px] font-semibold text-muted-foreground hover:text-foreground"
+        >
+          See all alerts
+          <ChevronRightIcon className="size-3.5" aria-hidden />
+        </Link>
+      </div>
+    );
+  }
   const r = await result;
   if (r.status === "error") {
     return (

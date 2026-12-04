@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+
+import { afterFailedPost, isNewAlert, isPostedToTelegram } from "@/features/watch/domain/alert";
+import { agoText } from "@/features/watch/domain/ago";
+import { toAlertView } from "@/features/watch/domain/alert-view";
+import { alertsTabUrl, telegramText } from "@/features/watch/domain/telegram-message";
+
+describe("telegram status", () => {
+  it("counts failed tries in the status, three at most", () => {
+    expect(afterFailedPost("pending")).toBe("failed_1");
+    expect(afterFailedPost("failed_1")).toBe("failed_2");
+    expect(afterFailedPost("failed_2")).toBe("failed_3");
+  });
+
+  it("does not post a rule coming back to OK", () => {
+    expect(isPostedToTelegram("rule_recovered")).toBe(false);
+    expect(isPostedToTelegram("rule_broken")).toBe(true);
+  });
+});
+
+describe("New and ago", () => {
+  it("is new for 24 hours", () => {
+    expect(isNewAlert(1000, 1000 + 24 * 3600_000 - 1)).toBe(true);
+    expect(isNewAlert(1000, 1000 + 24 * 3600_000)).toBe(false);
+  });
+
+  it("reads times as people do", () => {
+    expect(agoText(0, 59_000)).toBe("just now");
+    expect(agoText(0, 120_000)).toBe("2 min ago");
+    expect(agoText(0, 3600_000)).toBe("1 h ago");
+    expect(agoText(0, 3 * 86400_000)).toBe("3 d ago");
+    expect(agoText(5000, 0)).toBe("just now");
+  });
+});
+
+describe("telegramText", () => {
+  const alert = { title: "Rule broken: No coin above 40%", body: "SOL is 100% of the treasury.", source: "Rule check · CoinGecko data" };
+  const links = { voteUrl: "https://explorer.solana.com/tx/abc?cluster=devnet", alertsUrl: "http://localhost:3100/t/V/alerts?network=devnet" };
+
+  it("links the vote, the app, the source and the CoinGecko credit", () => {
+    const text = telegramText({ ...alert, facts: { kind: "rule_broken", ruleId: "r", ruleText: "x", now: "", detail: "", vote: { status: "drafted" } } }, links);
+    expect(text).toBe(
+      [alert.title, "", alert.body, "", `Review the draft vote: ${links.voteUrl}`, "", `All alerts: ${links.alertsUrl}`, "", alert.source, "Data by CoinGecko API"].join("\n"),
+    );
+  });
+
+  it("says why there is no vote", () => {
+    const text = telegramText({ ...alert, facts: { kind: "rule_broken", ruleId: "r", ruleText: "x", now: "", detail: "", vote: { status: "none", reason: "mainnet is read-only" } } }, { ...links, voteUrl: null });
+    expect(text).toContain("No vote was drafted: mainnet is read-only");
+    expect(text).not.toContain("Review the draft vote");
+  });
+
+  it("builds the Alerts tab link, with the network only off mainnet", () => {
+    expect(alertsTabUrl("https://app.example/", "V", "mainnet")).toBe("https://app.example/t/V/alerts");
+    expect(alertsTabUrl("http://localhost:3100", "V", "devnet")).toBe("http://localhost:3100/t/V/alerts?network=devnet");
+  });
+});
+
+describe("toAlertView", () => {
+  const base = { id: "a", kind: "rule_broken" as const, title: "t", body: "b", source: "s", createdAt: new Date(5000) };
+
+  it("links a draft vote on devnet Explorer and carries the reason when there is none", () => {
+    const withVote = toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "drafted" } }, draft: { signature: "sig", proposalPda: "pda" } });
+    expect(withVote).toMatchObject({ createdAt: 5000, voteUrl: "https://explorer.solana.com/tx/sig?cluster=devnet", voteNote: null });
+    const without = toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "none", reason: "mainnet" } }, draft: null });
+    expect(without).toMatchObject({ voteUrl: null, voteNote: "mainnet" });
+    expect(toAlertView({ ...base, kind: "payment_out", facts: { kind: "payment_out" }, draft: null }).voteNote).toBeNull();
+  });
+});
