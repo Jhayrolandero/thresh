@@ -30,13 +30,25 @@ export function formatCountdown(ms: number): string {
  * one-time code; "/link <code>" with Copy and a live countdown is the fallback.
  * A fresh code is requested when the banner opens and when the last one ran out.
  */
-export function LinkBanner({ address, network, canEdit, loggedIn }: { address: string; network: SolanaNetwork; canEdit: boolean; loggedIn: boolean }) {
+export function LinkBanner({
+  address,
+  network,
+  canEdit,
+  loggedIn,
+  checkFailed = false,
+}: {
+  address: string;
+  network: SolanaNetwork;
+  canEdit: boolean;
+  loggedIn: boolean;
+  checkFailed?: boolean;
+}) {
   // A /link code is issued to a member only (brief): others see why, and no code is asked for.
   if (!canEdit) {
     return (
       <BannerCard state="locked">
         <BannerIntro />
-        <EditLockedNote loggedIn={loggedIn} />
+        <EditLockedNote loggedIn={loggedIn} checkFailed={checkFailed} />
       </BannerCard>
     );
   }

@@ -46,6 +46,8 @@ export type BoardProps = {
   /** The visitor may change this treasury (a member of its Squad): otherwise no Add, no row menu. */
   canEdit: boolean;
   loggedIn: boolean;
+  /** Membership could not be read on chain: the note says so. */
+  checkFailed?: boolean;
 };
 
 /**
@@ -53,7 +55,7 @@ export type BoardProps = {
  * one row per rule with its live status, and "+ Add a rule" in the member's
  * own words. Rules are checked when the page opens, and by the watch loop at its pace.
  */
-export function RulesBoard({ address, network, rows, counts, checkedAt, drafting, lastTickAt, pace, canEdit, loggedIn }: BoardProps) {
+export function RulesBoard({ address, network, rows, counts, checkedAt, drafting, lastTickAt, pace, canEdit, loggedIn, checkFailed }: BoardProps) {
   const [status, setStatus] = useState<StatusFilter>("all");
   const [family, setFamily] = useState<Family | "all">("all");
   const [adding, setAdding] = useState(false);
@@ -77,7 +79,7 @@ export function RulesBoard({ address, network, rows, counts, checkedAt, drafting
             Add a rule
           </button>
         ) : (
-          <EditLockedNote loggedIn={loggedIn} />
+          <EditLockedNote loggedIn={loggedIn} checkFailed={checkFailed} />
         )}
       </div>
       <CheckedTick at={lastTickAt} className="-mt-3 font-mono text-xs text-dim" />

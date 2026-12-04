@@ -32,7 +32,8 @@ export function signMessage(keypair: Keypair, message: Uint8Array): Uint8Array {
   return new Uint8Array(sign(null, Buffer.from(message), key));
 }
 
-export type TestWallet = { current: Keypair };
+/** current: the key the page connects and signs with. decline: the wallet refuses to sign (after signDelayMs), like a user pressing Cancel. */
+export type TestWallet = { current: Keypair; decline?: boolean; signDelayMs?: number };
 
 /**
  * Runs in the page: the Wallet Standard handshake, with signing handed to Node. Kept as plain
@@ -79,7 +80,11 @@ const REGISTER_IN_PAGE = `(() => {
 
 export async function installTestWallet(context: BrowserContext, wallet: TestWallet): Promise<void> {
   await context.exposeFunction("__e2eAccount", () => ({ address: wallet.current.publicKey.toBase58(), publicKey: Array.from(wallet.current.publicKey.toBytes()) }));
-  await context.exposeFunction("__e2eSign", (message: number[]) => Array.from(signMessage(wallet.current, Uint8Array.from(message))));
+  await context.exposeFunction("__e2eSign", async (message: number[]) => {
+    if (wallet.signDelayMs) await new Promise((resolve) => setTimeout(resolve, wallet.signDelayMs));
+    if (wallet.decline) throw new Error("User rejected the request.");
+    return Array.from(signMessage(wallet.current, Uint8Array.from(message)));
+  });
   await context.addInitScript({ content: REGISTER_IN_PAGE });
 }
 

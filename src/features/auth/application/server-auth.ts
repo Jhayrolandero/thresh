@@ -83,10 +83,18 @@ export async function checkEditRights(target: Target, asWatched?: Omit<EditableT
 
 /** For pages: whether to show edit controls. A failed chain read hides them (the action would say why). */
 export async function canEditWatched(wallet: string | null, treasury: EditableTreasury): Promise<boolean> {
-  if (!wallet) return false;
+  return (await editAccess(wallet, treasury)).canEdit;
+}
+
+/**
+ * For pages: whether to show edit controls, and whether the chain could not be read (then the page
+ * says so instead of telling a member to log in with a member wallet).
+ */
+export async function editAccess(wallet: string | null, treasury: EditableTreasury): Promise<{ canEdit: boolean; checkFailed: boolean }> {
+  if (!wallet) return { canEdit: false, checkFailed: false };
   try {
-    return await editRights.canEdit(wallet, treasury);
+    return { canEdit: await editRights.canEdit(wallet, treasury), checkFailed: false };
   } catch {
-    return false;
+    return { canEdit: false, checkFailed: true };
   }
 }

@@ -7,7 +7,7 @@ import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 
 import { countRules } from "../application/treasury-rules";
 import { getServerTreasuryRules } from "../application/server-rules";
-import { canEditWatched, readServerSession } from "@/features/auth/application/server-auth";
+import { editAccess, readServerSession } from "@/features/auth/application/server-auth";
 import { getDraftAvailability, getOpenDrafts } from "@/features/vote-drafts/application/server-vote-drafts";
 import { getLastCheckedAt } from "@/features/watch/application/server-alerts";
 import { watchIntervalMs, watchIntervalPhrase } from "@/features/watch/domain/watch-interval";
@@ -45,10 +45,10 @@ export async function RulesRoute({
     );
   }
   const session = await readServerSession();
-  const [drafting, lastTickAt, canEdit] = await Promise.all([
+  const [drafting, lastTickAt, access] = await Promise.all([
     draftingFor(rules),
     getLastCheckedAt({ address, network }),
-    canEditWatched(session?.wallet ?? null, rules.treasury),
+    editAccess(session?.wallet ?? null, rules.treasury),
   ]);
   return (
     <RulesBoard
@@ -60,7 +60,8 @@ export async function RulesRoute({
       drafting={drafting}
       lastTickAt={lastTickAt}
       pace={watchIntervalPhrase(watchIntervalMs(process.env.WATCH_INTERVAL_MS))}
-      canEdit={canEdit}
+      canEdit={access.canEdit}
+      checkFailed={access.checkFailed}
       loggedIn={session !== null}
     />
   );

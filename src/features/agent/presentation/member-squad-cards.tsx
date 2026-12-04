@@ -70,7 +70,13 @@ function SquadCard({ squad, checked, onPick }: { squad: ChatSquad; checked: bool
       <span className="flex items-center gap-2.5">
         <span className="t-avatar block size-8 shrink-0 border border-primary/45" aria-hidden />
         <span className="flex min-w-0 flex-col">
-          <span className="truncate font-semibold">{name}</span>
+          <span className="line-clamp-2 font-semibold break-words">
+            {squad.label ?? (
+              <>
+                Squad <span className="whitespace-nowrap">{shortenAddress(squad.multisig)}</span>
+              </>
+            )}
+          </span>
           <span className="font-mono text-[11.5px] text-dim">
             {shortenAddress(squad.vault)} · {squad.network}
           </span>

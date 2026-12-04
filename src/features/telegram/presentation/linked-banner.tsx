@@ -22,6 +22,7 @@ export function LinkedBanner({
   botUsername,
   canEdit,
   loggedIn,
+  checkFailed = false,
 }: {
   address: string;
   network: SolanaNetwork;
@@ -30,6 +31,7 @@ export function LinkedBanner({
   /** Unlink is a change: a member of the treasury's Squad only. */
   canEdit: boolean;
   loggedIn: boolean;
+  checkFailed?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -67,7 +69,7 @@ export function LinkedBanner({
             </button>
           </div>
         ) : (
-          <EditLockedNote loggedIn={loggedIn} />
+          <EditLockedNote loggedIn={loggedIn} checkFailed={checkFailed} />
         )}
       </div>
     </BannerCard>

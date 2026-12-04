@@ -2,7 +2,9 @@
  * End-to-end check of wallet login and edit rights in headless Chrome (the system Chrome, driven
  * by playwright-core), against a running dev server, the real database and devnet:
  *   1. logged out, "find my squads": Thresh says to connect, with the Connect button inline
- *   2. that button opens the Connect wallet dialog; picking the test wallet signs the sign-in
+ *   2. that button opens the Connect wallet dialog; picking the test wallet moves to "Sign in with
+ *      E2E Wallet" (waiting for the signature). The wallet declines first: the error shows, Back
+ *      returns to the list; picked again and declined again, then Try again signs the sign-in
  *      message for real (ed25519, the e2e member key from .keys/e2e-member.json) and logs in
  *   3. the question runs again: Thresh finds the Squads the wallet is a member of and shows the
  *      card for the devnet test Squad (E2E_SQUAD_MULTISIG, made by pnpm e2e:squad-setup)
@@ -92,7 +94,7 @@ async function main() {
     page.on("pageerror", (error) => pageErrors.push(error.name));
 
     await loggedOutAsk(page);
-    await connect(page, member.publicKey.toBase58());
+    await connect(page, wallet);
     await squadCard(page, multisig);
     await watch(page, multisig);
     await editRule(page);
@@ -123,16 +125,37 @@ async function loggedOutAsk(page: Page) {
   await shot(page, "1-logged-out-connect");
 }
 
-/** The inline Connect opens the dialog; the test wallet signs the sign-in message. */
-async function connect(page: Page, address: string) {
+/** The inline Connect opens the dialog; the wallet declines (Back, then Try again), then signs the sign-in message. */
+async function connect(page: Page, wallet: TestWallet) {
+  const address = wallet.current.publicKey.toBase58();
   const inline = answers(page).first().locator("xpath=..").getByRole("button", { name: "Connect wallet" });
   await inline.click();
-  const dialog = page.getByRole("dialog", { name: "Connect a wallet" });
-  await dialog.waitFor();
-  const option = dialog.getByRole("radio", { name: new RegExp(TEST_WALLET_NAME) });
+  const choose = page.getByRole("dialog", { name: "Connect a wallet" });
+  const sign = page.getByRole("dialog", { name: "Sign a message" });
+  const option = choose.getByRole("radio", { name: new RegExp(TEST_WALLET_NAME) });
   await option.waitFor({ timeout: 10_000 });
   await shot(page, "2-connect-dialog");
+
+  wallet.decline = true;
+  wallet.signDelayMs = 2500;
   await option.click();
+  await sign.getByText("Waiting for your signature.").waitFor({ timeout: 5000 });
+  const heading = (await sign.getByRole("heading").innerText()).trim();
+  if (heading !== `Sign in with ${TEST_WALLET_NAME}`) fail(`sign: the heading is "${heading}"`);
+  await shot(page, "2b-waiting-for-signature");
+  const error = sign.locator("[data-login-error]");
+  await error.waitFor({ timeout: 10_000 });
+  console.log(`ok  declined: "${(await error.innerText()).trim()}"`);
+  await shot(page, "2c-declined");
+  await sign.getByRole("button", { name: "Back" }).click();
+  await option.waitFor({ timeout: 5000 });
+  console.log("ok  Back returns to the wallet list");
+
+  wallet.signDelayMs = 0;
+  await option.click();
+  await sign.locator("[data-login-error]").waitFor({ timeout: 10_000 });
+  wallet.decline = false;
+  await sign.getByRole("button", { name: "Try again" }).click();
   await page.getByRole("dialog").waitFor({ state: "detached", timeout: 30_000 });
   const chip = page.getByLabel(`Logged in as ${address}`);
   await chip.waitFor({ timeout: PAGE_TIMEOUT_MS });
