@@ -13,9 +13,12 @@
     "ai:smoke": "tsx --conditions=react-server scripts/ai-smoke.ts",
     "cg:smoke": "tsx --conditions=react-server scripts/coingecko-smoke.ts",
     "agent:eval": "tsx --conditions=react-server scripts/agent-eval.ts",
+    "bot": "tsx --conditions=react-server scripts/telegram-bot.ts",
+    "telegram:check": "tsx --conditions=react-server scripts/telegram-check.ts",
     "e2e:onboard": "tsx scripts/e2e-onboard.ts",
     "e2e:dashboard": "tsx scripts/e2e-dashboard.ts",
-    "e2e:rules": "tsx scripts/e2e-rules.ts"
+    "e2e:rules": "tsx scripts/e2e-rules.ts",
+    "e2e:telegram": "tsx --conditions=react-server scripts/e2e-telegram.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.113",
@@ -27,6 +30,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.4",
+    "grammy": "^1.48.0",
     "lucide-react": "^1.86.0",
     "next": "16.5.0",
     "react": "19.3.1",
