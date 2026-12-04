@@ -87,8 +87,13 @@ describe("rules on the database (in-process Postgres, real migration files)", ()
 
     it("saves the treasury with the default label and the ticked rules", async () => {
       const { treasury, added } = await watch([CAP, NEW_PAYEE]);
-      expect(treasury).toMatchObject({ address: WALLET, kind: "squads_vault", multisigAddress: OTHER, label: "Treasury GAdn…bJA2" });
+      expect(treasury).toMatchObject({ address: WALLET, kind: "squads_vault", multisigAddress: OTHER, label: "Pyth operations" });
       expect(added.map((r) => r.text)).toEqual([CAP.text, NEW_PAYEE.text]);
+    });
+
+    it("an address that is not a known public treasury gets the generic label", async () => {
+      const { treasury } = await startWatching(deps, { ...target, address: OTHER, kind: "wallet", multisigAddress: null, rules: [] });
+      expect(treasury.label).toBe("Treasury 3dnr…LTzc");
     });
 
     it("watching again keeps the label and adds only rules it does not have", async () => {

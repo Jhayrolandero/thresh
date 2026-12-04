@@ -1,15 +1,30 @@
 import { describe, expect, it } from "vitest";
 
 import { chartPaths } from "@/features/treasury/presentation/dashboard/chart-path";
-import { formatAmount, formatPct, formatUsd, formatUtcTime } from "@/features/treasury/presentation/dashboard/format";
+import { approxUsd, formatAmount, formatPct, formatUsd, formatUtcTime } from "@/features/treasury/presentation/dashboard/format";
 
 describe("formatUsd", () => {
-  it("rounds to dollars from 1,000, cents from 1, and keeps two significant digits below", () => {
+  it("rounds to dollars from 1,000, cents from 1, and says \"under $0.01\" below a cent", () => {
     expect(formatUsd(3338264.574)).toBe("$3,338,265");
     expect(formatUsd(999.5)).toBe("$999.50");
     expect(formatUsd(0.67)).toBe("$0.67");
-    expect(formatUsd(0.0042)).toBe("$0.0042");
+    expect(formatUsd(0.0042)).toBe("under $0.01");
     expect(formatUsd(0)).toBe("$0");
+  });
+
+  it("never writes scientific notation for a tiny amount (seen: $7.9e-10 on Cost to sell)", () => {
+    expect(formatUsd(7.9e-10)).toBe("under $0.01");
+    expect(formatUsd(Number.MIN_VALUE)).toBe("under $0.01");
+    expect(formatUsd(0.01)).toBe("$0.01");
+    expect(formatUsd(-3e-9)).toBe("$0");
+    expect(formatUsd(-12.4)).toBe("-$12.40");
+  });
+
+  it("approxUsd does not say 'about under'", () => {
+    expect(approxUsd(12.4)).toBe("about $12.40");
+    expect(approxUsd(7.9e-10)).toBe("under $0.01");
+    expect(approxUsd(7.9e-10, { capital: true })).toBe("Under $0.01");
+    expect(approxUsd(40, { capital: true })).toBe("About $40.00");
   });
 });
 

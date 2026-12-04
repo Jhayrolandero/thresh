@@ -3,6 +3,8 @@ import type { UIMessage } from "ai";
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
 import type { VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
 
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 
 /**
@@ -16,6 +18,8 @@ export type OnboardDataParts = {
   rules: OnboardRules;
   /** Squads votes drafted (or found open) this turn. */
   votes: ChatVoteCard[];
+  /** Treasuries renamed this turn: the page refreshes its sidebar and header. */
+  renamed: { label: string; networks: SolanaNetwork[] }[];
 };
 
 export type ChatVoteCard = { status: "drafted" | "already_open"; draft: VoteDraft };

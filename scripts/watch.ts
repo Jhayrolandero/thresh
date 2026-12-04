@@ -12,16 +12,15 @@ import { config } from "dotenv";
 
 import type { TreasuryResult } from "@/features/watch/application/process-treasury";
 import { runServerWatchTick } from "@/features/watch/application/server-watch";
+import { watchIntervalMs } from "@/features/watch/domain/watch-interval";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 
 config({ quiet: true });
 
-const DEFAULT_INTERVAL_MS = 300_000;
 const once = process.argv.includes("--once");
 
 function intervalMs(): number {
-  const value = Number(process.env.WATCH_INTERVAL_MS);
-  return Number.isFinite(value) && value >= 1000 ? value : DEFAULT_INTERVAL_MS;
+  return watchIntervalMs(process.env.WATCH_INTERVAL_MS);
 }
 
 const stamp = () => new Date().toISOString().slice(11, 19);

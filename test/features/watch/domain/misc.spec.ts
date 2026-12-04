@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { afterFailedPost, isNewAlert, isPostedToTelegram } from "@/features/watch/domain/alert";
 import { agoText } from "@/features/watch/domain/ago";
 import { toAlertView } from "@/features/watch/domain/alert-view";
+import { usd } from "@/features/watch/domain/format-facts";
 import { alertsTabUrl, telegramText } from "@/features/watch/domain/telegram-message";
 
 describe("telegram status", () => {
@@ -76,5 +77,21 @@ describe("toAlertView", () => {
     const withVote = toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "drafted" } }, draft: { signature: "sig", proposalPda: "pda" } }, "mainnet");
     expect(withVote).toMatchObject({ voteUrl: "https://explorer.solana.com/tx/sig", voteWarning: "mainnet · approving trades real funds inside the vault" });
     expect(toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "none", reason: "x" } }, draft: null }, "mainnet").voteWarning).toBeNull();
+  });
+});
+
+describe("usd in alert text", () => {
+  it("reads a tiny positive amount as under $0.01, never in scientific notation", () => {
+    expect(usd(7.9e-10)).toBe("under $0.01");
+    expect(usd(0.0042)).toBe("under $0.01");
+    expect(usd(7.9e-10)).not.toMatch(/e-/);
+  });
+
+  it("keeps whole dollars, cents and two significant digits down to a cent", () => {
+    expect(usd(3_338_265.4)).toBe("$3,338,265");
+    expect(usd(12.4)).toBe("$12.40");
+    expect(usd(0.42)).toBe("$0.42");
+    expect(usd(0.0153)).toBe("$0.015");
+    expect(usd(0)).toBe("$0");
   });
 });

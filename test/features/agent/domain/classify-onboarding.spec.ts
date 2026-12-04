@@ -13,6 +13,18 @@ function seen(address: string, network: SolanaNetwork, kind: AccountKind): Accou
   return { address, network, kind, owner: null, executable: false, lamports: 0, dataLength: 0 };
 }
 
+describe("Thresh's own wallet", () => {
+  it("is thresh_wallet from the address alone, with no inspection and no undecided state", () => {
+    const evidence = { candidates: candidates(A), inspections: [], own: new Set([A]) };
+    expect(classifyOnboarding(evidence)).toEqual({ kind: "thresh_wallet", address: A, network: "mainnet" });
+  });
+
+  it("is never preferred over a watchable address next to it", () => {
+    const evidence = { candidates: candidates(A, B), inspections: [seen(B, "mainnet", "wallet")], own: new Set([A]) };
+    expect(classifyOnboarding(evidence)).toMatchObject({ kind: "wallet", address: B });
+  });
+});
+
 describe("classifyOnboarding", () => {
   it("empty on both networks: empty_account, and no claim that it is on devnet", () => {
     const evidence = { candidates: candidates(A), inspections: [seen(A, "mainnet", "empty_account"), seen(A, "devnet", "empty_account")] };

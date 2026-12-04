@@ -1,6 +1,8 @@
 import "server-only";
 
-import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+import { PublicKey } from "@solana/web3.js";
+
+import { SOLANA_NETWORKS, type SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 
 type Env = Record<string, string | undefined>;
@@ -17,7 +19,8 @@ export const PROPOSER_SECRET_VARS: Record<SolanaNetwork, string> = {
 /**
  * The proposer's 64-byte secret key for a network, as a JSON byte array
  * (THRESH_PROPOSER_SECRET on devnet, THRESH_MAINNET_PROPOSER_SECRET on
- * mainnet). This is the only module that reads them. Never log them, never
+ * mainnet). This is the only module that reads them (Thresh's wallet
+ * addresses come from here too, see readProposerAddresses). Never log them, never
  * put them in an error message (the errors here name the variable, not the value).
  */
 export function readProposerSecret(network: SolanaNetwork = "devnet", env: Env = process.env): Uint8Array | null {
@@ -34,6 +37,24 @@ export function readProposerSecret(network: SolanaNetwork = "devnet", env: Env =
     throw new Error(`${name} must be a JSON array of 64 bytes`);
   }
   return Uint8Array.from(bytes as number[]);
+}
+
+/**
+ * The public addresses of Thresh's proposer keys on every network, derived
+ * from the same secrets. A missing or malformed secret is skipped, never
+ * reported: no secret, and no error about one, leaves this function.
+ */
+export function readProposerAddresses(env: Env = process.env): Set<string> {
+  const addresses = new Set<string>();
+  for (const network of SOLANA_NETWORKS) {
+    try {
+      const secret = readProposerSecret(network, env);
+      if (secret) addresses.add(new PublicKey(secret.slice(32)).toBase58());
+    } catch {
+      continue;
+    }
+  }
+  return addresses;
 }
 
 /** DEMO_SQUADS_MULTISIG: the devnet demo multisig the draft-check drafts on. */
