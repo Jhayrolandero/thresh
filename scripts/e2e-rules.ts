@@ -1,11 +1,13 @@
 /**
  * End-to-end check of rules in headless Chrome (the system Chrome, driven by
  * playwright-core), against a running dev server and the real database:
- *   1. onboard the Pyth ops vault: rule cards appear under Thresh's answer
- *   2. untick one card, "Start watching with N rules" -> /t/<address>
+ *   1. onboard the Pyth ops vault with a rule in the message: rule cards appear
+ *      under Thresh's answer, the member's own rule first ("from your message")
+ *   2. untick one starter card, "Start watching with N rules" -> /t/<address>
  *   3. the sidebar lists the treasury (current one highlighted)
  *   4. the Rules tab lists exactly the ticked rules, each with a status
- *   5. "+ Add a rule" in free text: Thresh shows "I'll check that …", Save adds the row
+ *   5. "+ Add a rule" in free text: a rule needing data Thresh doesn't read is
+ *      explained, not saved; a supported one shows "I'll check that …", Save adds the row
  *   6. turn one rule off, delete another
  * Finally removes the test treasury (its rules go with it), so the real
  * database stays clean. Refuses to run when the Pyth ops vault is already
@@ -35,6 +37,10 @@ const PAGE_TIMEOUT_MS = 90_000;
 const COMPILE_TIMEOUT_MS = 60_000;
 const SETTLE_MS = 700;
 const ADDED_RULE = "flag any payment over $50,000";
+const UNSUPPORTED_RULE = "tell us when whales sell BONK";
+const MESSAGE_RULE = "we care about any coin dropping 15% in a day";
+/** The member's rule, as the check it must compile to (the model may write > or >=). */
+const MESSAGE_PREVIEW = /^I'll check that every coin's 24h price change stays (at or )?above −15%\.$/;
 
 const args = process.argv.slice(2);
 const baseUrl = args.find((a) => !a.startsWith("--"));
@@ -86,11 +92,11 @@ async function main() {
   console.log("e2e:rules passed");
 }
 
-/** Home page -> Pyth ops -> rule cards -> untick one -> Start watching. Returns the rules kept. */
+/** Home page -> Pyth ops + a rule -> rule cards -> untick a starter -> Start watching. Returns the rules kept. */
 async function onboard(page: Page): Promise<string[]> {
   await page.goto(new URL("/", baseUrl).href, { waitUntil: "networkidle" });
   const composer = page.getByLabel("Message Thresh");
-  await composer.fill(PYTH_OPS_VAULT);
+  await composer.fill(`watch ${PYTH_OPS_VAULT}, ${MESSAGE_RULE}`);
   await composer.press("Enter");
   const cards = page.locator("[data-rule-card]");
   await cards.first().waitFor({ timeout: CARDS_TIMEOUT_MS });
@@ -101,10 +107,17 @@ async function onboard(page: Page): Promise<string[]> {
   const ticked = await Promise.all(Array.from({ length: count }, (_, i) => boxes.nth(i).getAttribute("aria-checked")));
   console.log(`ok  onboard: ${count} cards: ${names.map((n, i) => `${ticked[i] === "true" ? "[x]" : "[ ]"} ${n}`).join(" | ")}`);
   if (!(await page.getByText("Data by CoinGecko API", { exact: false }).count())) fail("onboard: no CoinGecko attribution");
+  const own = cards.first();
+  if ((await own.getAttribute("data-from-message")) === null) fail("onboard: the first card is not the member's own rule");
+  if (ticked[0] !== "true") fail("onboard: the member's own rule is not ticked");
+  const ownPreview = (await own.innerText()).split("\n").find((line) => line.startsWith("I'll check"));
+  if (!ownPreview || !MESSAGE_PREVIEW.test(ownPreview)) fail(`onboard: own rule previews "${ownPreview ?? "nothing"}"`);
+  console.log(`ok  onboard: own rule "${names[0]}" from your message: ${ownPreview}`);
   await shot(page, "1-onboard-rule-cards");
 
-  const first = names.findIndex((_, i) => ticked[i] === "true");
-  if (first < 0) fail("onboard: no card is ticked");
+  const fromMessage = await cards.evaluateAll((els) => els.map((el) => el.hasAttribute("data-from-message")));
+  const first = names.findIndex((_, i) => ticked[i] === "true" && !fromMessage[i]);
+  if (first < 0) fail("onboard: no starter card is ticked");
   await boxes.nth(first).click();
   const kept = names.filter((n, i): n is string => n !== null && ticked[i] === "true" && i !== first);
   const start = page.getByRole("button", { name: `Start watching with ${kept.length} rule${kept.length === 1 ? "" : "s"}` });
@@ -145,9 +158,22 @@ async function rulesTab(page: Page, kept: string[]) {
 async function addRule(page: Page) {
   const before = (await ruleTexts(page)).length;
   await page.getByRole("button", { name: "Add a rule" }).click();
-  await page.getByLabel("Describe the rule in your own words").fill(ADDED_RULE);
-  await page.getByRole("button", { name: "Check this rule" }).click();
+  const words = page.getByLabel("Describe the rule in your own words");
   const result = page.locator("[data-compile-status]");
+
+  await words.fill(UNSUPPORTED_RULE);
+  await page.getByRole("button", { name: "Check this rule" }).click();
+  await result.waitFor({ timeout: COMPILE_TIMEOUT_MS });
+  const unsupported = await result.getAttribute("data-compile-status");
+  const reason = (await page.locator("[data-reason]").innerText().catch(() => "")).trim();
+  if (unsupported !== "unsupported" || reason.length < 20) fail(`add: "${UNSUPPORTED_RULE}" gave ${unsupported}: "${reason}"`);
+  if (await page.getByRole("button", { name: "Save" }).count()) fail("add: an unsupported rule can be saved");
+  console.log(`ok  add: unsupported explained: ${reason}`);
+  await page.getByRole("button", { name: "Edit" }).click();
+  await result.waitFor({ state: "detached", timeout: 5000 });
+
+  await words.fill(ADDED_RULE);
+  await page.getByRole("button", { name: "Check this rule" }).click();
   await result.waitFor({ timeout: COMPILE_TIMEOUT_MS });
   const status = await result.getAttribute("data-compile-status");
   if (status !== "compiled") fail(`add: Thresh did not compile "${ADDED_RULE}" (${status}: ${await result.innerText()})`);
