@@ -108,7 +108,9 @@ async function check(page: Page, target: Target, failures: string[]) {
     console.log(`  ${state?.padEnd(11)} ${id}: ${text.slice(0, 110)}`);
     if (state === "error") problems.push(`${id}: error state: ${text.slice(0, 160)}`);
     else if (state === "loading" || state === null) problems.push(`${id}: still ${state ?? "without a state"}`);
-    if (target.unavailable?.includes(id) && state !== "unavailable") problems.push(`${id}: expected unavailable, got ${state}`);
+    // "What Thresh noticed" lists the watch loop's alerts once it has made some, even where payments are unavailable (devnet).
+    const showsAlerts = id === "noticed" && state === "ok" && (await tile(page, id).locator("[data-alert-card]").count()) > 0;
+    if (target.unavailable?.includes(id) && state !== "unavailable" && !showsAlerts) problems.push(`${id}: expected unavailable, got ${state}`);
     if (target.numbers?.includes(id) && (state !== "ok" || !/\d/.test(text))) problems.push(`${id}: expected numbers, got ${state}`);
   }
 

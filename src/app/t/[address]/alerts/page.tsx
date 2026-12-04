@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 
-import { EmptyState } from "@/features/shell/presentation/empty-state";
 import { TelegramBannerRoute, TelegramBannerSkeleton } from "@/features/telegram/presentation/telegram-banner-route";
+import { AlertsRoute, AlertsSkeleton } from "@/features/watch/presentation/alerts-route";
 
 export default function AlertsPage({ params, searchParams }: PageProps<"/t/[address]/alerts">) {
   return (
@@ -9,7 +9,9 @@ export default function AlertsPage({ params, searchParams }: PageProps<"/t/[addr
       <Suspense fallback={<TelegramBannerSkeleton />}>
         <TelegramBannerRoute params={params} searchParams={searchParams} />
       </Suspense>
-      <EmptyState />
+      <Suspense fallback={<AlertsSkeleton />}>
+        <AlertsRoute params={params} searchParams={searchParams} />
+      </Suspense>
     </div>
   );
 }

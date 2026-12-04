@@ -2,6 +2,8 @@ import type { PriceByToken } from "./money-flow";
 import type { Transfer } from "./transfer";
 
 export type PaymentOut = {
+  /** The transfer's own id: one transaction can carry several transfers. */
+  transferId: string;
   txHash: string;
   /** ISO 8601 UTC. */
   at: string;
@@ -44,6 +46,7 @@ export function latestPaymentsOut(
     seen.add(t.toAddress);
     const price = prices.get(t.tokenAddress);
     return {
+      transferId: t.id,
       txHash: t.txHash,
       at: t.blockTimestamp,
       amount: t.amount,

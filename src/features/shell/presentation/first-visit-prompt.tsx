@@ -1,9 +1,10 @@
 import { ThreshChat } from "@/features/agent/presentation/thresh-chat";
 import { LogoMark } from "./logo-mark";
 
-export function FirstVisitPrompt() {
+export function FirstVisitPrompt({ initialDraft }: { initialDraft?: string }) {
   return (
     <ThreshChat
+      initialDraft={initialDraft}
       hero={
         <div className="flex flex-col items-center gap-3.5 text-center">
           <span className="grid size-11 place-items-center rounded-[7px] bg-primary">
