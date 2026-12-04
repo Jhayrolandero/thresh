@@ -46,6 +46,18 @@ describe("number grounding", () => {
     expect(ungroundedInText("Sent to 9xQeW…2abc.", payment)).toEqual([]);
   });
 
+  it("does not let the digits of a timestamp or an id make a number grounded", () => {
+    // payment.at is 2026-12-04T10:00:00Z: 12, 4, 10 and 2026 are in it, but the note never says them.
+    expect(ungroundedInText("That is 12% of the treasury.", payment)).toEqual([12]);
+    expect(ungroundedInText("It happened at 10.", payment)).toEqual([10]);
+    const withIds: PaymentFacts = { ...payment, transferId: "solana_475823048_253nV1_77_1_out", txHash: "5Kq9", toAddress: "AAAA88BBBB" };
+    expect(ungroundedInText("77 USDC went out.", withIds)).toEqual([77]);
+    expect(ungroundedInText("Block 475823048 saw it.", withIds)).toEqual([475823048]);
+    const ruleWithId: RuleFacts = { ...rule, ruleId: "938991d5-428-9999-aaaa" };
+    expect(ungroundedInText("It is 428 now.", ruleWithId)).toEqual([428]);
+    expect(ungroundedInText("It is 9999 now.", ruleWithId)).toEqual([9999]);
+  });
+
   it("takes numbers from the headlines in the facts", () => {
     expect(ungroundedInText("News says the upgrade shipped 3 weeks early.", price)).toEqual([]);
     expect(ungroundedInText("News says the upgrade shipped 4 weeks early.", price)).toEqual([4]);

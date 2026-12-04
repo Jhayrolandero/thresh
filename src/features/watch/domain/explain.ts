@@ -33,7 +33,19 @@ function ruleSentence(f: RuleFacts): string {
   return f.detail;
 }
 
-/** The numbers a text may use: everything in the facts, as written there (and the plain values behind formatted ones). */
+/** Facts that are identifiers or machine times, not something the note says: their digits must not make a number "grounded". */
+const NOT_FOR_NARRATION = new Set(["at", "transferId", "txHash", "toAddress", "ruleId", "vote"]);
+
+/**
+ * The facts the model is shown, and the only ones a number in its text may come from. Ids, times and
+ * the vote are left out: the vote is stated by the card and the message, and the digits of a
+ * timestamp or an id must not let a made-up number through.
+ */
+export function narrationFacts(facts: AlertFacts): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(facts).filter(([key]) => !NOT_FOR_NARRATION.has(key)));
+}
+
+/** The numbers a text may use: everything the model is shown, as written there (and the plain values behind formatted ones). */
 export function allowedNumbers(facts: AlertFacts): number[] {
   const found: number[] = [];
   const walk = (value: unknown) => {
@@ -42,7 +54,7 @@ export function allowedNumbers(facts: AlertFacts): number[] {
     else if (Array.isArray(value)) value.forEach(walk);
     else if (value && typeof value === "object") Object.values(value).forEach(walk);
   };
-  walk(facts);
+  walk(narrationFacts(facts));
   return found;
 }
 
@@ -67,5 +79,5 @@ Write 1 or 2 plain sentences from the facts only. Use numbers exactly as they ar
 
 /** The prompt's user turn: the facts as JSON, and what the alert is about. */
 export function explainPrompt(draft: Pick<AlertDraft, "title" | "facts">): string {
-  return `Alert: ${draft.title}\nFacts (JSON):\n${JSON.stringify(draft.facts)}`;
+  return `Alert: ${draft.title}\nFacts (JSON):\n${JSON.stringify(narrationFacts(draft.facts))}`;
 }

@@ -182,6 +182,7 @@ describe("explaining alerts", () => {
       facts: { kind: "rule_broken", ruleId: "r", ruleText: "x", now: "SOL 55%", detail: "SOL's share is 55%, past the 40% limit.", vote: { status: "none", reason: "No vote because of 99 things" } },
     });
     expect(seen[0]).not.toContain("99 things");
+    expect(seen[0]).not.toContain("ruleId");
   });
 });
 
