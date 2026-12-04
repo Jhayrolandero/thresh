@@ -1,0 +1,27 @@
+/** Squads v4 permission bits (state/multisig.rs): Initiate 1, Vote 2, Execute 4. */
+const INITIATE = 1;
+const VOTE = 2;
+const EXECUTE = 4;
+
+export type Member = { key: string; permissions: number };
+
+export type ProposerCheck = { ok: true } | { ok: false; reason: string };
+
+/** The menu's line where Thresh can't propose (brief, 2026-12-04). */
+export const CANNOT_PROPOSE_LINE = "Thresh can only draft votes on a Squads where it's a member with Propose permission";
+export const MAINNET_READ_ONLY_LINE = "mainnet: read-only";
+
+/**
+ * Thresh may draft only as a member that can propose and nothing more: with
+ * Initiate, and without Vote or Execute, so it can never approve or execute
+ * what it drafts. Anything else is refused with the reason.
+ */
+export function checkProposer(members: readonly Member[], proposer: string): ProposerCheck {
+  const member = members.find((m) => m.key === proposer);
+  if (!member) return { ok: false, reason: `${CANNOT_PROPOSE_LINE}: Thresh is not a member of this Squads.` };
+  if (!(member.permissions & INITIATE)) return { ok: false, reason: `${CANNOT_PROPOSE_LINE}: Thresh is a member without Propose permission.` };
+  if (member.permissions & (VOTE | EXECUTE)) {
+    return { ok: false, reason: "Thresh's key can vote or execute on this Squads. It drafts only where it can propose and nothing more, so it won't draft here." };
+  }
+  return { ok: true };
+}

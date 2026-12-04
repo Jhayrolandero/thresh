@@ -13,6 +13,9 @@ import { addRuleAction, compileRuleAction, deleteRuleAction, setRuleEnabledActio
 import { AddRuleForm } from "./add-rule-form";
 import { BTN_PRIMARY } from "./buttons";
 import { CheckedAgo } from "./checked-ago";
+import { draftVoteAction } from "@/features/vote-drafts/presentation/actions";
+import { ProposalCard } from "@/features/vote-drafts/presentation/proposal-card";
+import type { VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
 import { ClosenessBar, StatusPill } from "./rule-status";
 
 type StatusFilter = "all" | "broken" | "close" | "ok";
@@ -24,12 +27,16 @@ const STATUS_TABS: { id: StatusFilter; label: string }[] = [
 ];
 const GRID = "grid grid-cols-[minmax(0,1.6fr)_96px_minmax(0,1fr)_140px_84px_40px] items-center gap-3.5";
 
+/** Whether Thresh can draft Squads votes here (and why not), and the votes it drafted that are still open, by rule id. */
+export type DraftingView = { available: true; drafts: Record<string, VoteDraft> } | { available: false; reason: string };
+
 export type BoardProps = {
   address: string;
   network: SolanaNetwork;
   rows: RuleRow[];
   counts: RuleCounts;
   checkedAt: number | null;
+  drafting: DraftingView;
 };
 
 /**
@@ -37,7 +44,7 @@ export type BoardProps = {
  * one row per rule with its live status, and "+ Add a rule" in the member's
  * own words. Rules are checked when the page opens; there is no loop yet.
  */
-export function RulesBoard({ address, network, rows, counts, checkedAt }: BoardProps) {
+export function RulesBoard({ address, network, rows, counts, checkedAt, drafting }: BoardProps) {
   const [status, setStatus] = useState<StatusFilter>("all");
   const [family, setFamily] = useState<Family | "all">("all");
   const [adding, setAdding] = useState(false);
@@ -121,7 +128,7 @@ export function RulesBoard({ address, network, rows, counts, checkedAt }: BoardP
         ) : (
           <ul>
             {shown.map((row) => (
-              <RuleRowView key={row.id} row={row} checkedAt={checkedAt} target={target} />
+              <RuleRowView key={row.id} row={row} checkedAt={checkedAt} target={target} drafting={drafting} />
             ))}
           </ul>
         )}
@@ -134,16 +141,42 @@ export function RulesBoard({ address, network, rows, counts, checkedAt }: BoardP
   );
 }
 
-function RuleRowView({ row, checkedAt, target }: { row: RuleRow; checkedAt: number | null; target: { address: string; network: SolanaNetwork } }) {
+function RuleRowView({
+  row,
+  checkedAt,
+  target,
+  drafting,
+}: {
+  row: RuleRow;
+  checkedAt: number | null;
+  target: { address: string; network: SolanaNetwork };
+  drafting: DraftingView;
+}) {
   const status = row.result?.status ?? "off";
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const [vote, setVote] = useState<{ draft: VoteDraft; note?: string } | null>(() => {
+    const open = drafting.available ? drafting.drafts[row.id] : undefined;
+    return open ? { draft: open } : null;
+  });
   const run = (action: () => Promise<ActionResult<null>>) =>
     start(async () => {
       setError(null);
       const result = await action();
       if (!result.ok) setError(result.error);
     });
+  const draftVote = () =>
+    start(async () => {
+      setError(null);
+      const result = await draftVoteAction({ ...target, ruleId: row.id });
+      if (!result.ok) return setError(result.error);
+      const outcome = result.data;
+      if (outcome.status === "refused") return setError(outcome.reason);
+      setVote({ draft: outcome.draft, note: outcome.status === "already_open" ? "A vote for this rule is already open." : undefined });
+    });
+  // Only a broken rule gets a vote; the menu says why drafting is unavailable where it is.
+  const voteItem =
+    status === "broken" ? (drafting.available ? { onDraft: draftVote, disabledReason: vote ? "A vote for this rule is open." : null } : { onDraft: null, disabledReason: drafting.reason }) : null;
 
   return (
     <li
@@ -176,12 +209,28 @@ function RuleRowView({ row, checkedAt, target }: { row: RuleRow; checkedAt: numb
         label={row.text}
         onToggle={() => run(() => setRuleEnabledAction({ ...target, id: row.id, enabled: !row.enabled }))}
         onDelete={() => run(() => deleteRuleAction({ ...target, id: row.id }))}
+        vote={voteItem}
       />
+      {vote && <ProposalCard draft={vote.draft} note={vote.note} className="col-span-full mt-1" />}
     </li>
   );
 }
 
-function RowMenu({ enabled, label, onToggle, onDelete }: { enabled: boolean; label: string; onToggle: () => void; onDelete: () => void }) {
+type VoteItem = { onDraft: (() => void) | null; disabledReason: string | null } | null;
+
+function RowMenu({
+  enabled,
+  label,
+  onToggle,
+  onDelete,
+  vote,
+}: {
+  enabled: boolean;
+  label: string;
+  onToggle: () => void;
+  onDelete: () => void;
+  vote: VoteItem;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -210,7 +259,23 @@ function RowMenu({ enabled, label, onToggle, onDelete }: { enabled: boolean; lab
         <MoreHorizontalIcon className="size-4" />
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 z-10 mt-1 flex w-36 flex-col rounded-md border border-input bg-card py-1 shadow-lg">
+        <div role="menu" className={cn("absolute right-0 z-10 mt-1 flex flex-col rounded-md border border-input bg-card py-1 shadow-lg", vote ? "w-64" : "w-36")}>
+          {vote && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                data-draft-vote=""
+                disabled={!vote.onDraft || vote.disabledReason !== null}
+                className={cn(item, "font-semibold disabled:cursor-not-allowed disabled:text-dim disabled:hover:bg-transparent")}
+                onClick={() => (setOpen(false), vote.onDraft?.())}
+              >
+                Draft a vote
+              </button>
+              {vote.disabledReason && <p className="px-3 pb-1.5 text-xs leading-snug text-muted-foreground">{vote.disabledReason}</p>}
+              <div className="my-1 border-t border-input" />
+            </>
+          )}
           <button type="button" role="menuitem" className={item} onClick={() => (setOpen(false), onToggle())}>
             {enabled ? "Turn off" : "Turn on"}
           </button>

@@ -8,6 +8,7 @@ import { LogoMark } from "@/features/shell/presentation/logo-mark";
 import { startWatchingAction } from "@/features/rules/presentation/actions";
 import { RulePicker, type WatchRequest } from "@/features/rules/presentation/rule-picker";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
+import { ProposalCard } from "@/features/vote-drafts/presentation/proposal-card";
 import { cn } from "@/lib/utils";
 
 import { AGENT_NAME, watchTarget, watchedAs } from "../domain/onboarding";
@@ -88,6 +89,14 @@ export function ThreshTurn({
               {text}
             </p>
           )}
+          {turn.votes?.map((vote) => (
+            <ProposalCard
+              key={vote.draft.signature}
+              draft={vote.draft}
+              note={vote.status === "already_open" ? "A vote for this rule is already open." : undefined}
+              className={ENTER}
+            />
+          ))}
           {picking && watch && (
             <RulePicker
               rules={rules}

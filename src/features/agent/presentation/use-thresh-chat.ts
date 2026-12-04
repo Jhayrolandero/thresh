@@ -46,8 +46,10 @@ export function useThreshChat() {
         const outcome = outcomePart?.type === "data-outcome" ? outcomePart.data : null;
         answered = outcome !== null;
         const rulesPart = message.parts.find((part) => part.type === "data-rules");
+        const votesPart = message.parts.find((part) => part.type === "data-votes");
         patch({
           rules: rulesPart?.type === "data-rules" ? rulesPart.data : null,
+          votes: votesPart?.type === "data-votes" ? votesPart.data : undefined,
           steps: message.parts.flatMap((part) => (part.type === "data-step" ? [part.data] : [])),
           streamed: message.parts.findLast((part) => part.type === "text")?.text ?? "",
           outcome,

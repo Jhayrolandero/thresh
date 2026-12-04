@@ -15,7 +15,8 @@
     "agent:eval": "tsx --conditions=react-server scripts/agent-eval.ts",
     "e2e:onboard": "tsx scripts/e2e-onboard.ts",
     "e2e:dashboard": "tsx scripts/e2e-dashboard.ts",
-    "e2e:rules": "tsx scripts/e2e-rules.ts"
+    "e2e:rules": "tsx scripts/e2e-rules.ts",
+    "squads:draft-check": "tsx --conditions=react-server scripts/squads-draft-check.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.113",
@@ -23,6 +24,8 @@
     "@ai-sdk/openai-compatible": "^3.0.98",
     "@base-ui/react": "^1.9.0",
     "@neondatabase/serverless": "^1.2.2",
+    "@solana/web3.js": "^1.99.0",
+    "@sqds/multisig": "^2.1.4",
     "ai": "^7.0.188",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

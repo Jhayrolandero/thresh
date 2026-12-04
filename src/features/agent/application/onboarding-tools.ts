@@ -79,10 +79,31 @@ export function createOnboardingTools(session: OnboardingSession) {
       },
     }),
 
+    ...(session.canDraftVotes ? voteTools(session) : {}),
+
     get_holdings: tool({
       description: "Count and total USD value of coins, from CoinGecko. Call it in the same step as inspect_solana_account, with the same candidate address: it waits for the inspection, then reads a wallet's own balances or a squads_multisig's vault balances (the result's address is the one read). Other kinds, and devnet (CoinGecko has no devnet data), return \"skipped\", which is expected.",
       inputSchema: z.object({ address: addressInput }),
       execute: ({ address }) => safely(() => session.holdings(address, "agent")),
+    }),
+  };
+}
+
+/** Squads votes for broken rules (devnet): list the rules, then draft one when the user asked for a vote. */
+function voteTools(session: OnboardingSession) {
+  return {
+    list_rules: tool({
+      description:
+        "The rules of the watched treasury at an address the user wrote (its vault or its Squads multisig), each with id, status now (broken, close, ok, unknown, off) and its reading. Call it when the user asks about their rules or asks you to draft a vote (a fix) for a broken rule.",
+      inputSchema: z.object({ address: addressInput }),
+      execute: ({ address }) => safely(() => session.listRules(address)),
+    }),
+
+    draft_vote: tool({
+      description:
+        "Drafts a Squads vote on devnet for one broken rule: a proposal members vote on in Squads (a stand-in SOL transfer out of the vault, with the reason as a memo). Thresh can't approve or execute it. Call it only when the user asked for a vote, once, with an id list_rules returned in this turn. It refuses where Thresh can't propose, on mainnet, or for a rule that isn't broken; it returns the open vote instead of a second one.",
+      inputSchema: z.object({ ruleId: z.string().describe("A rule id from list_rules in this turn.") }),
+      execute: ({ ruleId }) => safely(() => session.draftVote(ruleId)),
     }),
   };
 }

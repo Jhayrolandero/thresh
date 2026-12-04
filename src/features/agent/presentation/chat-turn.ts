@@ -1,7 +1,7 @@
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
 
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
-import type { OnboardUIMessage } from "./onboard-message";
+import type { ChatVoteCard, OnboardUIMessage } from "./onboard-message";
 
 export type TurnPhase = "running" | "done" | "error";
 
@@ -16,6 +16,8 @@ export type ChatTurnState = {
   outcome: OnboardOutcome | null;
   /** Rule cards for the treasury found, when there is one. */
   rules: OnboardRules | null;
+  /** Squads votes drafted (or found open) in this turn, shown as proposal cards. */
+  votes?: ChatVoteCard[];
   phase: TurnPhase;
   startedAt: number;
   finishedAt: number | null;

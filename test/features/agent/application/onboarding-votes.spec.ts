@@ -1,0 +1,125 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { runOnboarding } from "@/features/agent/application/onboarding-agent";
+import { scriptedModel } from "./scripted-model";
+
+import { createOnboardingSession, type OnboardingDeps, type VoteChatDeps } from "@/features/agent/application/onboarding-session";
+import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors";
+import type { ChatRule, VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
+
+const VAULT = "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn";
+const RULE: ChatRule = { id: "r-1", text: "Keep SOL under 40%", status: "broken", now: "SOL 100%", treasury: { address: VAULT, network: "devnet" } };
+const DRAFT: VoteDraft = {
+  ruleId: "r-1",
+  multisig: "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc",
+  transactionIndex: 3,
+  proposalPda: "p",
+  signature: "sig",
+  explorerUrl: "https://explorer.solana.com/tx/sig?cluster=devnet",
+  squadsUrl: null,
+  threshold: 2,
+  proposal: { status: "Active", approvals: 0, rejections: 0 },
+  transfer: null,
+  memo: null,
+};
+
+function session(votes: Partial<VoteChatDeps> = {}, latest = "draft a vote for the broken rule") {
+  const deps: OnboardingDeps = {
+    rpc: {} as OnboardingDeps["rpc"],
+    getHoldings: vi.fn(),
+    votes: { listRules: vi.fn(async () => [RULE]), draft: vi.fn(async () => ({ status: "drafted" as const, draft: DRAFT })), ...votes },
+  };
+  return { deps, s: createOnboardingSession({ latest, earlier: [VAULT] }, deps) };
+}
+
+describe("chat vote tools", () => {
+  it("has no vote tools when the server did not wire them", () => {
+    const s = createOnboardingSession({ latest: "hi" }, { rpc: {} as OnboardingDeps["rpc"], getHoldings: vi.fn() });
+    expect(s.canDraftVotes).toBe(false);
+  });
+
+  it("lists rules only at an address the user wrote", async () => {
+    const { s, deps } = session();
+    expect(await s.listRules("AQLXbkYSS4epcwgmh7MLMjxN8C6bNsds7tLYZfwu5dQx")).toHaveProperty("refused");
+    expect(deps.votes?.listRules).not.toHaveBeenCalled();
+    expect(await s.listRules(VAULT)).toEqual({ rules: [{ id: "r-1", text: RULE.text, status: "broken", now: "SOL 100%", network: "devnet" }] });
+    expect(s.hasListedRules()).toBe(true);
+  });
+
+  it("drafts only a rule id list_rules returned, for that rule's treasury", async () => {
+    const { s, deps } = session();
+    expect(await s.draftVote("r-1")).toHaveProperty("refused");
+    expect(deps.votes?.draft).not.toHaveBeenCalled();
+    await s.listRules(VAULT);
+    expect(await s.draftVote("made-up")).toHaveProperty("refused");
+    const result = await s.draftVote("r-1");
+    expect(deps.votes?.draft).toHaveBeenCalledWith(RULE.treasury, "r-1");
+    expect(result).toMatchObject({ status: "drafted", proposal: { number: 3, status: "Active", votes: "0 of 2" } });
+    expect(s.votes()).toEqual([{ status: "drafted", draft: DRAFT }]);
+  });
+
+  it("drafts at most one vote per message", async () => {
+    const { s, deps } = session();
+    await s.listRules(VAULT);
+    await s.draftVote("r-1");
+    expect(await s.draftVote("r-1")).toHaveProperty("refused");
+    expect(deps.votes?.draft).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes a refusal on as data, with no card", async () => {
+    const { s } = session({ draft: vi.fn(async () => ({ status: "refused" as const, reason: "mainnet: read-only" })) });
+    await s.listRules(VAULT);
+    expect(await s.draftVote("r-1")).toEqual({ status: "refused", reason: "mainnet: read-only" });
+    expect(s.votes()).toEqual([]);
+  });
+
+  it("says a devnet failure plainly, and hides other errors", async () => {
+    const failing = session({ draft: vi.fn(async () => Promise.reject(new DraftTransactionError("send failed: x", null))) });
+    await failing.s.listRules(VAULT);
+    expect(await failing.s.draftVote("r-1")).toEqual({ error: "Drafting failed on devnet: send failed: x" });
+
+    const broken = session({ draft: vi.fn(async () => Promise.reject(new Error("postgres://user:secret@host"))) });
+    await broken.s.listRules(VAULT);
+    const result = await broken.s.draftVote("r-1");
+    expect(JSON.stringify(result)).not.toContain("secret");
+  });
+});
+
+describe("a follow-up asking for a vote", () => {
+  const history = [
+    { role: "user" as const, text: VAULT },
+    { role: "assistant" as const, text: "A Squads vault on devnet you can watch." },
+  ];
+
+  it("lists the rules, drafts one vote, answers, and hands the card to the page", async () => {
+    const { deps } = session();
+    const model = scriptedModel([
+      [{ tool: "list_rules", input: { address: VAULT } }],
+      [{ tool: "draft_vote", input: { ruleId: "r-1" } }],
+      "Drafted vote #3 for your broken rule; it needs 2 votes in Squads.",
+    ]);
+    const run = await runOnboarding({ text: "draft a vote for the broken rule", history, deps, model: () => model });
+
+    expect(run).toMatchObject({ agent: "answered", result: null, steps: [], reply: "Drafted vote #3 for your broken rule; it needs 2 votes in Squads." });
+    expect(run.votes).toEqual([{ status: "drafted", draft: DRAFT }]);
+    expect(deps.votes?.draft).toHaveBeenCalledWith(RULE.treasury, "r-1");
+    // Step 1 offers list_rules next to the checks; step 2 only draft_vote; the answer has no tools.
+    expect(model.doStreamCalls[0].tools?.map((t) => t.name)).toContain("list_rules");
+    expect(model.doStreamCalls[0].tools?.map((t) => t.name)).not.toContain("draft_vote");
+    expect(model.doStreamCalls[1].tools?.map((t) => t.name)).toEqual(["draft_vote"]);
+    expect(model.doStreamCalls[2].toolChoice).toEqual({ type: "none" });
+  });
+
+  it("does not offer draft_vote without a list_rules first", async () => {
+    const { deps } = session();
+    const model = scriptedModel([
+      [{ tool: "inspect_solana_account", input: { address: VAULT, network: "mainnet" } }],
+      "It is a Squads vault.",
+    ]);
+    deps.rpc = { mainnet: { getAccountInfo: async () => null }, devnet: { getAccountInfo: async () => null } } as unknown as OnboardingDeps["rpc"];
+    const run = await runOnboarding({ text: "what is it?", history, deps, model: () => model });
+    expect(model.doStreamCalls[1].toolChoice).toEqual({ type: "none" });
+    expect(run.votes).toEqual([]);
+    expect(deps.votes?.draft).not.toHaveBeenCalled();
+  });
+});

@@ -6,7 +6,7 @@ import type { ChatTurn } from "../domain/chat-history";
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
 import { onboardingInstructions, type PromptMode } from "./onboarding-prompt";
-import { createOnboardingSession, type OnboardingDeps, type OnboardingSession } from "./onboarding-session";
+import { createOnboardingSession, type ChatVote, type OnboardingDeps, type OnboardingSession } from "./onboarding-session";
 import { createOnboardingTools } from "./onboarding-tools";
 
 /** Past this the model counts as offline and the checks answer alone (brief: ~20s). */
@@ -47,6 +47,8 @@ export type OnboardingRun = OnboardOutcome & {
   steps: OnboardStep[];
   /** Rules the member wrote in this message, as compile_rule turned them into checks (or why not). */
   ruleProposals: CompileResult[];
+  /** Squads votes drafted (or found open) this turn, for their cards. */
+  votes: ChatVote[];
   /** Model calls (LLM round trips) when the model answered; the eval keeps this at 3 or fewer. */
   modelCalls?: number;
 };
@@ -94,17 +96,18 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     const agent = offline ? "offline" : "answered";
     const steps = session.steps();
     const ruleProposals = session.proposals();
+    const votes = session.votes();
     if (session.candidates.length === 0 && steps.length === 0) {
       // A plain question: no tool ran, so there is no kind, only the answer.
-      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals };
+      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes };
     }
     const classification = session.classify();
-    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals };
+    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes };
 
     // If the checks had to add evidence, the model answered without it: its line is not trusted.
     const checksAddedEvidence = steps.some((step) => step.by === "checks");
     const summary = (!offline && !checksAddedEvidence && modelLine) || summarizeResult(classification);
-    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals };
+    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes };
   } finally {
     clearTimeout(totalTimer);
     unlink();
@@ -117,6 +120,9 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
 const CHECK_TOOLS = ["inspect_solana_account", "squads_activity", "get_holdings"] as const;
 /** Compiles a rule the member wrote; called in the same turn as the checks. */
 const RULE_TOOL = "compile_rule";
+/** A follow-up's vote tools: list the rules, then (only if asked) draft one vote. */
+const LIST_RULES_TOOL = "list_rules";
+const DRAFT_VOTE_TOOL = "draft_vote";
 /** Model calls spent finding and checking an address before the answer. */
 const FORCED_STEPS = 2;
 
@@ -131,7 +137,7 @@ async function askModel(
   const mode: PromptMode = forced > 0 ? "address" : session.hasAddresses ? "follow_up" : "chat";
   const result = streamText({
     model: input.model(),
-    instructions: onboardingInstructions(mode),
+    instructions: onboardingInstructions(mode, { votes: session.canDraftVotes }),
     // The user's text goes here only, never into the instructions.
     messages: [...(input.history ?? []).map((turn) => ({ role: turn.role, content: turn.text })), { role: "user" as const, content: input.text }],
     tools: session.hasAddresses ? createOnboardingTools(session) : undefined,
@@ -144,8 +150,11 @@ async function askModel(
         return undefined;
       }
       if (!session.hasAddresses) return undefined;
-      // A follow-up about an address from earlier: one optional round of checks, then the answer.
-      return stepNumber === 0 ? { activeTools: [...CHECK_TOOLS] } : { toolChoice: "none" };
+      // A follow-up about an address from earlier: one optional round of checks (or its rules), then the
+      // answer; after list_rules, one optional draft_vote before the answer.
+      if (stepNumber === 0) return { activeTools: session.canDraftVotes ? [...CHECK_TOOLS, LIST_RULES_TOOL] : [...CHECK_TOOLS] };
+      if (stepNumber === 1 && session.hasListedRules()) return { activeTools: [DRAFT_VOTE_TOOL] };
+      return { toolChoice: "none" };
     },
     timeout: { totalMs: input.timeoutMs ?? ONBOARDING_TIMEOUT_MS },
     // A dead proxy should fall back in seconds, not after retries.
