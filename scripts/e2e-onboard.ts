@@ -49,7 +49,7 @@ const answers = (page: Page) => page.locator("[data-answer]");
 const watchLink = (page: Page) => page.getByRole("link", { name: "Watch this treasury" });
 
 /** Waits for the next answer (one more than `before`) and for the reply to finish; returns its text. Notes how many distinct states streamed in. */
-async function nextAnswer(page: Page, before: number): Promise<{ text: string; states: number }> {
+async function nextAnswer(page: Page, before: number): Promise<{ text: string; states: number; firstLength: number }> {
   const seen = new Set<string>();
   const deadline = Date.now() + ANSWER_TIMEOUT_MS;
   while (Date.now() < deadline) {
@@ -63,7 +63,7 @@ async function nextAnswer(page: Page, before: number): Promise<{ text: string; s
   const text = [...seen].at(-1);
   if (!text) fail("no answer arrived in time");
   if (await page.locator("form[aria-busy]").count()) fail("the reply never finished");
-  return { text, states: seen.size };
+  return { text, states: seen.size, firstLength: [...seen][0]!.length };
 }
 
 async function main() {
@@ -124,10 +124,12 @@ async function question(page: Page) {
   await box.press("Enter");
   const bubble = page.getByText("explain it in two sentences", { exact: false }).first();
   await bubble.waitFor();
-  const { text, states } = await nextAnswer(page, before);
+  const { text, states, firstLength } = await nextAnswer(page, before);
   if (text.length < 20) fail(`question: the answer is "${text}"`);
   if (await watchLink(page).count()) fail("question: offered to watch");
   if (text.includes("$")) fail("question: a dollar figure with no balance read");
+  // Streaming, not buffered: the bubble must have shown a shorter text before the full one.
+  if (states < 2 || firstLength >= text.length) fail(`question: the answer was not streamed (${states} states, first ${firstLength} chars, final ${text.length})`);
   console.log(`ok  question: answer streamed (${states} states): "${text.replace(/\s+/g, " ").slice(0, 100)}"`);
   await shot(page, "2-question-answered");
 }

@@ -529,6 +529,25 @@ describe("a follow-up turn", () => {
     expect(toolsBy(run.steps, "agent")).toEqual(["inspect_solana_account", "get_holdings"]);
   });
 
+  it("a failed lookup of an earlier message's address stays undecided, never 'not an address'", async () => {
+    const { deps } = testDeps();
+    deps.rpc.mainnet = createSolanaRpc({ url: "https://rpc.test", fetch: async () => new Response("", { status: 503 }), sleep: async () => {} });
+    const model = scriptedModel([
+      [{ tool: "inspect_solana_account", input: { address: PYTH_VAULT, network: "mainnet" } }],
+      "I could not read it.",
+    ]);
+    const run = await runOnboarding({
+      text: "how much does it hold now?",
+      history: [{ role: "user", text: PYTH_ASK }],
+      deps,
+      model: () => model,
+    });
+
+    expect(run.result).toBeNull();
+    expect(run.undecidedLine).toBe(UNDECIDED_LINE);
+    expect(run.steps.find((s) => s.tool === "inspect_solana_account")).toMatchObject({ status: "failed" });
+  });
+
   it("an address only in the assistant's text is never allowed", async () => {
     const { deps, rpcCalls } = testDeps();
     const model = scriptedModel([[{ tool: "inspect_solana_account", input: { address: PYTH_VAULT, network: "mainnet" } }], "Done."]);

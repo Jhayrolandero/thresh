@@ -9,6 +9,8 @@ import { treasuries } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 
 const WALLET = "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2";
+/** PGlite starts slowly when the machine is busy (e.g. a build running in parallel). */
+const HOOK_TIMEOUT_MS = 30_000;
 const VAULT = "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc";
 
 describe("TreasuryRepository (in-process Postgres, real migration files)", () => {
@@ -18,13 +20,13 @@ describe("TreasuryRepository (in-process Postgres, real migration files)", () =>
 
   beforeAll(async () => {
     await migrate(db, { migrationsFolder: "drizzle" });
-  });
+  }, HOOK_TIMEOUT_MS);
   beforeEach(async () => {
     await db.delete(treasuries);
-  });
+  }, HOOK_TIMEOUT_MS);
   afterAll(async () => {
     await client.close();
-  });
+  }, HOOK_TIMEOUT_MS);
 
   it("watch returns the stored row", async () => {
     const row = await repo.watch({ address: WALLET, network: "mainnet", kind: "wallet", label: "Ops" });

@@ -77,6 +77,8 @@ export function createOnboardingSession(
   const rows = new Map<string, OnboardStep>();
   const runs = new Map<string, Promise<unknown>>();
   const inspections = new Map<string, AccountInspection>();
+  /** Addresses a lookup was started for, whether or not it succeeded: a failed lookup must stay undecided, not become "not an address". */
+  const attempted = new Set<string>();
   const key = (network: SolanaNetwork, address: string) => `${network}:${address}`;
 
   function emit(step: OnboardStep) {
@@ -135,6 +137,7 @@ export function createOnboardingSession(
    */
   async function inspect(address: string, network: SolanaNetwork, by: By): Promise<AccountInspection | Refusal> {
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be inspected." };
+    attempted.add(address);
     const first = await inspectOn(address, network, by);
     let found = first;
     if (network === "mainnet" && first.kind === "empty_account") {
@@ -240,12 +243,12 @@ export function createOnboardingSession(
 
   /**
    * What the kind is decided for: the latest message's addresses; when it has
-   * none, the addresses the model looked at this turn (an earlier one).
+   * none, the addresses the model tried to look at this turn (an earlier
+   * one), including lookups that failed.
    */
   function subjects(): AddressCandidate[] {
     if (candidates.length > 0) return candidates;
-    const looked = new Set([...inspections.values()].map((i) => i.address));
-    return [...looked].map((address) => ({ address, source: "text" as const }));
+    return [...attempted].map((address) => ({ address, source: "text" as const }));
   }
 
   return {
