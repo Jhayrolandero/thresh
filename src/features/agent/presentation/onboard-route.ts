@@ -4,10 +4,12 @@ import { z } from "zod";
 import type { CompileResult } from "@/features/rules/application/compile-rule";
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
 import { suggestRules } from "@/features/rules/application/server-rules";
+import { renameServerTreasuriesAt } from "@/features/treasury/application/server-treasuries";
 import { readServerHoldings } from "@/features/treasury/data/coingecko/server-holdings";
 import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rpc";
 import { draftVoteForRule, listRulesAt } from "@/features/vote-drafts/application/server-vote-drafts";
 
+import { readThreshWalletAddresses } from "../data/thresh-wallets";
 import { getModel } from "../application/get-model";
 import { runOnboarding } from "../application/onboarding-agent";
 import type { OnboardingDeps } from "../application/onboarding-session";
@@ -69,6 +71,7 @@ export function createOnboardHandler({ deps, model, suggest }: OnboardHandlerDep
           ...(run.reply ? { reply: run.reply } : {}),
         };
         writer.write({ type: "data-outcome", id: "outcome", data: outcome });
+        if (run.renamed?.length) writer.write({ type: "data-renamed", id: "renamed", data: run.renamed });
         if (run.votes?.length) writer.write({ type: "data-votes", id: "votes", data: run.votes.map((v) => ({ status: v.status, draft: v.draft })) });
         // After the answer: the starter rules and the member's own, checked on the treasury's data.
         const target = watchTarget(run.result);
@@ -100,6 +103,9 @@ export function createServerOnboardingDeps(): OnboardingDeps {
     rpc: { mainnet: createServerSolanaRpc("mainnet"), devnet: createServerSolanaRpc("devnet") },
     // The run's signal cancels it too (deadline, or the user left).
     getHoldings: readServerHoldings,
+    // Public halves only, derived from the proposer secrets on the server.
+    threshWallets: readThreshWalletAddresses(),
+    rename: renameServerTreasuriesAt,
     votes: { listRules: listRulesAt, draft: draftVoteForRule },
   };
 }

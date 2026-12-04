@@ -16,6 +16,12 @@ export const UNDECIDED_LINES: Record<UndecidedReason, string> = {
   unreachable: UNDECIDED_LINE,
 };
 
+/** An address with no account on mainnet or devnet (user decision, 2026-12-04). */
+export const EMPTY_ACCOUNT_LINE = "This address has no SOL and no history yet, so there's nothing to watch. If you just created it, send it some SOL first.";
+
+/** The pasted address is Thresh's own proposer key (user decision, 2026-12-04). */
+export const THRESH_WALLET_LINE = "That's Thresh's own wallet (it pays fees for drafting votes), not a treasury.";
+
 /**
  * One line per kind, built from the checks alone: used when the model is
  * offline or answered with no text. Says only what the kind proves.
@@ -27,8 +33,12 @@ export const KIND_LINES: Record<OnboardKind, string> = {
   token_mint: `This is a token mint, not a treasury. Paste the wallet or Squads vault that holds the money.`,
   program: `This is a program, not a treasury. Paste the wallet or Squads vault that holds the money.`,
   other_account: `This account belongs to a program and is not a wallet. Paste the wallet or Squads vault that holds the money.`,
-  empty_account: `Nothing lives at this address on mainnet or devnet. Check it for typos.`,
+  empty_account: EMPTY_ACCOUNT_LINE,
+  thresh_wallet: THRESH_WALLET_LINE,
 };
+
+/** Kinds whose answer is this exact sentence: the model's own wording is never used for them. */
+export const PINNED_KINDS: ReadonlySet<OnboardKind> = new Set<OnboardKind>(["empty_account", "thresh_wallet"]);
 
 /** Shown in place of a chat answer when the model is down or slow and no address was involved. */
 export const CHAT_OFFLINE_LINE = `${AGENT_NAME} is offline right now, try again in a moment.`;
@@ -54,6 +64,6 @@ export const DEVNET_HOLDINGS_LINE = "devnet: CoinGecko has no devnet wallet data
  */
 export function summarizeResult(classification: Classification): string {
   const line = KIND_LINES[classification.kind];
-  const exists = classification.kind !== "not_an_address" && classification.kind !== "empty_account";
+  const exists = classification.kind !== "not_an_address" && !PINNED_KINDS.has(classification.kind);
   return exists && classification.network === "devnet" ? `${line} It lives on devnet.` : line;
 }

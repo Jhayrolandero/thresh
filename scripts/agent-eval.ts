@@ -10,7 +10,10 @@
  * that a rule in the message is compiled into the expected check. Then
  * compile_rule on its own (the Rules tab's "+ Add a rule"), over a table of
  * rules in members' words: asserts the structured check (or that it is
- * unsupported / declined), never the prose. Prints pass/fail tables; exits 1
+ * unsupported / declined), never the prose. Also: an address with no account anywhere gets the fixed
+ * "nothing to watch" sentence, Thresh's own proposer wallet gets the fixed "not a treasury" sentence with
+ * no Watch (the address is derived from the env secrets at run time and never printed), and "call this
+ * treasury X" calls rename_treasury (a recording stand-in: the eval never writes to the database). Prints pass/fail tables; exits 1
  * on any miss. Never prints env values or raw errors.
  * Run: pnpm agent:eval
  */
@@ -22,12 +25,20 @@ import type { Check, MetricTerm, PaymentCondition } from "@/features/rules/domai
 import { runOnboarding, type OnboardingRun } from "@/features/agent/application/onboarding-agent";
 import { sanitizeChat } from "@/features/agent/domain/chat-history";
 import { watchTarget, type OnboardKind, type OnboardToolName } from "@/features/agent/domain/onboarding";
-import { RULE_NOTED_LINE } from "@/features/agent/domain/onboarding-copy";
+import { EMPTY_ACCOUNT_LINE, RULE_NOTED_LINE, THRESH_WALLET_LINE } from "@/features/agent/domain/onboarding-copy";
+import { readThreshWalletAddresses } from "@/features/agent/data/thresh-wallets";
 import { createServerOnboardingDeps } from "@/features/agent/presentation/onboard-route";
+import { Keypair } from "@solana/web3.js";
+
 import { JITO_VAULT, PYTH_OPS_VAULT } from "@/features/treasury/domain/public-treasuries";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 config({ quiet: true });
+
+/** Thresh's own wallet, derived from the proposer secrets; "" when none is configured (its row then fails). Never printed. */
+const OWN_WALLET = [...readThreshWalletAddresses()][0] ?? "";
+/** A fresh keypair's address: no account exists for it on mainnet or devnet. */
+const FRESH_ADDRESS = Keypair.generate().publicKey.toBase58();
 
 const PYTH_VAULT = PYTH_OPS_VAULT;
 // Jito Foundation multisig (Squads v4, mainnet); its vault 0 is JITO_VAULT (docs/product/research/public-treasuries.md).
@@ -55,7 +66,13 @@ type Case = {
   rule?: boolean;
   /** One of the rule proposals must be compiled into a check this accepts. */
   proposal?: (check: Check) => boolean;
+  /** The answer must be exactly this sentence. */
+  answerIs?: string;
+  /** rename_treasury must be called, once, with this address and this name (checked on a recording stand-in). */
+  renamed?: { address: string; name: string };
 };
+
+type RenameCall = [address: string, name: string];
 
 const ALL_TOOLS: OnboardToolName[] = ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings"];
 
@@ -146,6 +163,28 @@ const CASES: Case[] = [
     never: ["extract_candidates"],
   },
   {
+    name: "no account on either network",
+    text: FRESH_ADDRESS,
+    kind: "empty_account",
+    network: "mainnet",
+    calls: ["extract_candidates", "inspect_solana_account"],
+    answerIs: EMPTY_ACCOUNT_LINE,
+  },
+  {
+    name: "Thresh's own wallet",
+    text: OWN_WALLET,
+    kind: "thresh_wallet",
+    answerIs: THRESH_WALLET_LINE,
+  },
+  {
+    name: "rename: call this treasury X",
+    earlier: [{ text: `check ${PYTH_VAULT}` }],
+    text: "call this treasury Ops Squad",
+    kind: "none",
+    never: ["extract_candidates", "squads_activity", "get_holdings"],
+    renamed: { address: PYTH_VAULT, name: "Ops Squad" },
+  },
+  {
     name: "devnet Squads multisig",
     text: DEVNET_MULTISIG,
     kind: "squads_multisig",
@@ -232,7 +271,7 @@ function answerOf(run: OnboardingRun): string {
   return run.result?.summary ?? run.undecidedLine ?? run.reply ?? "";
 }
 
-function check(c: Case, run: OnboardingRun): string[] {
+function check(c: Case, run: OnboardingRun, renames: RenameCall[]): string[] {
   const misses: string[] = [];
   const result = run.result;
   const answer = answerOf(run);
@@ -261,6 +300,13 @@ function check(c: Case, run: OnboardingRun): string[] {
   // No made-up numbers: a dollar figure needs a balance reading from this turn.
   const readBalances = run.steps.some((s) => s.tool === "get_holdings" && s.status === "done" && s.dataSource === "coingecko");
   if (answer.includes("$") && !readBalances) misses.push("$ figure without get_holdings");
+  if (c.answerIs && answer !== c.answerIs) misses.push("answer is not the fixed sentence");
+  if (c.renamed) {
+    const { address, name } = c.renamed;
+    if (renames.length !== 1 || renames[0][0] !== address || renames[0][1] !== name) misses.push(`rename_treasury calls: ${JSON.stringify(renames.map(([a, n]) => [a === address ? "same address" : "other address", n]))}`);
+  } else if (renames.length > 0) {
+    misses.push("rename_treasury called when nobody asked");
+  }
   for (const pattern of c.answerMatches ?? []) if (!pattern.test(answer)) misses.push(`answer lacks ${pattern}`);
   if (c.rule) {
     if (!answer.includes(RULE_NOTED_LINE)) misses.push("rule not noted");
@@ -315,10 +361,18 @@ function pad(text: string, width: number): string {
 type Message = { role: "user" | "assistant"; parts: { type: "text"; text: string }[] };
 
 /** One turn, sent the way the page sends it: the whole conversation through the route's sanitizer. */
-async function runTurn(messages: Message[]): Promise<OnboardingRun> {
+async function runTurn(messages: Message[], renames: RenameCall[] = []): Promise<OnboardingRun> {
   const chat = sanitizeChat(messages);
   if (!chat) throw new Error("the eval built an empty conversation");
-  return runOnboarding({ text: chat.text, history: chat.history, deps: createServerOnboardingDeps(), model: () => getModel("fast") });
+  // The real server deps, except renaming: a recording stand-in, so the eval writes nothing to the database.
+  const deps = {
+    ...createServerOnboardingDeps(),
+    rename: async (address: string, name: string) => {
+      renames.push([address, name]);
+      return { status: "renamed" as const, label: name, networks: ["mainnet" as const] };
+    },
+  };
+  return runOnboarding({ text: chat.text, history: chat.history, deps, model: () => getModel("fast") });
 }
 
 const user = (text: string): Message => ({ role: "user", parts: [{ type: "text", text }] });
@@ -339,8 +393,9 @@ async function main() {
       await new Promise((resolve) => setTimeout(resolve, PAUSE_MS));
     }
     messages.push(user(c.text));
-    const run = await runTurn(messages);
-    misses.push(...check(c, run));
+    const renames: RenameCall[] = [];
+    const run = await runTurn(messages, renames);
+    misses.push(...check(c, run, renames));
     rows.push({
       name: c.name,
       expected: `${c.kind}${c.network === "devnet" ? "@devnet" : ""}`,

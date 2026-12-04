@@ -1,5 +1,5 @@
 import { AGENT_NAME } from "../domain/onboarding";
-import { RULE_NOTED_LINE } from "../domain/onboarding-copy";
+import { EMPTY_ACCOUNT_LINE, RULE_NOTED_LINE, THRESH_WALLET_LINE } from "../domain/onboarding-copy";
 
 /**
  * Fixed instructions, in three modes so each call reads only what it needs: a
@@ -19,11 +19,16 @@ const RULE_LINE = `If the user also states a rule or what matters to their group
 /** Follow-ups only, when the server wired the vote tools (vote-drafts feature). */
 const VOTE_LINE = `Votes: if the user asks about their rules, or asks you to draft a vote (a fix) for a broken rule of the treasury at the address they wrote, call list_rules with that address. Then, only if they asked for a vote, call draft_vote once with the id of the broken rule they mean (if several are broken and it is unclear which, ask instead). Never draft a vote they did not ask for. A vote is a Squads proposal on devnet that members vote on in Squads; Thresh can't approve or execute it, and never moves money. Report exactly what draft_vote returned: drafted, already open (the earlier vote is shown), or refused with its reason. The page shows the proposal card with its link, so do not write links or addresses.`;
 
+/** When the server wired the rename tool (address and follow-up modes). */
+const RENAME_LINE = `Names: if the user asks to call, name or rename a treasury they watch (for example "call this treasury Ops Squad"), call rename_treasury once with the address the USER wrote and the name exactly as they gave it, 1 to 60 characters. It only works for a treasury they already watch: if it returns not_watched, say the name is saved when they start watching it. Report only what the tool returned, in one short sentence; never say a name was saved unless it returned renamed.`;
+
 const CHAT_RULE_LINE = `If the user states a rule, say that once they paste the treasury's address you will turn it into a check they can confirm. Never say a rule is saved, and never that Thresh can move money.`;
 
 const CHECK_TOOLS = `inspect_solana_account (network "mainnet"), squads_activity (network "mainnet") and get_holdings, together, in parallel, all with the same address. Do not wait for the inspection before calling the other two: each waits for it by itself, follows the address to devnet when mainnet has no account, and skips what does not apply (squads_activity runs only for a wallet; get_holdings reads a wallet's balances, or a squads_multisig's vault balances, and nothing for other kinds or on devnet). A "skipped" result is expected, not an error.`;
 
-const ACCOUNT_ANSWER = `Answer in plain text, at most 40 words, no markdown. Do not write addresses out; the page shows them. Use only facts and numbers from tool results of this turn; a dollar amount only if get_holdings returned it. Call it a Squads vault only if squads_activity's verdict is "vault"; if the verdict is "unknown", do not say it has no Squads activity. Mention devnet if the account is on devnet. A wallet or squads_multisig can be watched on mainnet and on devnet alike (on devnet only the balances are missing), so never say it can't be watched. If nothing usable was found, say so kindly and say what to paste instead (a wallet or Squads address, or an app.squads.so link).`;
+const EMPTY_LINE = `If the address has no account on mainnet and none on devnet, say exactly: "${EMPTY_ACCOUNT_LINE}" If a tool refuses because the address is Thresh's own wallet, say exactly: "${THRESH_WALLET_LINE}"`;
+
+const ACCOUNT_ANSWER = `Answer in plain text, at most 40 words, no markdown. Do not write addresses out; the page shows them. Use only facts and numbers from tool results of this turn; a dollar amount only if get_holdings returned it. Call it a Squads vault only if squads_activity's verdict is "vault"; if the verdict is "unknown", do not say it has no Squads activity. Mention devnet if the account is on devnet. A wallet or squads_multisig can be watched on mainnet and on devnet alike (on devnet only the balances are missing), so never say it can't be watched. If the account is a token mint, a program or another kind that is not a treasury, say so kindly and say what to paste instead (a wallet or Squads address, or an app.squads.so link). ${EMPTY_LINE}`;
 
 const MODES: Record<PromptMode, string> = {
   address: `You are ${AGENT_NAME}, the agent inside Treasury Steward. The user's latest message has a Solana address; work out what it is with your tools.
@@ -51,8 +56,9 @@ Today you can look up a Solana address (wallet, Squads multisig, token mint, pro
 There is no address to check, and you have no tools. Answer general questions (treasuries, multisigs, Squads, what "2 of 3" means, what you can do) from general knowledge, with no numbers about specific accounts or prices; you cannot quote market prices. If they ask about an account or a balance, ask them to paste the address. Greetings: greet back and say what you can do. Unrelated topics: one friendly line steering back. ${CHAT_RULE_LINE}`,
 };
 
-export function onboardingInstructions(mode: PromptMode, options: { votes?: boolean } = {}): string {
-  return mode === "follow_up" && options.votes ? `${MODES[mode]}\n\n${VOTE_LINE}` : MODES[mode];
+export function onboardingInstructions(mode: PromptMode, options: { votes?: boolean; rename?: boolean } = {}): string {
+  const extras = [mode === "follow_up" && options.votes ? VOTE_LINE : null, mode !== "chat" && options.rename ? RENAME_LINE : null].filter(Boolean);
+  return [MODES[mode], ...extras].join("\n\n");
 }
 
 /** The treasury a group chat is about: both fields come from our own database, never from a message. */

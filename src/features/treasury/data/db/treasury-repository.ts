@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, or, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 
 import type { SolanaNetwork } from "../../domain/solana-account";
@@ -51,6 +51,14 @@ export class TreasuryRepository {
     return this.db.select().from(treasuries).where(eq(treasuries.address, address));
   }
 
+  /** The treasuries watched at an address: as the watched address itself, or as the Squads multisig that owns the vault. */
+  async listWatchedAt(address: string): Promise<WatchedTreasury[]> {
+    return this.db
+      .select()
+      .from(treasuries)
+      .where(or(eq(treasuries.address, address), eq(treasuries.multisigAddress, address)));
+  }
+
   async getById(id: string): Promise<WatchedTreasury | null> {
     const [row] = await this.db.select().from(treasuries).where(eq(treasuries.id, id));
     return row ?? null;
@@ -58,6 +66,12 @@ export class TreasuryRepository {
 
   async get(address: string, network: SolanaNetwork): Promise<WatchedTreasury | null> {
     const [row] = await this.db.select().from(treasuries).where(sameTreasury(address, network));
+    return row ?? null;
+  }
+
+  /** Names a watched treasury. Returns the row, or null when it is not watched. */
+  async setLabel(address: string, network: SolanaNetwork, label: string): Promise<WatchedTreasury | null> {
+    const [row] = await this.db.update(treasuries).set({ label }).where(sameTreasury(address, network)).returning();
     return row ?? null;
   }
 

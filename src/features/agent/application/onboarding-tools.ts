@@ -80,11 +80,24 @@ export function createOnboardingTools(session: OnboardingSession) {
     }),
 
     ...(session.canDraftVotes ? voteTools(session) : {}),
+    ...(session.canRename ? renameTools(session) : {}),
 
     get_holdings: tool({
       description: "Count and total USD value of coins, from CoinGecko. Call it in the same step as inspect_solana_account, with the same candidate address: it waits for the inspection, then reads a wallet's own balances or a squads_multisig's vault balances (the result's address is the one read). Other kinds, and devnet (CoinGecko has no devnet data), return \"skipped\", which is expected.",
       inputSchema: z.object({ address: addressInput }),
       execute: ({ address }) => safely(() => session.holdings(address, "agent")),
+    }),
+  };
+}
+
+/** Naming a watched treasury, when the user asks ("call this treasury Ops Squad"). */
+function renameTools(session: OnboardingSession) {
+  return {
+    rename_treasury: tool({
+      description:
+        "Renames a treasury the user already watches. Call it only when the user asked to name or rename a treasury, once, with an address the user wrote (the treasury's vault or its Squads multisig) and the name exactly as the user gave it, 1 to 60 characters; never invent or improve a name. A treasury that is not watched yet returns not_watched: say it is named when they start watching it. Say only what the tool returned.",
+      inputSchema: z.object({ address: addressInput, name: z.string().describe("The new name, in the user's own words.") }),
+      execute: ({ address, name }) => safely(() => session.rename(address, name)),
     }),
   };
 }

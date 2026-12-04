@@ -4,9 +4,9 @@ import type { CompileResult } from "@/features/rules/application/compile-rule";
 
 import type { ChatTurn } from "../domain/chat-history";
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
-import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
+import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, PINNED_KINDS, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
 import { groupInstructions, onboardingInstructions, type GroupScope, type PromptMode } from "./onboarding-prompt";
-import { createOnboardingSession, type ChatVote, type OnboardingDeps, type OnboardingSession } from "./onboarding-session";
+import { createOnboardingSession, type ChatRename, type ChatVote, type OnboardingDeps, type OnboardingSession } from "./onboarding-session";
 import { createOnboardingTools } from "./onboarding-tools";
 
 /** Past this the model counts as offline and the checks answer alone (brief: ~20s). */
@@ -55,6 +55,8 @@ export type OnboardingRun = OnboardOutcome & {
   ruleProposals: CompileResult[];
   /** Squads votes drafted (or found open) this turn, for their cards. */
   votes?: ChatVote[];
+  /** Treasuries renamed this turn (rename_treasury), so the page can refresh its sidebar and header. */
+  renamed?: ChatRename[];
   /** Model calls (LLM round trips) when the model answered; the eval keeps this at 3 or fewer. */
   modelCalls?: number;
 };
@@ -81,7 +83,7 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     const earlier = (input.history ?? []).flatMap((turn) => (turn.role === "user" ? [turn.text] : []));
     const texts = input.treasury ? { latest: "", earlier: [input.treasury.address] } : { latest: input.text, earlier };
     // Votes are drafted from the app's chat only; a group chat (Telegram) keeps its own tools.
-    const deps = input.treasury ? { ...input.deps, votes: undefined } : input.deps;
+    const deps = input.treasury ? { ...input.deps, votes: undefined, rename: undefined } : input.deps;
     const session = createOnboardingSession(texts, deps, input.onStep, run.signal);
 
     let modelLine: string | null = null;
@@ -106,17 +108,19 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     const steps = session.steps();
     const ruleProposals = session.proposals();
     const votes = session.votes();
+    const renamed = session.renamed();
     if (session.candidates.length === 0 && steps.length === 0) {
       // A plain question: no tool ran, so there is no kind, only the answer.
-      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes };
+      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed };
     }
     const classification = session.classify();
-    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes };
+    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes, renamed };
 
     // If the checks had to add evidence, the model answered without it: its line is not trusted.
+    // Kinds with a decided sentence (nothing here, Thresh's own wallet) never use the model's wording.
     const checksAddedEvidence = steps.some((step) => step.by === "checks");
-    const summary = (!offline && !checksAddedEvidence && modelLine) || summarizeResult(classification);
-    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes };
+    const summary = (!offline && !checksAddedEvidence && !PINNED_KINDS.has(classification.kind) && modelLine) || summarizeResult(classification);
+    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed };
   } finally {
     clearTimeout(totalTimer);
     unlink();
@@ -129,6 +133,8 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
 const CHECK_TOOLS = ["inspect_solana_account", "squads_activity", "get_holdings"] as const;
 /** Compiles a rule the member wrote; called in the same turn as the checks. */
 const RULE_TOOL = "compile_rule";
+/** Names a watched treasury the user asked to rename. */
+const RENAME_TOOL = "rename_treasury";
 /** A follow-up's vote tools: list the rules, then (only if asked) draft one vote. */
 const LIST_RULES_TOOL = "list_rules";
 const DRAFT_VOTE_TOOL = "draft_vote";
@@ -143,10 +149,12 @@ async function askModel(
   // An address in the latest message: find, check, then answer. Otherwise the
   // model answers at once; it gets tools only if the user wrote an address earlier.
   const forced = session.candidates.length > 0 ? FORCED_STEPS : 0;
+  const listTools: (typeof LIST_RULES_TOOL)[] = session.canDraftVotes ? [LIST_RULES_TOOL] : [];
+  const renameTools: (typeof RENAME_TOOL)[] = session.canRename ? [RENAME_TOOL] : [];
   const mode: PromptMode = forced > 0 ? "address" : session.hasAddresses ? "follow_up" : "chat";
   const result = streamText({
     model: input.model(),
-    instructions: input.treasury ? groupInstructions(input.treasury) : onboardingInstructions(mode, { votes: session.canDraftVotes }),
+    instructions: input.treasury ? groupInstructions(input.treasury) : onboardingInstructions(mode, { votes: session.canDraftVotes, rename: session.canRename }),
     // The user's text goes here only, never into the instructions.
     messages: [...(input.history ?? []).map((turn) => ({ role: turn.role, content: turn.text })), { role: "user" as const, content: input.text }],
     tools: session.hasAddresses ? createOnboardingTools(session) : undefined,
@@ -155,13 +163,13 @@ async function askModel(
       if (forced > 0) {
         // Turn 1 finds the candidates; turn 2 must check one (all three tools at once); turn 3 answers.
         if (stepNumber === 0) return { toolChoice: { type: "tool", toolName: "extract_candidates" } };
-        if (stepNumber === 1) return { toolChoice: "required", activeTools: [...CHECK_TOOLS, RULE_TOOL] };
+        if (stepNumber === 1) return { toolChoice: "required", activeTools: [...CHECK_TOOLS, RULE_TOOL, ...renameTools] };
         return undefined;
       }
       if (!session.hasAddresses) return undefined;
       // A follow-up about an address from earlier: one optional round of checks (or its rules), then the
       // answer; after list_rules, one optional draft_vote before the answer.
-      if (stepNumber === 0) return { activeTools: session.canDraftVotes ? [...CHECK_TOOLS, LIST_RULES_TOOL] : [...CHECK_TOOLS] };
+      if (stepNumber === 0) return { activeTools: [...CHECK_TOOLS, ...listTools, ...renameTools] };
       if (stepNumber === 1 && session.hasListedRules()) return { activeTools: [DRAFT_VOTE_TOOL] };
       return { toolChoice: "none" };
     },

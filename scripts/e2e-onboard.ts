@@ -186,7 +186,7 @@ async function addressFollowUp(page: Page) {
   await page.waitForURL((url) => url.pathname === `/t/${PYTH_OPS_VAULT}`, { timeout: 20_000 });
   console.log(`ok  Enter -> ${new URL(page.url()).pathname}`);
   // Watching with no rules still saves the treasury: it is in the sidebar.
-  const listed = page.getByRole("list", { name: "Watched treasuries" }).getByRole("link", { name: /Treasury GAdn…bJA2/ });
+  const listed = page.getByRole("list", { name: "Watched treasuries" }).getByRole("link", { name: /Pyth operations/ });
   await listed.waitFor({ timeout: 20_000 });
   if ((await listed.getAttribute("aria-current")) !== "page") fail("watch: the sidebar does not highlight the treasury");
   console.log("ok  watched with no rules: listed in the sidebar");

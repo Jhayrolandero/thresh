@@ -1,6 +1,6 @@
 import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
-import { shortenAddress } from "@/features/treasury/domain/solana-address";
+import { defaultLabel } from "@/features/treasury/domain/treasury-label";
 import type { WatchableKind, WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import type { RuleRepository } from "../data/rule-repository";
@@ -23,9 +23,6 @@ export type ManageDeps = {
 
 export type TreasuryTarget = { address: string; network: SolanaNetwork };
 export type RuleInput = { text: string; check: unknown; addedBy: RuleAuthor };
-
-/** The label a treasury gets when it is first watched. */
-export const defaultLabel = (address: string) => `Treasury ${shortenAddress(address)}`;
 
 const MAX_TEXT = 200;
 
@@ -54,7 +51,7 @@ function newOnly(drafts: RuleDraft[], existing: Rule[]): RuleDraft[] {
 
 /**
  * "Start watching": save (or refresh) the treasury, then add the ticked rules.
- * A first watch gets the default label; a stored label is kept. The Neon HTTP
+ * A first watch gets the default label (a known public treasury's name, else "Treasury <short>"); a stored label is kept. The Neon HTTP
  * driver has no transactions, so this is an upsert then one multi-row insert.
  */
 export async function startWatching(

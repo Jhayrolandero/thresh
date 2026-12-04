@@ -7,6 +7,8 @@ export type OnboardEvidence = {
   candidates: AddressCandidate[];
   /** Successful inspections only, any network. */
   inspections: AccountInspection[];
+  /** Thresh's own wallets: an address in here is classified from the address alone. */
+  own?: ReadonlySet<string>;
 };
 
 export type Classification = Omit<OnboardResult, "summary">;
@@ -21,23 +23,28 @@ const WATCHABLE = new Set(["wallet", "squads_multisig"]);
  * Per candidate: its mainnet account if it exists; else its devnet account
  * (which may also be empty); undecided when mainnet could not be read, or
  * mainnet is empty and devnet could not be read. Across candidates (text
- * order): the first watchable one; else, if any candidate is undecided,
+ * order): the first watchable one (Thresh's own wallet is decided from the address and is never watchable); else, if any candidate is undecided,
  * nothing (it could be the treasury); else the first one. Null means
  * undecided.
  */
 export function classifyOnboarding(evidence: OnboardEvidence): Classification | null {
   if (evidence.candidates.length === 0) return { kind: "not_an_address" };
 
-  const decisions = evidence.candidates.map((candidate) => decideCandidate(candidate.address, evidence.inspections));
+  const decisions = evidence.candidates.map((candidate): Classification | null => {
+    if (evidence.own?.has(candidate.address)) return { kind: "thresh_wallet", address: candidate.address, network: "mainnet" };
+    const found = decideCandidate(candidate.address, evidence.inspections);
+    return found && toClassification(found);
+  });
   const watchable = decisions.find((d) => d !== null && WATCHABLE.has(d.kind));
-  if (watchable) return toClassification(watchable);
+  if (watchable) return watchable;
   if (decisions.some((d) => d === null)) return null;
-  return toClassification(decisions[0]!);
+  return decisions[0]!;
 }
 
 /** For a null classification: devnet_unreachable when a candidate is empty on mainnet with no devnet answer. */
 export function undecidedReason(evidence: OnboardEvidence): UndecidedReason {
   const devnetMissing = evidence.candidates.some(({ address }) => {
+    if (evidence.own?.has(address)) return false;
     const mainnet = inspectionOn(evidence.inspections, address, "mainnet");
     return mainnet?.kind === "empty_account" && !inspectionOn(evidence.inspections, address, "devnet");
   });

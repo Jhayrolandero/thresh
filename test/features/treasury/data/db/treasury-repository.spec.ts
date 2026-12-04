@@ -35,6 +35,22 @@ describe("TreasuryRepository (in-process Postgres, real migration files)", () =>
     expect(row.createdAt).toBeInstanceOf(Date);
   });
 
+  it("setLabel names one network's row only, and says when nothing is watched", async () => {
+    await repo.watch({ address: WALLET, network: "mainnet", kind: "wallet", label: "Ops" });
+    await repo.watch({ address: WALLET, network: "devnet", kind: "wallet", label: "Ops" });
+    expect(await repo.setLabel(WALLET, "devnet", "Test pot")).toMatchObject({ network: "devnet", label: "Test pot" });
+    expect((await repo.get(WALLET, "mainnet"))?.label).toBe("Ops");
+    expect(await repo.setLabel(VAULT, "mainnet", "Nope")).toBeNull();
+    expect(await repo.get(VAULT, "mainnet")).toBeNull();
+  });
+
+  it("listWatchedAt finds a treasury by its vault or by its multisig", async () => {
+    await repo.watch({ address: WALLET, network: "mainnet", kind: "squads_vault", multisigAddress: VAULT });
+    expect((await repo.listWatchedAt(WALLET)).map((t) => t.address)).toEqual([WALLET]);
+    expect((await repo.listWatchedAt(VAULT)).map((t) => t.address)).toEqual([WALLET]);
+    expect(await repo.listWatchedAt("AQLXbkYSS4epcwgmh7MLMjxN8C6bNsds7tLYZfwu5dQx")).toEqual([]);
+  });
+
   it("watching the same address and network twice is one row", async () => {
     const first = await repo.watch({ address: WALLET, network: "mainnet", kind: "wallet", label: "Ops" });
     const second = await repo.watch({ address: WALLET, network: "mainnet", kind: "squads_vault", multisigAddress: VAULT });
