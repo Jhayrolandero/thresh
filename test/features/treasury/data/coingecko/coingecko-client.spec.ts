@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   COINGECKO_PRO_BASE_URL,
   createCoinGeckoClient,
+  parseRetryAfter,
 } from "@/features/treasury/data/coingecko/coingecko-client";
 import {
   CoinGeckoError,
@@ -43,6 +44,10 @@ describe("getWalletBalances", () => {
 
     expect(calls[0].url.pathname).toBe(`/api/v3/onchain/wallets/${JITO}/balances`);
     expect(calls[0].url.searchParams.get("networks")).toBe("solana");
+    expect(calls[0].url.searchParams.get("per_page")).toBe("100");
+    expect(calls[0].url.searchParams.get("page")).toBe("1");
+    expect(calls).toHaveLength(1);
+    expect(result).toMatchObject({ pagesFetched: 1, truncated: false });
     expect(result.walletAddress).toBe(JITO);
     expect(result.totalValueUsd).toBeCloseTo(3338264.57438151, 4);
     expect(result.holdingCount).toBe(22);
@@ -65,6 +70,74 @@ describe("getWalletBalances", () => {
     const unpriced = result.holdings.filter((h) => h.priceUsd === null);
     expect(unpriced.length).toBeGreaterThan(0);
     for (const h of unpriced) expect(h.valueUsd).toBeNull();
+  });
+});
+
+describe("getWalletBalances paging (synthetic: no recorded wallet has over 100 holdings)", () => {
+  type BalancesBody = { data: { attributes: { total_holdings: number; balances: unknown[] } } };
+
+  /** A wallet of `count` holdings (clones of the recorded JTO row); page sizes follow per_page, or `pageSizes` when given. */
+  function pagedBalances(count: number, pageSizes?: number[]) {
+    const template = fixture("wallet-balances-jito") as BalancesBody;
+    const row = template.data.attributes.balances[0];
+    return fakeFetch((url) => {
+      const page = Number(url.searchParams.get("page"));
+      const perPage = Number(url.searchParams.get("per_page"));
+      const start = (page - 1) * perPage;
+      const size = pageSizes ? (pageSizes[page - 1] ?? 0) : Math.max(0, Math.min(perPage, count - start));
+      const body = structuredClone(template);
+      body.data.attributes.total_holdings = count;
+      body.data.attributes.balances = Array.from({ length: size }, () => row);
+      return json(body);
+    });
+  }
+
+  it("pages through every page until it has total_holdings", async () => {
+    const fake = pagedBalances(230);
+    const client = createCoinGeckoClient({ apiKey: TEST_KEY, fetch: fake.fetch });
+    const result = await client.getWalletBalances(JITO);
+
+    expect(fake.calls.map((c) => c.url.searchParams.get("page"))).toEqual(["1", "2", "3"]);
+    expect(result.holdings).toHaveLength(230);
+    expect(result).toMatchObject({ holdingCount: 230, pagesFetched: 3, truncated: false });
+  });
+
+  it("stops at the page cap and says it was truncated", async () => {
+    const fake = pagedBalances(230);
+    const client = createCoinGeckoClient({ apiKey: TEST_KEY, fetch: fake.fetch });
+    const result = await client.getWalletBalances(JITO, { maxPages: 2 });
+
+    expect(fake.calls).toHaveLength(2);
+    expect(result.holdings).toHaveLength(200);
+    expect(result).toMatchObject({ holdingCount: 230, pagesFetched: 2, truncated: true });
+  });
+
+  it("stops on a short page even if the count says there is more", async () => {
+    const fake = pagedBalances(250, [100, 30, 100]);
+    const client = createCoinGeckoClient({ apiKey: TEST_KEY, fetch: fake.fetch });
+    const result = await client.getWalletBalances(JITO);
+
+    expect(fake.calls).toHaveLength(2);
+    expect(result).toMatchObject({ pagesFetched: 2, truncated: true });
+    expect(result.holdings).toHaveLength(130);
+  });
+
+  it("rejects a non-positive page cap before calling", async () => {
+    const fake = pagedBalances(10);
+    const client = createCoinGeckoClient({ apiKey: TEST_KEY, fetch: fake.fetch });
+    await expect(client.getWalletBalances(JITO, { maxPages: 0 })).rejects.toBeInstanceOf(RangeError);
+    expect(fake.calls).toHaveLength(0);
+  });
+});
+
+describe("getWalletBalances null balance", () => {
+  it("derives balance from balance_raw / 10^decimals when balance is null (synthetic: CoinGecko docs say it can be)", async () => {
+    const body = fixture("wallet-balances-jito") as { data: { attributes: { balances: Record<string, unknown>[] } } };
+    body.data.attributes.balances[0].balance = null;
+    const { client } = clientServing(body);
+    const result = await client.getWalletBalances(JITO);
+    expect(result.holdings[0].balanceRaw).toBe("13544877000000000");
+    expect(result.holdings[0].balance).toBe(13544877);
   });
 });
 
@@ -219,6 +292,23 @@ describe("getTokenPools", () => {
   });
 });
 
+describe("parseRetryAfter", () => {
+  const now = Date.parse("2026-12-04T06:00:00Z");
+
+  it.each([
+    ["17", 17],
+    [" 0 ", 0],
+    ["Fri, 04 Dec 2026 06:01:00 GMT", 60],
+    ["Fri, 04 Dec 2026 06:00:00 GMT", 0],
+    ["Fri, 04 Dec 2026 05:59:00 GMT", 0],
+    ["soon", null],
+    ["", null],
+    [null, null],
+  ])("%j gives %j", (header, expected) => {
+    expect(parseRetryAfter(header, now)).toBe(expected);
+  });
+});
+
 describe("errors", () => {
   const expectNoKey = (error: unknown) => {
     expect(String((error as Error).message)).not.toContain(TEST_KEY);
@@ -231,6 +321,17 @@ describe("errors", () => {
     expect(error).toBeInstanceOf(CoinGeckoRateLimitError);
     expect(error).toMatchObject({ status: 429, retryAfterSeconds: 17, path: "/global" });
     expectNoKey(error);
+  });
+
+  it("reads an HTTP-date retry-after as seconds from now", async () => {
+    const now = Date.parse("2026-12-04T06:00:00Z");
+    const client = createCoinGeckoClient({
+      apiKey: TEST_KEY,
+      now: () => now,
+      fetch: fakeFetch(() => json({}, { status: 429, headers: { "retry-after": "Fri, 04 Dec 2026 06:00:45 GMT" } })).fetch,
+    });
+    const error = await client.getGlobal().catch((e: unknown) => e);
+    expect((error as CoinGeckoRateLimitError).retryAfterSeconds).toBe(45);
   });
 
   it("gives retryAfterSeconds null when the 429 has no retry-after", async () => {

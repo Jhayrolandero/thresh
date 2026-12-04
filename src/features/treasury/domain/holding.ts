@@ -22,6 +22,10 @@ export type Holding = {
 export type WalletBalances = {
   walletAddress: string;
   totalValueUsd: number;
+  /** Holdings CoinGecko counts for the wallet; holdings.length is lower only when truncated. */
   holdingCount: number;
   holdings: Holding[];
+  pagesFetched: number;
+  /** True when we hold fewer holdings than holdingCount (the page cap stopped us). */
+  truncated: boolean;
 };

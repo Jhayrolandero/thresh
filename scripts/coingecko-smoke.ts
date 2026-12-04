@@ -21,6 +21,7 @@ async function main() {
 
   console.log("Pyth ops treasury (solana)");
   console.log(`holdings: ${balances.holdings.length} (reported ${balances.holdingCount}, priced ${priced})`);
+  console.log(`pages: ${balances.pagesFetched}${balances.truncated ? " (truncated at the page cap)" : ""}`);
   console.log(`total value: ${usd.format(balances.totalValueUsd)}`);
   console.log(COINGECKO_ATTRIBUTION);
 }

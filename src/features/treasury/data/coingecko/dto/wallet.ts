@@ -12,8 +12,9 @@ const balanceDto = z.object({
   symbol: z.string().nullable(),
   decimals: z.number().int(),
   coingecko_coin_id: z.string().nullable(),
-  balance_raw: z.string(),
-  balance: decimalString,
+  balance_raw: z.string().regex(/^\d+$/),
+  // CoinGecko docs: balance is null when the token cannot be resolved; derive it from balance_raw.
+  balance: decimalString.nullable(),
   price_usd: decimalString.nullable(),
   value_usd: decimalString.nullable(),
   h24_price_change_percentage: decimalString.nullable(),
@@ -31,7 +32,10 @@ export const walletBalancesDto = z.object({
   }),
 });
 
-export function toWalletBalances(dto: z.infer<typeof walletBalancesDto>): WalletBalances {
+/** One page of balances; the totals cover the whole wallet, holdings only this page. */
+export type WalletBalancesPage = Omit<WalletBalances, "pagesFetched" | "truncated">;
+
+export function toWalletBalancesPage(dto: z.infer<typeof walletBalancesDto>): WalletBalancesPage {
   const a = dto.data.attributes;
   return {
     walletAddress: a.wallet_address,
@@ -51,7 +55,7 @@ function toHolding(b: z.infer<typeof balanceDto>): Holding {
     decimals: b.decimals,
     coingeckoCoinId: b.coingecko_coin_id,
     balanceRaw: b.balance_raw,
-    balance: b.balance,
+    balance: b.balance ?? rawToAmount(b.balance_raw, b.decimals),
     priceUsd: b.price_usd,
     valueUsd: b.value_usd,
     priceChange24hPct: b.h24_price_change_percentage,
