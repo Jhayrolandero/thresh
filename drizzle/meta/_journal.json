@@ -8,6 +8,13 @@
       "when": 1796371476321,
       "tag": "0000_tearful_toro",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796377717312,
+      "tag": "0001_fancy_groot",
+      "breakpoints": true
     }
   ]
 }

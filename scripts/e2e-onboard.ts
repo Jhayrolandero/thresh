@@ -4,20 +4,29 @@
  *   1. idle: the public-treasury cards show live numbers, a chip fills the composer without sending
  *   2. a question typed with Shift+Enter (a new line, not a send), then Enter: the answer streams, no Watch
  *   3. junk text stays on / with a reply and no Watch
- *   4. the Pyth ops address as a follow-up -> "Watch this treasury" (focused) -> Enter -> /t/<address>
+ *   4. the Pyth ops address as a follow-up -> "Watch this treasury" (focused) -> Enter
+ *      -> saved with no rules (listed in the sidebar) and /t/<address>
  *   5. clicking a public-treasury card sends it and offers Watch
  * With --offline (against a server whose AI proxy is unreachable): a question gets
  * "Thresh is offline right now, try again in a moment." and no Watch.
- * Exits 1 on any failure.
+ * Step 4 writes to the real database: it refuses to run when the Pyth ops vault
+ * is already watched, and removes it at the end. Exits 1 on any failure.
  * Run: pnpm e2e:onboard http://localhost:3200 [--shots=<dir>] [--offline]
  * Chrome path: CHROME_PATH, else the macOS default install.
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
+import { neon } from "@neondatabase/serverless";
+import { config } from "dotenv";
+import { drizzle } from "drizzle-orm/neon-http";
 import { chromium, type Locator, type Page } from "playwright-core";
 
+import * as schema from "@/features/treasury/data/db/schema";
+import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { PYTH_OPS_VAULT } from "@/features/treasury/domain/public-treasuries";
+
+config({ quiet: true });
 
 const DEFAULT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 /** Model + RPC + CoinGecko, or the 20s fallback: generous but bounded. */
@@ -46,7 +55,13 @@ function fail(message: string): never {
 
 const composer = (page: Page) => page.getByLabel("Message Thresh");
 const answers = (page: Page) => page.locator("[data-answer]");
-const watchLink = (page: Page) => page.getByRole("link", { name: "Watch this treasury" });
+const watchLink = (page: Page) => page.getByRole("button", { name: "Watch this treasury" });
+
+function repository(): TreasuryRepository {
+  const url = process.env.DATABASE_URL?.trim();
+  if (!url) fail("DATABASE_URL is not set");
+  return new TreasuryRepository(drizzle(neon(url), { schema }));
+}
 
 /** Waits for the next answer (one more than `before`) and for the reply to finish; returns its text. Notes how many distinct states streamed in. */
 async function nextAnswer(page: Page, before: number): Promise<{ text: string; states: number; firstLength: number }> {
@@ -68,6 +83,10 @@ async function nextAnswer(page: Page, before: number): Promise<{ text: string; s
 
 async function main() {
   if (!baseUrl) fail("usage: pnpm e2e:onboard <dev server URL, e.g. http://localhost:3200> [--shots=<dir>] [--offline]");
+  const repo = offline ? null : repository();
+  if (repo && (await repo.get(PYTH_OPS_VAULT, "mainnet"))) {
+    fail("the Pyth ops vault is already watched in this database; this check would delete it. Remove it first.");
+  }
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || DEFAULT_CHROME, headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
@@ -85,6 +104,10 @@ async function main() {
     await cardClick(await browser.newPage({ viewport: { width: 1280, height: 1000 } }));
   } finally {
     await browser.close();
+    if (repo) {
+      const removed = await repo.remove(PYTH_OPS_VAULT, "mainnet");
+      console.log(`cleanup: watched treasury ${removed ? "removed" : "was not saved"}`);
+    }
   }
   console.log("e2e:onboard passed");
 }
@@ -162,6 +185,11 @@ async function addressFollowUp(page: Page) {
   await page.keyboard.press("Enter");
   await page.waitForURL((url) => url.pathname === `/t/${PYTH_OPS_VAULT}`, { timeout: 20_000 });
   console.log(`ok  Enter -> ${new URL(page.url()).pathname}`);
+  // Watching with no rules still saves the treasury: it is in the sidebar.
+  const listed = page.getByRole("list", { name: "Watched treasuries" }).getByRole("link", { name: /Treasury GAdn…bJA2/ });
+  await listed.waitFor({ timeout: 20_000 });
+  if ((await listed.getAttribute("aria-current")) !== "page") fail("watch: the sidebar does not highlight the treasury");
+  console.log("ok  watched with no rules: listed in the sidebar");
   await shot(page, "4-treasury-page");
 }
 

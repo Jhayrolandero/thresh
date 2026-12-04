@@ -246,9 +246,9 @@ describe("runOnboarding with a scripted model", () => {
 
     expect(run).toMatchObject({ agent: "answered", modelCalls: 3 });
     expect(model.doStreamCalls).toHaveLength(3);
-    // The check turn must call tools, and only the three check tools.
+    // The check turn must call tools: the three check tools, and compile_rule for rules in the message.
     expect(model.doStreamCalls[1].toolChoice).toEqual({ type: "required" });
-    expect(model.doStreamCalls[1].tools?.map((t) => t.name).sort()).toEqual(["get_holdings", "inspect_solana_account", "squads_activity"]);
+    expect(model.doStreamCalls[1].tools?.map((t) => t.name).sort()).toEqual(["compile_rule", "get_holdings", "inspect_solana_account", "squads_activity"]);
     expect(run.result).toEqual({
       kind: "wallet",
       address: PYTH_VAULT,

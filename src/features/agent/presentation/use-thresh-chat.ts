@@ -28,7 +28,7 @@ export function useThreshChat() {
     controller.current = current;
     const id = `turn-${(counter.current += 1)}`;
     const patch = (change: Partial<ChatTurnState>) => setTurns((all) => all.map((t) => (t.id === id ? { ...t, ...change } : t)));
-    setTurns([...base, { id, text, steps: [], streamed: "", outcome: null, phase: "running", startedAt: Date.now(), finishedAt: null }]);
+    setTurns([...base, { id, text, steps: [], streamed: "", outcome: null, rules: null, phase: "running", startedAt: Date.now(), finishedAt: null }]);
 
     try {
       const transport = new DefaultChatTransport<OnboardUIMessage>({ api: ONBOARD_API_PATH });
@@ -45,7 +45,9 @@ export function useThreshChat() {
         const outcomePart = message.parts.find((part) => part.type === "data-outcome");
         const outcome = outcomePart?.type === "data-outcome" ? outcomePart.data : null;
         answered = outcome !== null;
+        const rulesPart = message.parts.find((part) => part.type === "data-rules");
         patch({
+          rules: rulesPart?.type === "data-rules" ? rulesPart.data : null,
           steps: message.parts.flatMap((part) => (part.type === "data-step" ? [part.data] : [])),
           streamed: message.parts.findLast((part) => part.type === "text")?.text ?? "",
           outcome,

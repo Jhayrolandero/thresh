@@ -1,0 +1,86 @@
+import "server-only";
+
+import { getModel } from "@/features/agent/application/get-model";
+import { describeFailure } from "@/features/treasury/application/failure-message";
+import { getCachedSources } from "@/features/treasury/application/server-dashboard";
+import type { TreasurySources } from "@/features/treasury/application/treasury-sources";
+import { createServerDb } from "@/features/treasury/data/db/server-db";
+import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
+
+import { RuleRepository } from "../data/rule-repository";
+import { needsHistory } from "../domain/check";
+import { compileRule, type CompileResult } from "./compile-rule";
+import { buildOnboardRules, type OnboardRules } from "./onboarding-rules";
+import { ruleSnapshotFrom } from "./rule-snapshot";
+import { checkTreasuryRules, getTreasuryRules, type SnapshotLoader, type TreasuryRules } from "./treasury-rules";
+
+/** Reading holdings and transfers for the rule cards may not hold up the chat. */
+const SUGGEST_TIMEOUT_MS = 20_000;
+
+function repositories() {
+  const db = createServerDb();
+  return { treasuries: new TreasuryRepository(db), rules: new RuleRepository(db) };
+}
+
+/** The rules are checked on the dashboard's own reads (cached per treasury for a minute). */
+const loadSnapshot: SnapshotLoader = (treasury, options) =>
+  ruleSnapshotFrom(getCachedSources(treasury.address, treasury.network), options);
+
+export type Target = { address: string; network: SolanaNetwork };
+
+/**
+ * A watched treasury's rules, checked now; null when it is not watched. Pass
+ * the dashboard's sources to check them on exactly what the dashboard shows.
+ */
+export function getServerTreasuryRules(target: Target, sources?: TreasurySources): Promise<TreasuryRules | null> {
+  const snapshot: SnapshotLoader = sources ? (_t, options) => ruleSnapshotFrom(sources, options) : loadSnapshot;
+  return getTreasuryRules({ ...repositories(), snapshot }, target);
+}
+
+/** Every watched treasury, newest first. */
+export function listWatchedTreasuries(): Promise<WatchedTreasury[]> {
+  return repositories().treasuries.list();
+}
+
+/** The address's saved label on each network it is watched on. */
+export async function watchedLabels(address: string): Promise<Partial<Record<SolanaNetwork, string>>> {
+  const rows = await repositories().treasuries.listByAddress(address);
+  return Object.fromEntries(rows.flatMap((t) => (t.label ? [[t.network, t.label]] : [])));
+}
+
+/** How many of a treasury's rules are broken right now. */
+export async function brokenRuleCount(treasury: WatchedTreasury): Promise<number> {
+  const rules = await repositories().rules.listByTreasury(treasury.id);
+  if (!rules.some((r) => r.enabled)) return 0;
+  const checked = await checkTreasuryRules({ snapshot: loadSnapshot }, treasury, rules);
+  return checked.rows.filter((r) => r.result?.status === "broken").length;
+}
+
+/** The rule cards after a watchable result: starter rules and the member's own, checked on the treasury's data. */
+export async function suggestRules(target: Target, proposals: readonly CompileResult[]): Promise<OnboardRules> {
+  const sources = getCachedSources(target.address, target.network);
+  const history = proposals.some((p) => p.status === "compiled" && needsHistory(p.check));
+  const build = ruleSnapshotFrom(sources, { needsHistory: history }).then((snapshot) => buildOnboardRules(snapshot, proposals));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<OnboardRules>((resolve) => {
+    timer = setTimeout(() => resolve({ status: "unavailable", reason: "Reading the holdings for rule ideas took too long." }), SUGGEST_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([build, timeout]);
+  } catch (error) {
+    return { status: "unavailable", reason: describeFailure(error) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Compiles a rule typed on the Rules tab, with the coins the treasury holds as context. */
+export async function compileRuleFor(target: Target, text: string): Promise<CompileResult> {
+  const snapshot = await ruleSnapshotFrom(getCachedSources(target.address, target.network), { needsHistory: false });
+  const held = snapshot.holdings.status === "ok" ? new Set(snapshot.holdings.data.coins.map((c) => c.symbol)) : null;
+  return compileRule({ text, model: getModel("fast"), heldCoins: held });
+}
+
+export { repositories as ruleRepositories };

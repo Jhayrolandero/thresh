@@ -40,11 +40,11 @@ export const CHAT_ERROR_LINE = `${AGENT_NAME} couldn't answer that. Try again in
 export const CHAT_EMPTY_LINE = `${AGENT_NAME} had nothing to add. Try rephrasing, or paste an address to check.`;
 
 /**
- * What Thresh says when the user states a rule (rules are not built yet). The
- * prompt pins this sentence and the eval checks for it: a rule is noted,
- * never claimed as saved.
+ * What Thresh says when the user states a rule with an address: the rule shows
+ * as a card to tick. The prompt pins this sentence and the eval checks for it:
+ * a rule is offered, never claimed as saved.
  */
-export const RULE_NOTED_LINE = "Noted for when rules are built; nothing is saved yet.";
+export const RULE_NOTED_LINE = "Tick the rules you want below; nothing is saved until you start watching.";
 
 export const DEVNET_HOLDINGS_LINE = "devnet: CoinGecko has no devnet wallet data";
 

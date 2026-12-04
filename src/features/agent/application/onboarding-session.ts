@@ -1,3 +1,4 @@
+import { interpretCompile, type CompileResult, type CompileRuleInput } from "@/features/rules/application/compile-rule";
 import { CoinGeckoRateLimitError } from "@/features/treasury/data/coingecko/errors";
 import { SolanaRpcRateLimitError } from "@/features/treasury/data/solana/errors";
 import { inspectSolanaAccount } from "@/features/treasury/data/solana/inspect-account";
@@ -44,6 +45,8 @@ export type Refusal = { refused: string };
 export type Skip = { skipped: string };
 
 const WATCHABLE = new Set(["wallet", "squads_multisig"]);
+/** Rules compiled from one message; more is a runaway model. */
+const MAX_PROPOSALS = 4;
 
 /**
  * One chat turn: the candidates from the user's latest message, every tool
@@ -80,6 +83,7 @@ export function createOnboardingSession(
   /** Addresses a lookup was started for, whether or not it succeeded: a failed lookup must stay undecided, not become "not an address". */
   const attempted = new Set<string>();
   const key = (network: SolanaNetwork, address: string) => `${network}:${address}`;
+  const proposals: CompileResult[] = [];
 
   function emit(step: OnboardStep) {
     rows.set(step.id, step);
@@ -242,6 +246,18 @@ export function createOnboardingSession(
   }
 
   /**
+   * A rule the member wrote in this message, compiled by the model and
+   * checked here (schema, numbers from the message). No row: the rule shows
+   * as a card under the answer. Coins are checked against the holdings later.
+   */
+  function compileRule(input: CompileRuleInput): CompileResult | Refusal {
+    if (proposals.length >= MAX_PROPOSALS) return { refused: `At most ${MAX_PROPOSALS} rules per message.` };
+    const result = interpretCompile(input, { sourceText: texts.latest, heldCoins: null });
+    proposals.push(result);
+    return result;
+  }
+
+  /**
    * What the kind is decided for: the latest message's addresses; when it has
    * none, the addresses the model tried to look at this turn (an earlier
    * one), including lookups that failed.
@@ -260,6 +276,9 @@ export function createOnboardingSession(
     activity,
     holdings,
     runChecks,
+    compileRule,
+    /** The rules compiled from this message, in the order the model sent them. */
+    proposals: (): CompileResult[] => [...proposals],
     classify: (): Classification | null => classifyOnboarding({ candidates: subjects(), inspections: [...inspections.values()] }),
     undecidedReason: (): UndecidedReason => undecidedReason({ candidates: subjects(), inspections: [...inspections.values()] }),
     steps: (): OnboardStep[] => [...rows.values()],

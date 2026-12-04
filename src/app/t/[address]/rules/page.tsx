@@ -1,5 +1,11 @@
-import { EmptyState } from "@/features/shell/presentation/empty-state";
+import { Suspense } from "react";
 
-export default function RulesPage() {
-  return <EmptyState />;
+import { RulesRoute, RulesSkeleton } from "@/features/rules/presentation/rules-route";
+
+export default function RulesPage({ params, searchParams }: PageProps<"/t/[address]/rules">) {
+  return (
+    <Suspense fallback={<RulesSkeleton />}>
+      <RulesRoute params={params} searchParams={searchParams} />
+    </Suspense>
+  );
 }

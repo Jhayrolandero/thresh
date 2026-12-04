@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
-import Link from "next/link";
+import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
 import { EyeIcon, RotateCcwIcon } from "lucide-react";
 
 import { LogoMark } from "@/features/shell/presentation/logo-mark";
+import { startWatchingAction } from "@/features/rules/presentation/actions";
+import { RulePicker, type WatchRequest } from "@/features/rules/presentation/rule-picker";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 import { cn } from "@/lib/utils";
 
-import { AGENT_NAME, watchHref, watchTarget } from "../domain/onboarding";
+import { AGENT_NAME, watchTarget, watchedAs } from "../domain/onboarding";
 import { CHAT_ERROR_LINE, OFFLINE_LINE, UNDECIDED_LINE } from "../domain/onboarding-copy";
 import { answerOf, type ChatTurnState } from "./chat-turn";
 import { OnboardStepsCard } from "./onboard-steps-card";
@@ -50,6 +52,14 @@ export function ThreshTurn({
   const undecided = turn.phase === "done" && outcome !== null && result === null && (outcome.undecidedLine !== undefined || outcome.agent === "offline");
   const canRetry = latest && (turn.phase === "error" || undecided);
   const showsCoinGecko = turn.steps.some((s) => s.dataSource === "coingecko" && s.status === "done");
+  const rules = turn.rules;
+  const picking = !running && target !== null && result !== null && rules?.status === "ok";
+  const watch: WatchRequest | null = target && result ? { ...target, ...watchedAs(result) } : null;
+  const checkAnother = latest && (
+    <button type="button" className={BTN_GHOST} onClick={onCheckAnother}>
+      Check another address
+    </button>
+  );
 
   return (
     <>
@@ -78,22 +88,33 @@ export function ThreshTurn({
               {text}
             </p>
           )}
-          {!running && (target || canRetry) && (
-            <div className={cn("flex flex-wrap gap-2", ENTER)}>
-              {target && (
+          {picking && watch && (
+            <RulePicker
+              rules={rules}
+              watch={watch}
+              actions={
                 <>
-                  <WatchLink href={watchHref(target)} focusOnMount={latest} />
-                  {latest && (
-                    <button type="button" className={BTN_GHOST} onClick={onCheckAnother}>
-                      Check another address
-                    </button>
-                  )}
+                  <WatchButton watch={watch} focusOnMount={latest} secondary />
+                  {checkAnother}
+                </>
+              }
+            />
+          )}
+          {!picking && !running && (watch || canRetry) && (
+            <div className={cn("flex flex-wrap gap-2", ENTER)}>
+              {watch && (
+                <>
+                  <WatchButton watch={watch} focusOnMount={latest} />
+                  {checkAnother}
                 </>
               )}
               {canRetry && <RetryButton onClick={onRetry} />}
             </div>
           )}
-          {showsCoinGecko && !running && <p className={cn("text-xs text-dim", ENTER)}>{COINGECKO_ATTRIBUTION} · wallet balances</p>}
+          {!running && target && rules?.status === "unavailable" && (
+            <p className={cn("text-[13px] text-muted-foreground", ENTER)}>No rule ideas this time: {rules.reason}</p>
+          )}
+          {showsCoinGecko && !running && !picking && <p className={cn("text-xs text-dim", ENTER)}>{COINGECKO_ATTRIBUTION} · wallet balances</p>}
         </div>
       </div>
     </>
@@ -123,16 +144,41 @@ function RetryButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-/** Takes focus when it appears on the newest turn, so Enter opens the treasury right away. */
-function WatchLink({ href, focusOnMount }: { href: string; focusOnMount: boolean }): ReactNode {
-  const ref = useRef<HTMLAnchorElement>(null);
+/**
+ * Watches the treasury with no rules (saved, so it is in the sidebar), then
+ * opens its page. Takes focus when it appears on the newest turn, so Enter
+ * watches it right away. Next to the rule cards it is the secondary action.
+ * If saving fails, it says so and stays here.
+ */
+function WatchButton({ watch, focusOnMount, secondary = false }: { watch: WatchRequest; focusOnMount: boolean; secondary?: boolean }): ReactNode {
+  const ref = useRef<HTMLButtonElement>(null);
+  const router = useRouter();
+  const [saving, startSaving] = useTransition();
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (focusOnMount) ref.current?.focus();
   }, [focusOnMount]);
+  const open = () =>
+    startSaving(async () => {
+      setError(null);
+      const result = await startWatchingAction({ ...watch, rules: [] });
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      router.push(result.data.href);
+    });
   return (
-    <Link ref={ref} href={href} className={BTN_PRIMARY}>
-      <EyeIcon strokeWidth={1.75} className="text-primary-foreground" />
-      Watch this treasury
-    </Link>
+    <>
+      <button ref={ref} type="button" disabled={saving} onClick={open} className={cn(secondary ? BTN_DEFAULT : BTN_PRIMARY, "disabled:opacity-70")}>
+        <EyeIcon strokeWidth={1.75} className={secondary ? undefined : "text-primary-foreground"} />
+        Watch this treasury
+      </button>
+      {error && (
+        <p role="alert" className="basis-full text-[13px] text-muted-foreground">
+          {error}
+        </p>
+      )}
+    </>
   );
 }

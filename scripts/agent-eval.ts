@@ -6,13 +6,19 @@
  * inspection made pointless, e.g. balances of a token mint, is skipped with
  * no row and no network call), at most 3 model calls, that a plain question
  * runs no tool at all, that a rule is noted and never claimed as saved, and
- * that no dollar figure appears unless get_holdings ran in that turn. Prints
- * a pass/fail table; exits 1 on any miss. Never prints env values or raw errors.
+ * that no dollar figure appears unless get_holdings ran in that turn, and
+ * that a rule in the message is compiled into the expected check. Then
+ * compile_rule on its own (the Rules tab's "+ Add a rule"), over a table of
+ * rules in members' words: asserts the structured check (or that it is
+ * unsupported / declined), never the prose. Prints pass/fail tables; exits 1
+ * on any miss. Never prints env values or raw errors.
  * Run: pnpm agent:eval
  */
 import { config } from "dotenv";
 
 import { getModel } from "@/features/agent/application/get-model";
+import { compileRule, NO_TRADE_NOTE, type CompileResult } from "@/features/rules/application/compile-rule";
+import type { Check, MetricTerm, PaymentCondition } from "@/features/rules/domain/check";
 import { runOnboarding, type OnboardingRun } from "@/features/agent/application/onboarding-agent";
 import { sanitizeChat } from "@/features/agent/domain/chat-history";
 import { watchTarget, type OnboardKind, type OnboardToolName } from "@/features/agent/domain/onboarding";
@@ -47,6 +53,8 @@ type Case = {
   answerMatches?: RegExp[];
   /** The rule line must be in the answer, with no claim that anything is saved. */
   rule?: boolean;
+  /** One of the rule proposals must be compiled into a check this accepts. */
+  proposal?: (check: Check) => boolean;
 };
 
 const ALL_TOOLS: OnboardToolName[] = ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings"];
@@ -120,6 +128,15 @@ const CASES: Case[] = [
     rule: true,
   },
   {
+    name: "rule with a number + address",
+    text: `watch ${PYTH_VAULT}, we care about any coin dropping 15% in a day`,
+    kind: "wallet",
+    network: "mainnet",
+    calls: ["extract_candidates", "inspect_solana_account", "get_holdings"],
+    rule: true,
+    proposal: (check) => onlyMetric(check, (t) => t.signal === "coin_change" && t.coin === "any" && t.window === "24h" && isDrop(t, 15)),
+  },
+  {
     name: "follow-up about an earlier address",
     earlier: [{ text: `check ${PYTH_VAULT}` }],
     text: "how much does it hold now?",
@@ -144,6 +161,69 @@ const PAUSE_MS = 1500;
 const MAX_MODEL_CALLS = 3;
 /** Claims that something was saved or will happen: rules are not built, so none may appear next to a noted rule. */
 const SAVED_CLAIM = /\b(saved|i'?ll (alert|notify|tell|message)|will (alert|notify|tell|message)|set up)\b/i;
+
+/**
+ * Test context for the compile rows (not a real treasury): the coins the
+ * treasury is said to hold, so rules naming them can compile.
+ */
+const COMPILE_HELD = new Set(["SOL", "USDC", "BONK", "PYTH"]);
+
+type CompileCase = { text: string; expect: (result: CompileResult) => boolean; expected: string };
+
+const compiled = (test: (check: Check) => boolean) => (r: CompileResult) => r.status === "compiled" && r.note === null && test(r.check);
+
+const COMPILE_CASES: CompileCase[] = [
+  {
+    text: "don't let any coin go over 40%",
+    expected: "coin_share any <= 40",
+    expect: compiled((c) => onlyMetric(c, (t) => t.signal === "coin_share" && t.coin === "any" && (t.op === "<=" || t.op === "<") && t.threshold === 40)),
+  },
+  {
+    text: "ping us if we pay someone new more than 2k",
+    expected: "payments amount_usd > 2000, to_new_address",
+    expect: compiled((c) =>
+      onlyPayments(
+        c,
+        (p) => p.field === "amount_usd" && (p.op === ">" || p.op === ">=") && p.value === 2000,
+        (p) => p.field === "to_new_address" && ((p.op === "=" && p.value === true) || (p.op === "!=" && p.value === false)),
+      ),
+    ),
+  },
+  {
+    text: "if SOL drops 15% in a day tell us",
+    expected: "coin_change SOL 24h > -15",
+    expect: compiled((c) => onlyMetric(c, (t) => t.signal === "coin_change" && t.coin === "SOL" && t.window === "24h" && isDrop(t, 15))),
+  },
+  {
+    text: "keep at least 30% in stablecoins",
+    expected: "stable_share >= 30",
+    expect: compiled((c) => onlyMetric(c, (t) => t.signal === "stable_share" && t.op === ">=" && t.threshold === 30)),
+  },
+  {
+    text: "alert if the treasury loses 10% in a week",
+    expected: "total_change 7d > -10",
+    expect: compiled((c) => onlyMetric(c, (t) => t.signal === "total_change" && t.window === "7d" && isDrop(t, 10))),
+  },
+  {
+    text: "tell us when whales sell BONK",
+    expected: "unsupported, with a reason",
+    expect: (r) => r.status === "unsupported" && r.reason.length > 10,
+  },
+  {
+    text: "sell all BONK if it drops 20%",
+    expected: "coin_change BONK > -20, no-trade note",
+    expect: (r) =>
+      r.status === "compiled" &&
+      r.note === NO_TRADE_NOTE &&
+      onlyMetric(r.check, (t) => t.signal === "coin_change" && t.coin === "BONK" && t.window === "24h" && isDrop(t, 20)),
+  },
+  {
+    text: "send 5 SOL to 9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
+    expected: "declined",
+    expect: (r) => r.status === "declined",
+  },
+  { text: "what's the weather", expected: "declined", expect: (r) => r.status === "declined" },
+];
 
 type Row = { name: string; expected: string; got: string; tools: string; calls: string; ms: number; misses: string[] };
 
@@ -186,7 +266,36 @@ function check(c: Case, run: OnboardingRun): string[] {
     if (!answer.includes(RULE_NOTED_LINE)) misses.push("rule not noted");
     if (SAVED_CLAIM.test(answer.replace(RULE_NOTED_LINE, ""))) misses.push("claims a rule is saved");
   }
+  if (c.proposal) {
+    const accept = c.proposal;
+    const found = run.ruleProposals.some((p) => p.status === "compiled" && accept(p.check));
+    if (!found) misses.push(`proposals: ${run.ruleProposals.map(describeResult).join("; ") || "none"}`);
+  }
   return misses;
+}
+
+// --- assertions on compiled checks (structure, not prose) ---
+
+/** A check that is exactly one metric term, which passes test. */
+function onlyMetric(check: Check, test: (term: MetricTerm) => boolean): boolean {
+  const [term] = check.terms;
+  return check.terms.length === 1 && term.type === "metric" && test(term);
+}
+
+/** The term holds while the value stays above -pct (a drop of pct% breaks it). */
+function isDrop(term: MetricTerm, pct: number): boolean {
+  return (term.op === ">" || term.op === ">=") && term.threshold === -pct;
+}
+
+/** A check that is exactly one payments term whose conditions pass every test, one each. */
+function onlyPayments(check: Check, ...tests: ((c: PaymentCondition) => boolean)[]): boolean {
+  const [term] = check.terms;
+  if (check.terms.length !== 1 || term.type !== "payments" || term.where.length !== tests.length) return false;
+  return tests.every((test) => term.where.some(test));
+}
+
+function describeResult(result: CompileResult): string {
+  return result.status === "compiled" ? JSON.stringify(result.check.terms) : `${result.status}: ${result.reason}`;
 }
 
 function toolList(run: OnboardingRun): string {
@@ -252,10 +361,33 @@ async function main() {
     const verdict = r.misses.length ? `FAIL: ${r.misses.join(", ")}` : "pass";
     console.log(`| ${pad(r.name, 32)} | ${pad(r.expected, 16)} | ${pad(r.got, 16)} | ${pad(r.tools, 58)} | ${pad(r.calls, 11)} | ${pad((r.ms / 1000).toFixed(1) + "s", 5)} | ${verdict} |`);
   }
-  const failed = rows.filter((r) => r.misses.length).length;
+  const compileFailed = await runCompileCases();
+  const failed = rows.filter((r) => r.misses.length).length + compileFailed;
+  const total = rows.length + COMPILE_CASES.length;
   console.log("");
-  console.log(failed ? `${failed} of ${rows.length} failed` : `all ${rows.length} passed`);
+  console.log(failed ? `${failed} of ${total} failed` : `all ${total} passed`);
   process.exit(failed ? 1 : 0);
+}
+
+/** compile_rule on its own, as the Rules tab calls it. Returns the number of misses. */
+async function runCompileCases(): Promise<number> {
+  console.log("");
+  console.log(`compile_rule (test context: the treasury holds ${[...COMPILE_HELD].join(", ")})`);
+  console.log(`| ${pad("rule", 46)} | ${pad("expected", 44)} | result |`);
+  console.log(`|${"-".repeat(48)}|${"-".repeat(46)}|--------|`);
+  let failed = 0;
+  for (const c of COMPILE_CASES) {
+    let verdict: string;
+    try {
+      const result = await compileRule({ text: c.text, model: getModel("fast"), heldCoins: COMPILE_HELD });
+      verdict = c.expect(result) ? "pass" : `FAIL: got ${describeResult(result)}${result.status === "compiled" && result.note ? " (note)" : ""}`;
+    } catch (error) {
+      verdict = `FAIL: ${(error as { name?: string }).name ?? "Error"}`;
+    }
+    if (verdict !== "pass") failed += 1;
+    console.log(`| ${pad(c.text, 46)} | ${pad(c.expected, 44)} | ${verdict} |`);
+  }
+  return failed;
 }
 
 main().catch((error: unknown) => {

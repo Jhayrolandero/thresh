@@ -71,6 +71,13 @@ export function watchTarget(result: OnboardResult | null): WatchTarget | null {
   return null;
 }
 
+/** How a result is saved when it is watched: a wallet, or a Squads multisig's vault (with the multisig). */
+export function watchedAs(result: OnboardResult): { kind: "wallet" | "squads_vault"; multisigAddress: string | null } {
+  return result.kind === "squads_multisig" && result.address
+    ? { kind: "squads_vault", multisigAddress: result.address }
+    : { kind: "wallet", multisigAddress: null };
+}
+
 /** The treasury page for a target; devnet treasuries carry ?network=devnet. */
 export function watchHref(target: WatchTarget): string {
   const path = `/t/${target.address}`;
