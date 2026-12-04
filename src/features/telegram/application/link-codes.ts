@@ -25,7 +25,7 @@ export async function issueLinkCode(deps: LinkCodeDeps, target: { address: strin
   for (let draw = 0; draw < MAX_DRAWS; draw += 1) {
     const code = generateLinkCode(deps.random);
     try {
-      await deps.telegram.issueCode({ treasuryId: treasury.id, code, expiresAt: new Date(expiresAt) });
+      await deps.telegram.issueCode({ treasuryId: treasury.id, code, expiresAt: new Date(expiresAt), now: new Date(issuedAt) });
       return { code, expiresAt, issuedAt };
     } catch (error) {
       if (!(error instanceof LinkCodeTakenError)) throw error;

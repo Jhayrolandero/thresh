@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
 
 import { linkCodes, telegramLinks } from "@/features/treasury/data/db/schema";
 import type { TreasuryDb } from "@/features/treasury/data/db/treasury-repository";
@@ -20,11 +20,18 @@ function isUniqueViolation(error: unknown): boolean {
 export class TelegramRepository {
   constructor(private readonly db: TreasuryDb) {}
 
-  /** A treasury has one live code: issuing replaces the unused ones before it. */
-  async issueCode(input: { treasuryId: string; code: string; expiresAt: Date }): Promise<void> {
-    await this.db.delete(linkCodes).where(and(eq(linkCodes.treasuryId, input.treasuryId), isNull(linkCodes.usedAt)));
+  /**
+   * Stores a code. Several can be live at once (two tabs, or a code from
+   * telegram:check next to the page's): issuing only sweeps the treasury's
+   * used and expired ones, so the table does not grow with every page load.
+   */
+  async issueCode(input: { treasuryId: string; code: string; expiresAt: Date; now?: Date }): Promise<void> {
+    const { now = new Date(), ...row } = input;
+    await this.db
+      .delete(linkCodes)
+      .where(and(eq(linkCodes.treasuryId, row.treasuryId), or(isNotNull(linkCodes.usedAt), lte(linkCodes.expiresAt, now))));
     try {
-      await this.db.insert(linkCodes).values(input);
+      await this.db.insert(linkCodes).values(row);
     } catch (error) {
       if (isUniqueViolation(error)) throw new LinkCodeTakenError();
       throw error;

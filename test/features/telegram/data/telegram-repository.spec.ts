@@ -57,13 +57,23 @@ describe("TelegramRepository (in-process Postgres, real migration files)", () =>
       expect(results.filter((r) => r === pyth)).toHaveLength(1);
     });
 
-    it("issuing replaces the treasury's earlier unused codes and leaves other treasuries alone", async () => {
-      await repo.issueCode({ treasuryId: pyth, code: "AAAA-1111", expiresAt: at(10) });
-      await repo.issueCode({ treasuryId: other, code: "BBBB-2222", expiresAt: at(10) });
-      await repo.issueCode({ treasuryId: pyth, code: "CCCC-3333", expiresAt: at(10) });
-      expect(await repo.redeemCode("AAAA-1111", at(1))).toBeNull();
-      expect(await repo.redeemCode("CCCC-3333", at(1))).toBe(pyth);
-      expect(await repo.redeemCode("BBBB-2222", at(1))).toBe(other);
+    it("live codes live side by side: a second tab or telegram:check does not kill the first", async () => {
+      await repo.issueCode({ treasuryId: pyth, code: "AAAA-1111", expiresAt: at(10), now: at(0) });
+      await repo.issueCode({ treasuryId: pyth, code: "CCCC-3333", expiresAt: at(11), now: at(1) });
+      await repo.issueCode({ treasuryId: other, code: "BBBB-2222", expiresAt: at(10), now: at(1) });
+      expect(await repo.redeemCode("AAAA-1111", at(2))).toBe(pyth);
+      expect(await repo.redeemCode("CCCC-3333", at(2))).toBe(pyth);
+      expect(await repo.redeemCode("BBBB-2222", at(2))).toBe(other);
+    });
+
+    it("issuing sweeps the treasury's used and expired codes, and only its own", async () => {
+      await repo.issueCode({ treasuryId: pyth, code: "EXPD-0001", expiresAt: at(10), now: at(0) });
+      await repo.issueCode({ treasuryId: pyth, code: "USED-0002", expiresAt: at(30), now: at(0) });
+      await repo.issueCode({ treasuryId: other, code: "OTHR-0003", expiresAt: at(10), now: at(0) });
+      await repo.redeemCode("USED-0002", at(1));
+      await repo.issueCode({ treasuryId: pyth, code: "NEWW-0004", expiresAt: at(31), now: at(20) });
+      const left = (await db.select().from(linkCodes)).map((r) => r.code).sort();
+      expect(left).toEqual(["NEWW-0004", "OTHR-0003"]);
     });
 
     it("a code that is already taken says so", async () => {
