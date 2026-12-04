@@ -80,3 +80,12 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 7. Watch interval (5 minutes suggested).
 8. Vote draft: stand-in transfer or swap.
 9. Squads devnet approve/execute flow (needs devnet SOL for the payer).
+
+## Networks (user approved the recommended option, 2026-12-04)
+
+- A watched treasury is mainnet or devnet; each stores its network.
+- Mainnet: read-only, full CoinGecko wallet data (balances, transfers, prices, news).
+- Devnet: a demo treasury created by Thresh (Squads 2-of-3, Thresh can only propose). Balances and transfers come from Solana RPC; prices and news from CoinGecko by matching the token to its mainnet coin, labelled "devnet, valued at mainnet prices". Payments and rule breaks are staged live in the demo and votes go to the same vault.
+- Agent name: Thresh (user, 2026-12-04). Telegram bot @thresh_treasury_bot.
+- Squads devnet flow confirmed 2026-12-04: create, bot proposes, bot approval rejected on-chain (Unauthorized), 2 members approve, execute. Multisig 3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc.
+
