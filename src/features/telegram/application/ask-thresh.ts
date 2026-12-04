@@ -20,7 +20,17 @@ export type GroupQuestion = {
  * proposals, `text` is the model's words and is not sent: the group sees the
  * proposals themselves, and `notes` (rules it could not use, and why).
  */
-export type GroupAnswer = { text: string; actions: ProposedAction[]; notes: string[] };
+export type GroupAnswer = {
+  text: string;
+  actions: ProposedAction[];
+  notes: string[];
+  /**
+   * The member asked for a change: Thresh proposed one, or tried to (a rule it could not use, a rule that
+   * was dropped). Only an admin may ask, so the message handler checks that whenever this is set,
+   * whatever is sent back.
+   */
+  changeRequested: boolean;
+};
 
 /** Answers one question for a group. Throws when nothing can be said. */
 export type AskThresh = (question: GroupQuestion, signal?: AbortSignal) => Promise<GroupAnswer>;
@@ -50,12 +60,13 @@ export function createAskThresh(deps: { run: RunThresh; runInput: Pick<RunOnboar
     const answer = run.result?.summary ?? run.undecidedLine ?? run.reply ?? CHAT_EMPTY_LINE;
     const usedCoinGecko = run.steps.some((step) => step.dataSource === "coingecko" && step.status === "done");
     const proposed = run.actions ?? [];
-    if (proposed.length === 0) return { text: usedCoinGecko ? `${answer}\n\n${COINGECKO_ATTRIBUTION}` : answer, actions: [], notes: [] };
+    const changeRequested = run.changeRequested === true || proposed.length > 0;
+    if (proposed.length === 0) return { text: usedCoinGecko ? `${answer}\n\n${COINGECKO_ATTRIBUTION}` : answer, actions: [], notes: [], changeRequested };
     const { actions, notes } = await heldOnly(proposed, question.treasury, deps.heldCoins);
     const unused = run.ruleProposals.flatMap((p) => (p.status === "compiled" ? [] : [notAdded(p.text, p.reason)]));
     // Every proposal was dropped: say why, in the checker's words.
-    if (actions.length === 0) return { text: [...unused, ...notes].join("\n") || answer, actions: [], notes: [] };
-    return { text: answer, actions, notes: [...unused, ...notes] };
+    if (actions.length === 0) return { text: [...unused, ...notes].join("\n") || answer, actions: [], notes: [], changeRequested };
+    return { text: answer, actions, notes: [...unused, ...notes], changeRequested };
   };
 }
 

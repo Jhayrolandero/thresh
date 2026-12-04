@@ -223,6 +223,23 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       expect(await database.telegram.getAction(buttons.save.split(":")[1])).toMatchObject({ status: "expired" });
     });
 
+    it("a tap that raced a Save does not overwrite Saved with Expired", async () => {
+      const buttons = await propose(proposes(stableRuleAction()));
+      const id = buttons.save.split(":")[1];
+      const stale = await database.telegram.getAction(id); // what a slow second tap read: still pending
+      await handleCallback(tap(buttons.save));
+      await settle();
+      expect(api.edits.map((e) => e.text)).toEqual([`Saved by @maya\nAdded: "${stableRuleAction().text}"`]);
+
+      clock += ACTION_TTL_MS;
+      vi.spyOn(database.telegram, "getAction").mockResolvedValueOnce(stale);
+      await handleCallback(tap(buttons.cancel, OTHER_ADMIN, { id: "slow" }));
+      await settle();
+      expect(api.edits.map((e) => e.text)).toEqual([`Saved by @maya\nAdded: "${stableRuleAction().text}"`]);
+      expect(api.answers.at(-1)).toMatchObject({ text: HANDLED_LINE });
+      expect(await database.telegram.getAction(id)).toMatchObject({ status: "saved" });
+    });
+
     it("a tap one second before the end still works", async () => {
       const buttons = await propose(proposes(stableRuleAction()));
       clock += ACTION_TTL_MS - 1000;

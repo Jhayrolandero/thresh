@@ -136,6 +136,11 @@ export function createOnboardingSession(
   const votes: ChatVote[] = [];
   /** Changes proposed this turn (group chat), in the order the model sent them. */
   const actions: ProposedAction[] = [];
+  /** Calls to a tool that asks for a change (group chat), whether or not a proposal came of it: the caller still gates them on admin. */
+  let changeAttempts = 0;
+  const attemptChange = () => {
+    if (proposing) changeAttempts += 1;
+  };
 
   /** Records a proposal unless the cap is reached or the same one is already recorded. */
   function propose(action: ProposedAction): { ok: true } | Refusal {
@@ -315,6 +320,7 @@ export function createOnboardingSession(
    * as a card under the answer. Coins are checked against the holdings later.
    */
   async function compileRule(input: CompileRuleInput): Promise<CompileResult | Refusal> {
+    attemptChange();
     // Counted before the token lookup, so parallel calls can't pass the cap together.
     if (compiling + proposals.length >= MAX_PROPOSALS) return { refused: `At most ${MAX_PROPOSALS} rules per message.` };
     compiling += 1;
@@ -353,6 +359,7 @@ export function createOnboardingSession(
    * finishes and is stored, so asking again finds it open.
    */
   async function draftVote(ruleId: string) {
+    attemptChange();
     const rule = listedRules.get(ruleId);
     if (!deps.votes || !rule) return { refused: "Only a rule id list_rules returned in this turn can get a vote." };
     if (proposing) return proposeVote(rule);
@@ -381,6 +388,7 @@ export function createOnboardingSession(
    * 1 to 60 characters, and an address the user did not write.
    */
   async function rename(address: string, name: string) {
+    attemptChange();
     const renameDep = deps.rename;
     if (!renameDep && !proposing) return { refused: "Renaming isn't available here." };
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be renamed." };
@@ -411,6 +419,7 @@ export function createOnboardingSession(
 
   /** Group chat: pause, resume or delete a rule list_rules returned in this turn. Only proposes. */
   async function changeRule(ruleId: string, change: RuleChange) {
+    attemptChange();
     const rule = listedRules.get(ruleId);
     if (!proposing || !rule) return { refused: "Only a rule id list_rules returned in this turn can be changed." };
     const action: ProposedAction =
@@ -457,6 +466,8 @@ export function createOnboardingSession(
     proposing: proposing !== undefined,
     /** Changes proposed this turn, for an admin to confirm. */
     actions: (): ProposedAction[] => [...actions],
+    /** True when the model called a tool that asks for a change, even one that was refused. */
+    changeRequested: () => changeAttempts > 0,
     /** Votes drafted (or found open) this turn. */
     votes: (): ChatVote[] => [...votes],
     /** The rules compiled from this message, in the order the model sent them. */

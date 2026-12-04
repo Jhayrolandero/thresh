@@ -64,6 +64,19 @@ describe("a group chat that may propose changes", () => {
     expect(run.ruleProposals[0]).toMatchObject({ status: "invalid" });
   });
 
+  it("tells the caller a change was asked for even when nothing was proposed, and not for a plain question", async () => {
+    const { deps } = setup();
+    const refused = scriptedModel([[{ tool: "compile_rule", input: { outcome: "unsupported", text: "tell us when whales sell", reason: "Whale data isn't available." } }], "I can't."]);
+    const run = await ask("tell us when whales sell", deps, refused);
+    expect(run).toMatchObject({ actions: [], changeRequested: true });
+
+    const badId = scriptedModel([[{ tool: "list_rules", input: { address: VAULT } }], [{ tool: "change_rule", input: { ruleId: "made-up", change: "delete" } }], "Which one?"]);
+    expect(await ask("delete a rule", deps, badId)).toMatchObject({ actions: [], changeRequested: true });
+
+    const plain = await ask("what is a multisig?", deps, scriptedModel(["Several members approve."]));
+    expect(plain.changeRequested).toBe(false);
+  });
+
   it("an unsupported or declined rule proposes nothing", async () => {
     const { deps } = setup();
     const model = scriptedModel([

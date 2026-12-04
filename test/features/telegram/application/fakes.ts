@@ -38,7 +38,7 @@ export function testDatabase() {
 export type Sent = { chatId: number; text: string; replyToMessageId?: number };
 
 /** What Thresh says when it proposes nothing. */
-export const says = (text: string): GroupAnswer => ({ text, actions: [], notes: [] });
+export const says = (text: string): GroupAnswer => ({ text, actions: [], notes: [], changeRequested: false });
 
 /** "keep at least 30% in stablecoins", compiled the way the agent's compile_rule does (no model). */
 export function stableRuleAction(): Extract<ProposedAction, { kind: "add_rule" }> {
@@ -51,7 +51,7 @@ export function stableRuleAction(): Extract<ProposedAction, { kind: "add_rule" }
   return { kind: "add_rule", text: result.text, check: result.check, preview: result.preview, note: result.note };
 }
 
-export const proposes = (...actions: ProposedAction[]): GroupAnswer => ({ text: "Here you go.", actions, notes: [] });
+export const proposes = (...actions: ProposedAction[]): GroupAnswer => ({ text: "Here you go.", actions, notes: [], changeRequested: true });
 
 export const ADMIN: Sender = { id: 501, username: "maya", name: "Maya" };
 export const OTHER_ADMIN: Sender = { id: 502, name: "Noor Ali" };

@@ -264,6 +264,30 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       expect(api.buttons).toEqual([]);
     });
 
+    it("a non-admin who asks for a change always gets the admin line, even when every proposal was dropped", async () => {
+      // e.g. a rule naming a coin the treasury doesn't hold: no buttons, only the checker's reason.
+      ask.mockResolvedValue({ text: 'Not added: "keep BONK under 10%". This treasury doesn\'t hold BONK, so there is nothing to check.', actions: [], notes: [], changeRequested: true });
+      await handle(mention("keep BONK under 10%", { from: MEMBER }));
+      await settle();
+      expect(api.sent).toEqual([{ chatId: CHAT, text: NOT_ADMIN_LINE, replyToMessageId: 42 }]);
+      expect(api.buttons).toEqual([]);
+
+      // An admin asking the same thing is told why nothing was proposed.
+      api.sent.length = 0;
+      await handle(mention("keep BONK under 10%"));
+      await settle();
+      expect(api.sent.map((s) => s.text)).toEqual(['Not added: "keep BONK under 10%". This treasury doesn\'t hold BONK, so there is nothing to check.']);
+      expect(api.buttons).toEqual([]);
+    });
+
+    it("a change request that Telegram can't verify is not answered either", async () => {
+      api.state.adminCheckFails = true;
+      ask.mockResolvedValueOnce({ text: "I can't do that kind of rule.", actions: [], notes: [], changeRequested: true });
+      await handle(mention("tell us when whales sell"));
+      await settle();
+      expect(api.sent.map((s) => s.text)).toEqual([ADMIN_CHECK_FAILED_LINE]);
+    });
+
     it("a message with no sender (sent as the group itself) is refused the same way", async () => {
       ask.mockResolvedValueOnce(proposes(rename));
       await handle(mention("call this treasury Ops Squad", { from: undefined }));
@@ -290,7 +314,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
     });
 
     it("each proposal gets its own message, then the notes about what was not used", async () => {
-      ask.mockResolvedValueOnce({ text: "ignored", actions: [rule, rename], notes: ['Not added: "tell me about whales". It needs data Thresh does not have.'] });
+      ask.mockResolvedValueOnce({ text: "ignored", actions: [rule, rename], notes: ['Not added: "tell me about whales". It needs data Thresh does not have.'], changeRequested: true });
       await handle(mention("do both"));
       await settle();
       expect(api.buttons.map((b) => b.text.split("\n")[0])).toEqual(["Add this rule?", 'Rename the treasury to "Ops Squad"?']);
@@ -299,7 +323,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
     });
 
     it("the model's own words are not sent next to a proposal (it could claim it was saved)", async () => {
-      ask.mockResolvedValueOnce({ text: "Saved! Done.", actions: [rename], notes: [] });
+      ask.mockResolvedValueOnce({ text: "Saved! Done.", actions: [rename], notes: [], changeRequested: true });
       await handle(mention("call this treasury Ops Squad"));
       await settle();
       expect([...api.sent, ...api.buttons].some((m) => m.text.includes("Saved! Done."))).toBe(false);

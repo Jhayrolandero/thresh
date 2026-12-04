@@ -136,7 +136,7 @@ async function actionsFlow(page: Page, { db, treasuries, telegram, fail }: Parts
     api: fake.api,
     telegram,
     treasuries,
-    ask: async () => answer ?? { text: "no proposal", actions: [], notes: [] },
+    ask: async () => answer ?? { text: "no proposal", actions: [], notes: [], changeRequested: false },
     limiter: createChatLimiter({ now: () => clock }),
     now: () => clock,
     background: (w) => work.push(w),
@@ -156,7 +156,7 @@ async function actionsFlow(page: Page, { db, treasuries, telegram, fail }: Parts
     background: (w) => work.push(w),
   });
   const ask = async (text: string, proposal: ProposedAction, from: Sender): Promise<void> => {
-    answer = { text: "Here you go.", actions: [proposal], notes: [] };
+    answer = { text: "Here you go.", actions: [proposal], notes: [], changeRequested: true };
     const message: IncomingMessage = {
       chatId: ACTIONS_CHAT.id,
       chatKind: "supergroup",
@@ -275,7 +275,7 @@ async function main() {
     api: { ...fakeTelegram().api, sendMessage: async (_chat, text) => void sent.push(text) },
     telegram,
     treasuries,
-    ask: async () => ({ text: "unused", actions: [], notes: [] }),
+    ask: async () => ({ text: "unused", actions: [], notes: [], changeRequested: false }),
     limiter: createChatLimiter({ now: Date.now }),
     now: Date.now,
   });

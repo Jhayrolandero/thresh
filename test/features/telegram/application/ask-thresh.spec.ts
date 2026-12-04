@@ -28,7 +28,7 @@ function asker(run: Partial<OnboardingRun>) {
 describe("createAskThresh", () => {
   it("runs Thresh scoped to the treasury and sends the answer", async () => {
     const { runFn, ask } = asker({ reply: "A multisig needs several approvals." });
-    expect(await ask(QUESTION)).toEqual({ text: "A multisig needs several approvals.", actions: [], notes: [] });
+    expect(await ask(QUESTION)).toEqual({ text: "A multisig needs several approvals.", actions: [], notes: [], changeRequested: false });
     expect(runFn.mock.calls[0][0]).toMatchObject({ text: "what do we hold?", treasury: QUESTION.treasury, history: [], propose: true });
   });
 
@@ -62,7 +62,7 @@ describe("createAskThresh", () => {
 
     it("passes the agent's proposals on, with the model's words kept apart", async () => {
       const { ask } = asker({ reply: "Here's the rule.", actions: [rule, rename] });
-      expect(await ask(QUESTION)).toEqual({ text: "Here's the rule.", actions: [rule, rename], notes: [] });
+      expect(await ask(QUESTION)).toEqual({ text: "Here's the rule.", actions: [rule, rename], notes: [], changeRequested: true });
     });
 
     it("explains rules it could not use, in the checker's words, next to the ones it could", async () => {
@@ -78,7 +78,7 @@ describe("createAskThresh", () => {
       const bonk = { ...rule, text: "keep BONK under 10%", check: { version: 1, mode: "all", terms: [{ type: "metric", signal: "coin_share", coin: "BONK", op: "<=", threshold: 10 }] } as never };
       const runFn = vi.fn(async () => ({ result: null, agent: "answered" as const, steps: [], ruleProposals: [], reply: "Here's the rule.", actions: [bonk] }));
       const ask = createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => new Set(["SOL", "USDC"]) });
-      expect(await ask(QUESTION)).toEqual({ text: "Not added: \"keep BONK under 10%\". This treasury doesn't hold BONK, so there is nothing to check.", actions: [], notes: [] });
+      expect(await ask(QUESTION)).toEqual({ text: "Not added: \"keep BONK under 10%\". This treasury doesn't hold BONK, so there is nothing to check.", actions: [], notes: [], changeRequested: true });
     });
 
     it("keeps a rule when the holdings can't be read, as the web does", async () => {

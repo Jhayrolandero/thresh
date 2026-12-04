@@ -49,7 +49,8 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
 
   /** The action's own message is edited, wherever the tap came from. */
   async function expire(action: PendingAction, callback: IncomingCallback, now: Date) {
-    await deps.telegram.expireAction(action.id, now);
+    // Only the tap that moved it to expired may say so: a tap that raced a Save would overwrite "Saved".
+    if (!(await deps.telegram.expireAction(action.id, now))) return void (await answer(callback.id, HANDLED_LINE));
     await edit(action.chatId, action.messageId ?? callback.messageId, EXPIRED_TEXT);
     await answer(callback.id, EXPIRED_TAP_LINE, true);
   }

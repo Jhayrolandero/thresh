@@ -50,7 +50,7 @@ describe("createBot (grammY with a fake Telegram API)", () => {
           treasuries: database.treasuries,
           ask: async ({ text, treasury }) => {
             answers.push(`${treasury.address}|${text}`);
-            return proposal ? { text: "ignored", actions: [proposal], notes: [] } : says("It holds 3 coins.");
+            return proposal ? { text: "ignored", actions: [proposal], notes: [], changeRequested: true } : says("It holds 3 coins.");
           },
           limiter: createChatLimiter({ now: () => T0 }),
           now: () => T0,

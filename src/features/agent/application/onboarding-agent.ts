@@ -66,6 +66,8 @@ export type OnboardingRun = OnboardOutcome & {
   renamed?: ChatRename[];
   /** Changes proposed in a group chat (propose on): to be confirmed before anything is changed. */
   actions?: ProposedAction[];
+  /** A group chat's member asked for a change (a change tool was called), even if no proposal came of it: the caller still checks they are an admin. */
+  changeRequested?: boolean;
   /** Model calls (LLM round trips) when the model answered; the eval keeps this at 3 or fewer. */
   modelCalls?: number;
 };
@@ -119,18 +121,19 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     const votes = session.votes();
     const renamed = session.renamed();
     const actions = session.actions();
+    const changeRequested = session.changeRequested();
     if (session.candidates.length === 0 && steps.length === 0) {
       // A plain question: no tool ran, so there is no kind, only the answer.
-      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed, actions };
+      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
     }
     const classification = session.classify();
-    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes, renamed, actions };
+    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
 
     // If the checks had to add evidence, the model answered without it: its line is not trusted.
     // Kinds with a decided sentence (nothing here, Thresh's own wallet) never use the model's wording.
     const checksAddedEvidence = steps.some((step) => step.by === "checks");
     const summary = (!offline && !checksAddedEvidence && !PINNED_KINDS.has(classification.kind) && modelLine) || summarizeResult(classification);
-    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions };
+    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
   } finally {
     clearTimeout(totalTimer);
     unlink();

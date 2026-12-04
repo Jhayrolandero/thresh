@@ -2,7 +2,6 @@ import { MAX_CHAT_TEXT } from "@/features/agent/domain/chat-history";
 import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
-import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 
 import type { TelegramRepository } from "../data/telegram-repository";
 import type { ChatLimiter } from "../domain/chat-limiter";
@@ -29,8 +28,9 @@ import {
   stripMention,
   type BotIdentity,
   type IncomingMessage,
+  type Sender,
 } from "../domain/telegram-message";
-import type { AskThresh } from "./ask-thresh";
+import type { AskThresh, GroupAnswer } from "./ask-thresh";
 
 /** What the bot needs from Telegram: send and edit messages, show "typing", answer a button tap, ask who is an admin. */
 export type TelegramApi = {
@@ -97,11 +97,11 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
   }
 
   /**
-   * Changes the model proposed: only an admin may ask for one. Each proposal
-   * is stored, then shown with Save and Cancel; nothing changes until a tap.
-   * Fails closed: if Telegram can't say who is an admin, nothing is stored.
+   * A member asked for a change: only an admin may, whatever came of it (a
+   * proposal, a rule that was dropped, a refusal). Fails closed: if Telegram
+   * can't say who is an admin, nothing is stored or answered.
    */
-  async function propose(message: IncomingMessage, treasury: WatchedTreasury, actions: ProposedAction[], notes: string[]) {
+  async function change(message: IncomingMessage, treasury: WatchedTreasury, answer: GroupAnswer) {
     const sender = message.from;
     let admin = false;
     try {
@@ -110,7 +110,13 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
       return reply(message, ADMIN_CHECK_FAILED_LINE);
     }
     if (!sender || !admin) return reply(message, NOT_ADMIN_LINE);
-    for (const action of actions) {
+    if (answer.actions.length === 0) return reply(message, answer.text);
+    return propose(message, treasury, sender, answer);
+  }
+
+  /** Each proposal is stored, then shown with Save and Cancel; nothing changes until a tap. */
+  async function propose(message: IncomingMessage, treasury: WatchedTreasury, sender: Sender, answer: GroupAnswer) {
+    for (const action of answer.actions) {
       const pending = await deps.telegram.createAction({
         treasuryId: treasury.id,
         chatId: message.chatId,
@@ -125,7 +131,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
       });
       await deps.telegram.setActionMessage(pending.id, sent);
     }
-    if (notes.length > 0) await reply(message, notes.join("\n"));
+    if (answer.notes.length > 0) await reply(message, answer.notes.join("\n"));
   }
 
   async function question(message: IncomingMessage) {
@@ -148,8 +154,8 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
             treasury: { address: treasury.address, network: treasury.network },
             repliedTo: message.replyTo?.fromUserId === deps.bot.id ? message.replyTo.text : undefined,
           });
-          if (answer.actions.length === 0) await reply(message, answer.text);
-          else await propose(message, treasury, answer.actions, answer.notes);
+          if (answer.changeRequested || answer.actions.length > 0) await change(message, treasury, answer);
+          else await reply(message, answer.text);
         } catch {
           await reply(message, ANSWER_FAILED_LINE).catch(() => {});
         } finally {
