@@ -1,0 +1,41 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+
+import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
+import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
+
+import { issueServerLinkCode, unlinkServerTreasury, type ServerLinkCode } from "../application/server-telegram";
+
+export type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string };
+
+const target = z.object({ address: z.string().refine(isSolanaAddress, "not a Solana address"), network: z.enum(SOLANA_NETWORKS) });
+
+const NOT_WATCHED = "This treasury isn't watched yet.";
+// Driver errors can carry hosts: never show them.
+const FAILED = "Couldn't reach the database. Try again in a moment.";
+
+/** A fresh one-use code for the Alerts banner (it replaces the treasury's earlier unused ones). */
+export async function issueLinkCodeAction(input: unknown): Promise<ActionResult<ServerLinkCode>> {
+  const parsed = target.safeParse(input);
+  if (!parsed.success) return { ok: false, error: NOT_WATCHED };
+  try {
+    const issued = await issueServerLinkCode(parsed.data);
+    return issued ? { ok: true, data: issued } : { ok: false, error: NOT_WATCHED };
+  } catch {
+    return { ok: false, error: FAILED };
+  }
+}
+
+export async function unlinkTelegramAction(input: unknown): Promise<ActionResult<null>> {
+  const parsed = target.safeParse(input);
+  if (!parsed.success) return { ok: false, error: NOT_WATCHED };
+  try {
+    await unlinkServerTreasury(parsed.data);
+  } catch {
+    return { ok: false, error: FAILED };
+  }
+  revalidatePath("/t/[address]/alerts", "page");
+  return { ok: true, data: null };
+}

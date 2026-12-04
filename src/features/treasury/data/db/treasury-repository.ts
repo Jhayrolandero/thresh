@@ -51,6 +51,11 @@ export class TreasuryRepository {
     return this.db.select().from(treasuries).where(eq(treasuries.address, address));
   }
 
+  async getById(id: string): Promise<WatchedTreasury | null> {
+    const [row] = await this.db.select().from(treasuries).where(eq(treasuries.id, id));
+    return row ?? null;
+  }
+
   async get(address: string, network: SolanaNetwork): Promise<WatchedTreasury | null> {
     const [row] = await this.db.select().from(treasuries).where(sameTreasury(address, network));
     return row ?? null;

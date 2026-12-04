@@ -5,7 +5,7 @@ import type { CompileResult } from "@/features/rules/application/compile-rule";
 import type { ChatTurn } from "../domain/chat-history";
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
-import { onboardingInstructions, type PromptMode } from "./onboarding-prompt";
+import { groupInstructions, onboardingInstructions, type GroupScope, type PromptMode } from "./onboarding-prompt";
 import { createOnboardingSession, type OnboardingDeps, type OnboardingSession } from "./onboarding-session";
 import { createOnboardingTools } from "./onboarding-tools";
 
@@ -26,6 +26,12 @@ export type RunOnboardingInput = {
   /** Earlier messages, oldest first: user and assistant text only (see sanitizeChat). */
   history?: readonly ChatTurn[];
   deps: OnboardingDeps;
+  /**
+   * Set for a group chat about one treasury (Telegram): the tools may check
+   * this address and no other, and the answer comes from the model alone. The
+   * message's own addresses are not looked at.
+   */
+  treasury?: GroupScope;
   /** Resolved lazily, so a missing provider config also counts as "offline". */
   model: () => LanguageModel;
   onStep?: (step: OnboardStep) => void;
@@ -71,7 +77,8 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
 
   try {
     const earlier = (input.history ?? []).flatMap((turn) => (turn.role === "user" ? [turn.text] : []));
-    const session = createOnboardingSession({ latest: input.text, earlier }, input.deps, input.onStep, run.signal);
+    const texts = input.treasury ? { latest: "", earlier: [input.treasury.address] } : { latest: input.text, earlier };
+    const session = createOnboardingSession(texts, input.deps, input.onStep, run.signal);
 
     let modelLine: string | null = null;
     let modelCalls: number | undefined;
@@ -131,7 +138,7 @@ async function askModel(
   const mode: PromptMode = forced > 0 ? "address" : session.hasAddresses ? "follow_up" : "chat";
   const result = streamText({
     model: input.model(),
-    instructions: onboardingInstructions(mode),
+    instructions: input.treasury ? groupInstructions(input.treasury) : onboardingInstructions(mode),
     // The user's text goes here only, never into the instructions.
     messages: [...(input.history ?? []).map((turn) => ({ role: turn.role, content: turn.text })), { role: "user" as const, content: input.text }],
     tools: session.hasAddresses ? createOnboardingTools(session) : undefined,
