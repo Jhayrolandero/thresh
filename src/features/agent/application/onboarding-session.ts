@@ -46,26 +46,39 @@ export type Skip = { skipped: string };
 const WATCHABLE = new Set(["wallet", "squads_multisig"]);
 
 /**
- * One onboarding run: the candidates from the user's text, every tool call
- * (each a row, run at most once per input), and the evidence they produced.
- * The model and the deterministic checks share it, so a fallback reuses
- * whatever the model already ran. Tools only accept addresses that came from
- * the user's text (or a vault derived from one), never one the model made up.
+ * One chat turn: the candidates from the user's latest message, every tool
+ * call (each a row, run at most once per input), and the evidence they
+ * produced. The model and the deterministic checks share it, so a fallback
+ * reuses whatever the model already ran. Tools only accept addresses the user
+ * wrote (in this message or an earlier one, never in the assistant's text) or
+ * a vault derived from one, never one the model made up. The latest message
+ * decides what is checked: its addresses are the candidates, and only when it
+ * has none may the model look at an earlier one (a follow-up like "and its
+ * balance now?").
  * The signal stops the session: every network call is cancelled, running rows
  * fail as "ran out of time", and no new call starts.
  */
+export type UserTexts = {
+  /** The newest user message. */
+  latest: string;
+  /** Earlier user messages (user text only), oldest first. */
+  earlier?: readonly string[];
+};
+
 export function createOnboardingSession(
-  text: string,
+  texts: UserTexts,
   deps: OnboardingDeps,
   onStep: (step: OnboardStep) => void = () => {},
   signal: AbortSignal = new AbortController().signal,
 ) {
   const now = deps.now ?? Date.now;
-  const candidates = extractCandidates(text);
-  const candidateSet = new Set(candidates.map((c) => c.address));
+  const candidates = extractCandidates(texts.latest);
+  const allowed = new Set([...candidates, ...(texts.earlier ?? []).flatMap(extractCandidates)].map((c) => c.address));
   const rows = new Map<string, OnboardStep>();
   const runs = new Map<string, Promise<unknown>>();
   const inspections = new Map<string, AccountInspection>();
+  /** Addresses a lookup was started for, whether or not it succeeded: a failed lookup must stay undecided, not become "not an address". */
+  const attempted = new Set<string>();
   const key = (network: SolanaNetwork, address: string) => `${network}:${address}`;
 
   function emit(step: OnboardStep) {
@@ -123,7 +136,8 @@ export function createOnboardingSession(
    * answers.
    */
   async function inspect(address: string, network: SolanaNetwork, by: By): Promise<AccountInspection | Refusal> {
-    if (!candidateSet.has(address)) return { refused: "Only addresses found in the user's message can be inspected." };
+    if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be inspected." };
+    attempted.add(address);
     const first = await inspectOn(address, network, by);
     let found = first;
     if (network === "mainnet" && first.kind === "empty_account") {
@@ -179,7 +193,7 @@ export function createOnboardingSession(
    * vault an inspection already found.
    */
   async function holdings(address: string, by: By): Promise<HoldingsSummary | Skip | Refusal> {
-    if (candidateSet.has(address)) {
+    if (allowed.has(address)) {
       const found = await inspect(address, "mainnet", by);
       if (isRefusal(found)) return found;
       const target = found.kind === "wallet" ? found.address : found.multisig?.vaultAddress;
@@ -207,7 +221,8 @@ export function createOnboardingSession(
    * run the model already made; never throws.
    */
   async function runChecks({ details }: { details: boolean }): Promise<void> {
-    if (signal.aborted) return;
+    // Nothing to check without an address in the latest message: a plain question needs no rows.
+    if (signal.aborted || candidates.length === 0) return;
     const by: By = "checks";
     await extract(by);
     let primary: AccountInspection | null = null;
@@ -226,15 +241,27 @@ export function createOnboardingSession(
     }
   }
 
+  /**
+   * What the kind is decided for: the latest message's addresses; when it has
+   * none, the addresses the model tried to look at this turn (an earlier
+   * one), including lookups that failed.
+   */
+  function subjects(): AddressCandidate[] {
+    if (candidates.length > 0) return candidates;
+    return [...attempted].map((address) => ({ address, source: "text" as const }));
+  }
+
   return {
     candidates,
+    /** True when the user wrote any address in the conversation: the tools have something to work on. */
+    hasAddresses: allowed.size > 0,
     extract,
     inspect,
     activity,
     holdings,
     runChecks,
-    classify: (): Classification | null => classifyOnboarding({ candidates, inspections: [...inspections.values()] }),
-    undecidedReason: (): UndecidedReason => undecidedReason({ candidates, inspections: [...inspections.values()] }),
+    classify: (): Classification | null => classifyOnboarding({ candidates: subjects(), inspections: [...inspections.values()] }),
+    undecidedReason: (): UndecidedReason => undecidedReason({ candidates: subjects(), inspections: [...inspections.values()] }),
     steps: (): OnboardStep[] => [...rows.values()],
   };
 }

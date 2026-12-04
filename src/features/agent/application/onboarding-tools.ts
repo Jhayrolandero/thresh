@@ -38,7 +38,7 @@ function forModel(inspection: AccountInspection) {
   };
 }
 
-const addressInput = z.string().describe("A candidate address returned by extract_candidates.");
+const addressInput = z.string().describe("An address the user wrote: one extract_candidates returned, or one from an earlier user message.");
 const networkInput = z.enum(SOLANA_NETWORKS).describe('Use "mainnet": when mainnet has no account it follows the address to devnet by itself.');
 
 /** The agent's tools, bound to one session: every call becomes a step row and evidence. */
