@@ -9,6 +9,7 @@ import { countRules } from "../application/treasury-rules";
 import { getServerTreasuryRules } from "../application/server-rules";
 import { getDraftAvailability, getOpenDrafts } from "@/features/vote-drafts/application/server-vote-drafts";
 import { getLastCheckedAt } from "@/features/watch/application/server-alerts";
+import { watchIntervalMs, watchIntervalPhrase } from "@/features/watch/domain/watch-interval";
 
 import { RulesBoard, type DraftingView } from "./rules-board";
 
@@ -52,6 +53,7 @@ export async function RulesRoute({
       checkedAt={rules.checkedAt}
       drafting={drafting}
       lastTickAt={lastTickAt}
+      pace={watchIntervalPhrase(watchIntervalMs(process.env.WATCH_INTERVAL_MS))}
     />
   );
 }
