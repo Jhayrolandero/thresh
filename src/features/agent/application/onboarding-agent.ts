@@ -30,7 +30,11 @@ export type RunOnboardingInput = {
   abortSignal?: AbortSignal;
 };
 
-export type OnboardingRun = OnboardOutcome & { steps: OnboardStep[] };
+export type OnboardingRun = OnboardOutcome & {
+  steps: OnboardStep[];
+  /** Model calls (LLM round trips) when the model answered; the eval keeps this at 3 or fewer. */
+  modelCalls?: number;
+};
 
 /**
  * The onboarding agent: the model picks tools and writes one line; the kind
@@ -51,9 +55,10 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     const session = createOnboardingSession(input.text, input.deps, input.onStep, run.signal);
 
     let modelLine: string | null = null;
+    let modelCalls: number | undefined;
     let offline = false;
     try {
-      modelLine = await askModel(input, session, run.signal);
+      ({ line: modelLine, calls: modelCalls } = await askModel(input, session, run.signal));
     } catch {
       // Provider down, misconfigured, timed out or aborted: the checks take over.
       offline = true;
@@ -70,12 +75,12 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     const agent = offline ? "offline" : "answered";
     const steps = session.steps();
     const classification = session.classify();
-    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps };
+    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls };
 
     // If the checks had to add evidence, the model answered without it: its line is not trusted.
     const checksAddedEvidence = steps.some((step) => step.by === "checks");
     const summary = (!offline && !checksAddedEvidence && modelLine) || summarizeResult(classification);
-    return { result: { ...classification, summary }, agent, steps };
+    return { result: { ...classification, summary }, agent, steps, modelCalls };
   } finally {
     clearTimeout(totalTimer);
     unlink();
@@ -84,7 +89,14 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
   }
 }
 
-async function askModel(input: RunOnboardingInput, session: OnboardingSession, signal: AbortSignal): Promise<string | null> {
+/** The tools for the one "check" turn: the model calls them together, in parallel, for a candidate. */
+const CHECK_TOOLS = ["inspect_solana_account", "squads_activity", "get_holdings"] as const;
+
+async function askModel(
+  input: RunOnboardingInput,
+  session: OnboardingSession,
+  signal: AbortSignal,
+): Promise<{ line: string | null; calls: number }> {
   const result = streamText({
     model: input.model(),
     instructions: ONBOARDING_INSTRUCTIONS,
@@ -92,8 +104,12 @@ async function askModel(input: RunOnboardingInput, session: OnboardingSession, s
     messages: [{ role: "user", content: input.text }],
     tools: createOnboardingTools(session),
     stopWhen: isStepCount(input.maxSteps ?? ONBOARDING_MAX_STEPS),
-    prepareStep: ({ stepNumber }) =>
-      stepNumber === 0 ? { toolChoice: { type: "tool", toolName: "extract_candidates" } } : undefined,
+    // Turn 1 finds the candidates; turn 2 must check one (all three tools at once); turn 3 answers.
+    prepareStep: ({ stepNumber }) => {
+      if (stepNumber === 0) return { toolChoice: { type: "tool", toolName: "extract_candidates" } };
+      if (stepNumber === 1 && session.candidates.length > 0) return { toolChoice: "required", activeTools: [...CHECK_TOOLS] };
+      return undefined;
+    },
     timeout: { totalMs: input.timeoutMs ?? ONBOARDING_TIMEOUT_MS },
     // A dead proxy should fall back in seconds, not after retries.
     maxRetries: 0,
@@ -104,7 +120,7 @@ async function askModel(input: RunOnboardingInput, session: OnboardingSession, s
     if (part.type === "error") throw part.error;
     if (part.type === "abort") throw new Error("model call aborted");
   }
-  return oneLine(await result.text);
+  return { line: oneLine(await result.text), calls: (await result.steps).length };
 }
 
 /** Calls stop when the caller's signal aborts (now or later); returns the unlink. */

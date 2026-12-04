@@ -40,7 +40,8 @@ type By = OnboardStep["by"];
 
 /** What a tool returns when asked for something outside the rules; no row, no network call. */
 export type Refusal = { refused: string };
-export type HoldingsSkip = { skipped: string };
+/** A call that does not apply (e.g. balances of a token mint) or has no data (devnet): an answer, not an error. */
+export type Skip = { skipped: string };
 
 const WATCHABLE = new Set(["wallet", "squads_multisig"]);
 
@@ -140,18 +141,24 @@ export function createOnboardingSession(
    */
   async function reportNoDevnetBalances(inspection: AccountInspection, by: By): Promise<void> {
     const target = inspection.kind === "wallet" ? inspection.address : inspection.multisig?.vaultAddress;
-    if (target) await holdings(target, by);
+    if (target) await balancesOf(target, "devnet", by);
   }
 
-  async function activity(address: string, network: SolanaNetwork, by: By): Promise<SquadsActivity | Refusal> {
-    const inspected = inspections.get(key(network, address));
-    if (!inspected) return { refused: `Inspect this address on ${network} first.` };
-    if (inspected.kind !== "wallet") {
-      return { refused: `It is a ${inspected.kind}, not a wallet: only system-owned wallets can be Squads vaults.` };
+  /**
+   * Squads activity of a candidate. Waits for its inspection (the same run
+   * when inspect_solana_account was called alongside), follows it to the
+   * network the account is on, and runs only for a wallet: anything else is
+   * a skip with no row and no network call.
+   */
+  async function activity(address: string, network: SolanaNetwork, by: By): Promise<SquadsActivity | Skip | Refusal> {
+    const found = await inspect(address, network, by);
+    if (isRefusal(found)) return found;
+    if (found.kind !== "wallet") {
+      return { skipped: `It is a ${found.kind}, not a wallet: Squads activity is only checked for wallets.` };
     }
     return track(
-      { id: `activity:${key(network, address)}`, tool: "squads_activity", target: shortenAddress(address), by },
-      () => squadsActivity(deps.rpc[network], network, address, { signal }),
+      { id: `activity:${key(found.network, address)}`, tool: "squads_activity", target: shortenAddress(address), by },
+      () => squadsActivity(deps.rpc[found.network], found.network, address, { signal }),
       describeActivity,
     );
   }
@@ -166,13 +173,29 @@ export function createOnboardingSession(
     return targets;
   }
 
-  async function holdings(address: string, by: By): Promise<HoldingsSummary | HoldingsSkip | Refusal> {
+  /**
+   * Balances of a candidate (waits for its inspection: a wallet's own, a
+   * Squads multisig's vault, nothing for other kinds), or of a wallet or
+   * vault an inspection already found.
+   */
+  async function holdings(address: string, by: By): Promise<HoldingsSummary | Skip | Refusal> {
+    if (candidateSet.has(address)) {
+      const found = await inspect(address, "mainnet", by);
+      if (isRefusal(found)) return found;
+      const target = found.kind === "wallet" ? found.address : found.multisig?.vaultAddress;
+      if (!target) return { skipped: `It is a ${found.kind}: balances are read only for a wallet or a Squads multisig's vault.` };
+      return balancesOf(target, found.network, by);
+    }
     const network = holdingsTargets().get(address);
     if (!network) return { refused: "Balances are read only for a wallet or a multisig vault that inspect_solana_account found." };
+    return balancesOf(address, network, by);
+  }
+
+  function balancesOf(address: string, network: SolanaNetwork, by: By): Promise<HoldingsSummary | Skip> {
     const row = { id: `holdings:${key(network, address)}`, tool: "get_holdings" as const, target: shortenAddress(address), by };
     if (network !== "mainnet") {
       // CoinGecko has no devnet wallet data: say so instead of calling it.
-      return track(row, async (): Promise<HoldingsSkip> => ({ skipped: DEVNET_HOLDINGS_LINE }), () => DEVNET_HOLDINGS_LINE);
+      return track(row, async (): Promise<Skip> => ({ skipped: DEVNET_HOLDINGS_LINE }), () => DEVNET_HOLDINGS_LINE);
     }
     return track({ ...row, dataSource: "coingecko" }, () => deps.getHoldings(address, signal), describeHoldings);
   }

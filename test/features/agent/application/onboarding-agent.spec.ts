@@ -138,9 +138,15 @@ describe("runOnboarding with a scripted model", () => {
 
   it("backfills an inspection the model skipped, so the kind is never a guess", async () => {
     const { deps } = testDeps();
-    const model = scriptedModel([[{ tool: "extract_candidates", input: {} }], "It is probably a token."]);
+    // The model checks an address the user never wrote (refused), so the real one goes uninspected.
+    const model = scriptedModel([
+      [{ tool: "extract_candidates", input: {} }],
+      [{ tool: "inspect_solana_account", input: { address: PYTH_MULTISIG, network: "mainnet" } }],
+      "It is probably a token.",
+    ]);
     const run = await runOnboarding({ text: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", deps, model: () => model });
 
+    expect(run.agent).toBe("answered");
     expect(run.result?.kind).toBe("token_mint");
     expect(toolsBy(run.steps, "checks")).toEqual(["inspect_solana_account"]);
     // The model answered without that evidence: its guess is not shown.
@@ -149,12 +155,87 @@ describe("runOnboarding with a scripted model", () => {
 
   it("drops the model's line when the checks add evidence, so a guess never sits next to a verified kind", async () => {
     const { deps } = testDeps();
-    const model = scriptedModel([[{ tool: "extract_candidates", input: {} }], "This is a token mint, it can't be watched."]);
+    const model = scriptedModel([
+      [{ tool: "extract_candidates", input: {} }],
+      [{ tool: "inspect_solana_account", input: { address: PYTH_MULTISIG, network: "mainnet" } }],
+      "This is a token mint, it can't be watched.",
+    ]);
     const run = await runOnboarding({ text: PYTH_VAULT, deps, model: () => model });
 
     expect(run.agent).toBe("answered");
     expect(run.result).toEqual({ kind: "wallet", address: PYTH_VAULT, network: "mainnet", summary: KIND_LINES.wallet });
     expect(toolsBy(run.steps, "checks")).toEqual(["inspect_solana_account"]);
+  });
+
+  it("one parallel check step: inspect, activity and balances together, three model calls in all", async () => {
+    const { deps, rpcCalls, holdingsCalls } = testDeps();
+    const model = scriptedModel([
+      [{ tool: "extract_candidates", input: {} }],
+      [
+        { tool: "inspect_solana_account", input: { address: PYTH_VAULT, network: "mainnet" } },
+        { tool: "squads_activity", input: { address: PYTH_VAULT, network: "mainnet" } },
+        { tool: "get_holdings", input: { address: PYTH_VAULT } },
+      ],
+      "A mainnet wallet holding 2 coins; Thresh will watch it.",
+    ]);
+    const run = await runOnboarding({ text: PYTH_VAULT, deps, model: () => model });
+
+    expect(run).toMatchObject({ agent: "answered", modelCalls: 3 });
+    expect(model.doStreamCalls).toHaveLength(3);
+    // The check turn must call tools, and only the three check tools.
+    expect(model.doStreamCalls[1].toolChoice).toEqual({ type: "required" });
+    expect(model.doStreamCalls[1].tools?.map((t) => t.name).sort()).toEqual(["get_holdings", "inspect_solana_account", "squads_activity"]);
+    expect(run.result).toEqual({
+      kind: "wallet",
+      address: PYTH_VAULT,
+      network: "mainnet",
+      summary: "A mainnet wallet holding 2 coins; Thresh will watch it.",
+    });
+    expect(toolsBy(run.steps, "agent")).toEqual(["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings"]);
+    expect(toolsBy(run.steps, "checks")).toEqual([]);
+    // Three tools waited on one inspection: the account was read once.
+    expect(rpcCalls.mainnet.filter((c) => c.method === "getAccountInfo")).toHaveLength(1);
+    expect(holdingsCalls).toEqual([PYTH_VAULT]);
+  });
+
+  it("parallel step on a multisig: balances of its vault, no activity check, no row for the skip", async () => {
+    const { deps, rpcCalls, holdingsCalls } = testDeps();
+    const model = scriptedModel([
+      [{ tool: "extract_candidates", input: {} }],
+      [
+        { tool: "inspect_solana_account", input: { address: PYTH_MULTISIG, network: "mainnet" } },
+        { tool: "squads_activity", input: { address: PYTH_MULTISIG, network: "mainnet" } },
+        { tool: "get_holdings", input: { address: PYTH_MULTISIG } },
+      ],
+      "A Squads multisig, 6 of 8; Thresh will watch its vault.",
+    ]);
+    const run = await runOnboarding({ text: PYTH_MULTISIG, deps, model: () => model });
+
+    expect(run.result).toMatchObject({ kind: "squads_multisig", vaultAddress: PYTH_VAULT, summary: "A Squads multisig, 6 of 8; Thresh will watch its vault." });
+    expect(toolsBy(run.steps, "agent")).toEqual(["extract_candidates", "inspect_solana_account", "get_holdings"]);
+    expect(run.steps.find((s) => s.tool === "get_holdings")?.target).toBe("GAdn…bJA2");
+    expect(holdingsCalls).toEqual([PYTH_VAULT]);
+    expect(rpcCalls.mainnet.filter((c) => c.method === "getSignaturesForAddress")).toHaveLength(0);
+    expect(JSON.stringify(model.doStreamCalls[2].prompt)).toContain("Squads activity is only checked for wallets");
+  });
+
+  it("parallel step on a token mint: no activity, no balances, no CoinGecko call", async () => {
+    const { deps, rpcCalls, holdingsCalls } = testDeps();
+    const model = scriptedModel([
+      [{ tool: "extract_candidates", input: {} }],
+      [
+        { tool: "inspect_solana_account", input: { address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", network: "mainnet" } },
+        { tool: "squads_activity", input: { address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", network: "mainnet" } },
+        { tool: "get_holdings", input: { address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" } },
+      ],
+      "A token mint, not a treasury.",
+    ]);
+    const run = await runOnboarding({ text: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", deps, model: () => model });
+
+    expect(run.result).toMatchObject({ kind: "token_mint", summary: "A token mint, not a treasury." });
+    expect(toolsBy(run.steps, "agent")).toEqual(["extract_candidates", "inspect_solana_account"]);
+    expect(holdingsCalls).toHaveLength(0);
+    expect(rpcCalls.mainnet.filter((c) => c.method === "getSignaturesForAddress")).toHaveLength(0);
   });
 
   it("mainnet empty and devnet unreachable: undecided, never 'nothing on either network'", async () => {
@@ -204,7 +285,11 @@ describe("runOnboarding with a scripted model", () => {
     const { deps, holdingsCalls } = testDeps();
     const model = scriptedModel([
       [{ tool: "extract_candidates", input: {} }],
-      [{ tool: "inspect_solana_account", input: { address: DEVNET_MULTISIG, network: "mainnet" } }],
+      [
+        { tool: "inspect_solana_account", input: { address: DEVNET_MULTISIG, network: "mainnet" } },
+        { tool: "squads_activity", input: { address: DEVNET_MULTISIG, network: "mainnet" } },
+        { tool: "get_holdings", input: { address: DEVNET_MULTISIG } },
+      ],
       "A devnet Squads multisig, 2 of 3.",
     ]);
     const run = await runOnboarding({ text: DEVNET_MULTISIG, deps, model: () => model });
@@ -214,8 +299,10 @@ describe("runOnboarding with a scripted model", () => {
     const balances = run.steps.find((s) => s.tool === "get_holdings");
     expect(balances).toMatchObject({ target: "Bvsh…iiwn", detail: DEVNET_HOLDINGS_LINE, status: "done", by: "agent" });
     expect(balances?.dataSource).toBeUndefined();
-    // The model reads the missing balances in the inspection result itself.
-    expect(JSON.stringify(model.doStreamCalls[2].prompt)).toContain("do not call get_holdings");
+    // The model reads the missing balances in the results; one row, no activity check for a multisig.
+    expect(JSON.stringify(model.doStreamCalls[2].prompt)).toContain(DEVNET_HOLDINGS_LINE);
+    expect(run.steps.filter((s) => s.tool === "get_holdings")).toHaveLength(1);
+    expect(run.steps.some((s) => s.tool === "squads_activity")).toBe(false);
     expect(run.steps.filter((s) => s.tool === "inspect_solana_account").map((s) => [s.target, s.detail, s.by])).toEqual([
       ["3dnr…LTzc · mainnet", "no account here", "agent"],
       ["3dnr…LTzc · devnet", "Squads multisig · 2 of 3", "agent"],

@@ -34,13 +34,12 @@ function forModel(inspection: AccountInspection) {
           },
         }
       : {}),
-    // Already shown to the user as its own row: no get_holdings call needed.
-    ...(inspection.network === "devnet" ? { balances: `${DEVNET_HOLDINGS_LINE} (already reported; do not call get_holdings)` } : {}),
+    ...(inspection.network === "devnet" ? { balances: DEVNET_HOLDINGS_LINE } : {}),
   };
 }
 
-const addressInput = z.string().describe("A Solana address returned by extract_candidates (or a vaultAddress from an inspection).");
-const networkInput = z.enum(SOLANA_NETWORKS).describe('Use "mainnet" (it falls back to devnet by itself), or the network an inspection returned.');
+const addressInput = z.string().describe("A candidate address returned by extract_candidates.");
+const networkInput = z.enum(SOLANA_NETWORKS).describe('Use "mainnet": when mainnet has no account it follows the address to devnet by itself.');
 
 /** The agent's tools, bound to one session: every call becomes a step row and evidence. */
 export function createOnboardingTools(session: OnboardingSession) {
@@ -52,7 +51,7 @@ export function createOnboardingTools(session: OnboardingSession) {
     }),
 
     inspect_solana_account: tool({
-      description: "Read one account on Solana (owner, executable, balance, data) and say what it is: wallet, squads_multisig (with threshold, voters and vaultAddress), token_mint, program, other_account or empty_account. On mainnet, an address with no account is also checked on devnet; the result's network says where it was found.",
+      description: "Read one account on Solana (owner, executable, balance, data) and say what it is: wallet, squads_multisig (with threshold, voters and vaultAddress), token_mint, program, other_account or empty_account. On mainnet, an address with no account is also checked on devnet; the result's network says where it was found. Call it in the same step as squads_activity and get_holdings for the same address.",
       inputSchema: z.object({ address: addressInput, network: networkInput }),
       execute: ({ address, network }) =>
         safely(async () => {
@@ -62,13 +61,13 @@ export function createOnboardingTools(session: OnboardingSession) {
     }),
 
     squads_activity: tool({
-      description: 'Check a wallet\'s recent transactions for Squads v4. verdict "vault" means it is proven to be a Squads vault; "member" means it signs Squads votes (a person, not a vault); "none" means every recent transaction was read and none was a Squads one; "unknown" means some or all could not be read (transactionsRead of signaturesChecked), so nothing is proven either way.',
+      description: 'Check a wallet\'s recent transactions for Squads v4. Call it in the same step as inspect_solana_account, with the same address: it waits for the inspection and runs only if the address is a wallet (anything else returns "skipped", which is expected). verdict "vault" means it is proven to be a Squads vault; "member" means it signs Squads votes (a person, not a vault); "none" means every recent transaction was read and none was a Squads one; "unknown" means some or all could not be read (transactionsRead of signaturesChecked), so nothing is proven either way.',
       inputSchema: z.object({ address: addressInput, network: networkInput }),
       execute: ({ address, network }) => safely(() => session.activity(address, network, "agent")),
     }),
 
     get_holdings: tool({
-      description: "Count and total USD value of a wallet's coins, from CoinGecko. Mainnet only: for a devnet account the inspection already reports that there are no balances, so do not call this. Use a wallet address or a multisig's vaultAddress.",
+      description: "Count and total USD value of coins, from CoinGecko. Call it in the same step as inspect_solana_account, with the same candidate address: it waits for the inspection, then reads a wallet's own balances or a squads_multisig's vault balances (the result's address is the one read). Other kinds, and devnet (CoinGecko has no devnet data), return \"skipped\", which is expected.",
       inputSchema: z.object({ address: addressInput }),
       execute: ({ address }) => safely(() => session.holdings(address, "agent")),
     }),

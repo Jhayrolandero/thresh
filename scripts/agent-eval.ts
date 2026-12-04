@@ -1,9 +1,11 @@
 /**
  * Live eval of the onboarding agent: real model (role "fast") + real Solana
- * RPC + real CoinGecko, over a fixed table. Asserts the kind (from tools) and
- * which tools the MODEL called (rows the fallback checks started do not
- * count). Prints a pass/fail table; exits 1 on any miss. Never prints env
- * values or raw errors.
+ * RPC + real CoinGecko, over a fixed table. Asserts the kind (from tools),
+ * which tools ran for the MODEL (rows the fallback checks started do not
+ * count; a call the inspection made pointless, e.g. balances of a token mint,
+ * is skipped with no row and no network call), and at most 3 model calls
+ * (find, check in parallel, answer). Prints a pass/fail table; exits 1 on any
+ * miss. Never prints env values or raw errors.
  * Run: pnpm agent:eval
  */
 import { config } from "dotenv";
@@ -29,9 +31,9 @@ type Case = {
   kind: OnboardKind;
   network?: SolanaNetwork;
   vaultAddress?: string;
-  /** The model must call each of these. */
+  /** Each of these must run for the model. */
   calls: OnboardToolName[];
-  /** The model must not call these. */
+  /** None of these may run (a skipped call leaves no row). */
   never?: OnboardToolName[];
 };
 
@@ -97,13 +99,16 @@ const CASES: Case[] = [
 
 /** Space cases out: the public RPC rate-limits getTransaction hard. */
 const PAUSE_MS = 1500;
+/** Find, check (one parallel step), answer. */
+const MAX_MODEL_CALLS = 3;
 
-type Row = { name: string; expected: string; got: string; tools: string; ms: number; misses: string[] };
+type Row = { name: string; expected: string; got: string; tools: string; calls: string; ms: number; misses: string[] };
 
 function check(c: Case, run: OnboardingRun): string[] {
   const misses: string[] = [];
   const result = run.result;
   if (run.agent !== "answered") misses.push("model offline (fallback ran)");
+  if (run.agent === "answered" && (run.modelCalls ?? Infinity) > MAX_MODEL_CALLS) misses.push(`${run.modelCalls ?? "?"} model calls`);
   if (result?.kind !== c.kind) misses.push(`kind ${result?.kind ?? "none"}`);
   if (c.network && result?.network !== c.network) misses.push(`network ${result?.network ?? "none"}`);
   if (c.vaultAddress && result?.vaultAddress !== c.vaultAddress) misses.push("wrong vault");
@@ -142,6 +147,7 @@ async function main() {
       expected: `${c.kind}${c.network === "devnet" ? "@devnet" : ""}`,
       got: `${run.result?.kind ?? "none"}${run.result?.network === "devnet" ? "@devnet" : ""}`,
       tools: toolList(run),
+      calls: run.modelCalls === undefined ? "-" : String(run.modelCalls),
       ms: Date.now() - started,
       misses: check(c, run),
     });
@@ -150,11 +156,11 @@ async function main() {
   }
 
   console.log("");
-  console.log(`| ${pad("case", 24)} | ${pad("expected", 22)} | ${pad("got", 22)} | ${pad("tools (model unless 'checks:')", 58)} | time  | result |`);
-  console.log(`|${"-".repeat(26)}|${"-".repeat(24)}|${"-".repeat(24)}|${"-".repeat(60)}|-------|--------|`);
+  console.log(`| ${pad("case", 24)} | ${pad("expected", 22)} | ${pad("got", 22)} | ${pad("tools run (model unless 'checks:')", 58)} | model calls | time  | result |`);
+  console.log(`|${"-".repeat(26)}|${"-".repeat(24)}|${"-".repeat(24)}|${"-".repeat(60)}|-------------|-------|--------|`);
   for (const r of rows) {
     const verdict = r.misses.length ? `FAIL: ${r.misses.join(", ")}` : "pass";
-    console.log(`| ${pad(r.name, 24)} | ${pad(r.expected, 22)} | ${pad(r.got, 22)} | ${pad(r.tools, 58)} | ${pad((r.ms / 1000).toFixed(1) + "s", 5)} | ${verdict} |`);
+    console.log(`| ${pad(r.name, 24)} | ${pad(r.expected, 22)} | ${pad(r.got, 22)} | ${pad(r.tools, 58)} | ${pad(r.calls, 11)} | ${pad((r.ms / 1000).toFixed(1) + "s", 5)} | ${verdict} |`);
   }
   const failed = rows.filter((r) => r.misses.length).length;
   console.log("");
