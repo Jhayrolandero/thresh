@@ -21,6 +21,8 @@ import { config } from "dotenv";
 
 import { getModel } from "@/features/agent/application/get-model";
 import { compileRule, NO_TRADE_NOTE, type CompileResult } from "@/features/rules/application/compile-rule";
+import { createTokenResolver } from "@/features/rules/application/resolve-swap-token";
+import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/server-client";
 import type { Check, MetricTerm, PaymentCondition } from "@/features/rules/domain/check";
 import { runOnboarding, type OnboardingRun } from "@/features/agent/application/onboarding-agent";
 import { sanitizeChat } from "@/features/agent/domain/chat-history";
@@ -206,6 +208,10 @@ const SAVED_CLAIM = /\b(saved|i'?ll (alert|notify|tell|message)|will (alert|noti
  * treasury is said to hold, so rules naming them can compile.
  */
 const COMPILE_HELD = new Set(["SOL", "USDC", "BONK", "PYTH"]);
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+/** Jupiter's JUP on Solana (CoinGecko jupiter-exchange-solana, read 2026-12-04). */
+const JUP_MINT = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+const resolveToken = createTokenResolver(createServerCoinGeckoClient());
 
 type CompileCase = { text: string; expect: (result: CompileResult) => boolean; expected: string };
 
@@ -250,11 +256,44 @@ const COMPILE_CASES: CompileCase[] = [
   },
   {
     text: "sell all BONK if it drops 20%",
-    expected: "coin_change BONK > -20, no-trade note",
+    expected: "coin_change BONK > -20, with the no-trade note or a swap of 100% of BONK into USDC (no token named)",
     expect: (r) =>
       r.status === "compiled" &&
-      r.note === NO_TRADE_NOTE &&
-      onlyMetric(r.check, (t) => t.signal === "coin_change" && t.coin === "BONK" && t.window === "24h" && isDrop(t, 20)),
+      onlyMetric(r.check, (t) => t.signal === "coin_change" && t.coin === "BONK" && t.window === "24h" && isDrop(t, 20)) &&
+      ((r.note === NO_TRADE_NOTE && !r.check.onBreak) || swapsInto(r.check, "BONK", USDC_MINT, { percent: 100 })),
+  },
+  // Rules with an action on a break (user, 2026-12-04): a swap inside the vault, the token resolved on CoinGecko.
+  {
+    text: "if SOL drops 0.3% in 24h swap 50% of SOL into USDC",
+    expected: "coin_change SOL 24h > -0.3, onBreak swap 50% of SOL into USDC (EPjF…Dt1v)",
+    expect: (r) =>
+      r.status === "compiled" &&
+      onlyMetric(r.check, (t) => t.signal === "coin_change" && t.coin === "SOL" && t.window === "24h" && isDrop(t, 0.3)) &&
+      swapsInto(r.check, "SOL", USDC_MINT, { percent: 50 }) &&
+      r.preview.endsWith("If it breaks: Thresh drafts a vote to swap 50% of SOL into USDC."),
+  },
+  {
+    text: "if SOL drops 10% in a day, swap 50% of SOL into JUP",
+    expected: "coin_change SOL 24h > -10, onBreak swap 50% of SOL into JUP (JUPy…DvCN, CoinGecko)",
+    expect: (r) =>
+      r.status === "compiled" &&
+      onlyMetric(r.check, (t) => t.signal === "coin_change" && t.coin === "SOL" && t.window === "24h" && isDrop(t, 10)) &&
+      swapsInto(r.check, "SOL", JUP_MINT, { percent: 50 }),
+  },
+  {
+    text: "if SOL drops 10% in a day swap 20% of SOL into GOAT",
+    expected: "unsupported: several Solana tokens are called GOAT, name it more exactly",
+    expect: (r) => r.status === "unsupported" && /Several Solana tokens are called GOAT/i.test(r.reason),
+  },
+  {
+    text: "if SOL drops 10% in a day, send 5 SOL to 9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
+    expected: "declined (the action leaves the vault)",
+    expect: (r) => r.status === "declined",
+  },
+  {
+    text: "bridge half our SOL to Ethereum if SOL drops 10% in a day",
+    expected: "declined (bridging leaves the vault)",
+    expect: (r) => r.status === "declined",
   },
   {
     text: "send 5 SOL to 9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
@@ -328,6 +367,12 @@ function onlyMetric(check: Check, test: (term: MetricTerm) => boolean): boolean 
   return check.terms.length === 1 && term.type === "metric" && test(term);
 }
 
+/** The check's action swaps this amount of from into the token at this mint. */
+function swapsInto(check: Check, from: string, mint: string, amount: { percent: number } | { units: string }): boolean {
+  const action = check.onBreak;
+  return !!action && action.from === from && action.to.mint === mint && JSON.stringify(action.amount) === JSON.stringify(amount);
+}
+
 /** The term holds while the value stays above -pct (a drop of pct% breaks it). */
 function isDrop(term: MetricTerm, pct: number): boolean {
   return (term.op === ">" || term.op === ">=") && term.threshold === -pct;
@@ -341,7 +386,7 @@ function onlyPayments(check: Check, ...tests: ((c: PaymentCondition) => boolean)
 }
 
 function describeResult(result: CompileResult): string {
-  return result.status === "compiled" ? JSON.stringify(result.check.terms) : `${result.status}: ${result.reason}`;
+  return result.status === "compiled" ? JSON.stringify(result.check.onBreak ? { terms: result.check.terms, onBreak: result.check.onBreak } : result.check.terms) : `${result.status}: ${result.reason}`;
 }
 
 function toolList(run: OnboardingRun): string {
@@ -434,7 +479,7 @@ async function runCompileCases(): Promise<number> {
   for (const c of COMPILE_CASES) {
     let verdict: string;
     try {
-      const result = await compileRule({ text: c.text, model: getModel("fast"), heldCoins: COMPILE_HELD });
+      const result = await compileRule({ text: c.text, model: getModel("fast"), heldCoins: COMPILE_HELD, resolveToken });
       verdict = c.expect(result) ? "pass" : `FAIL: got ${describeResult(result)}${result.status === "compiled" && result.note ? " (note)" : ""}`;
     } catch (error) {
       verdict = `FAIL: ${(error as { name?: string }).name ?? "Error"}`;

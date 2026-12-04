@@ -79,3 +79,38 @@ describe("describeCheck: the 'I'll check' line comes from the check alone", () =
     expect(checkFamilies(check)).toEqual(["Stablecoins", "Payments"]);
   });
 });
+
+describe("onBreak: a rule's optional swap action (check version 1, user 2026-12-04)", () => {
+  const JUP = { symbol: "jup", mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", decimals: 6 };
+  const drop = { type: "metric", signal: "coin_change", coin: "SOL", window: "24h", op: ">", threshold: -10 };
+  const withAction = (onBreak: unknown) => ({ ...raw([drop]), onBreak });
+
+  it("parses a swap of a percent or a number of tokens, tickers upper case", () => {
+    const parsed = parseCheck(withAction({ kind: "swap", from: "sol", to: JUP, amount: { percent: 50 } }));
+    expect(parsed.ok && parsed.check.onBreak).toEqual({ kind: "swap", from: "SOL", to: { ...JUP, symbol: "JUP" }, amount: { percent: 50 } });
+    expect(parseCheck(withAction({ kind: "swap", from: "SOL", to: JUP, amount: { units: "1.5" } })).ok).toBe(true);
+  });
+
+  it("a check without one is unchanged (rules saved before stay valid)", () => {
+    const parsed = parseCheck(raw([drop]));
+    expect(parsed.ok && "onBreak" in parsed.check).toBe(false);
+  });
+
+  it.each([
+    ["any kind but swap", { kind: "send", from: "SOL", to: JUP, amount: { percent: 50 } }],
+    ["over 100%", { kind: "swap", from: "SOL", to: JUP, amount: { percent: 150 } }],
+    ["zero tokens", { kind: "swap", from: "SOL", to: JUP, amount: { units: "0" } }],
+    ["both amounts", { kind: "swap", from: "SOL", to: JUP, amount: { percent: 5, units: "1" } }],
+    ["a mint that is not a Solana address", { kind: "swap", from: "SOL", to: { ...JUP, mint: "0xabc" }, amount: { percent: 5 } }],
+  ])("refuses %s", (_label, onBreak) => {
+    expect(parseCheck(withAction(onBreak)).ok).toBe(false);
+  });
+
+  it("the 'I'll check' line says the action, from the check alone", () => {
+    const parsed = parseCheck(withAction({ kind: "swap", from: "SOL", to: JUP, amount: { percent: 50 } }));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(describeCheck(parsed.check)).toBe("I'll check that SOL's 24h price change stays above −10%. If it breaks: Thresh drafts a vote to swap 50% of SOL into JUP.");
+    const units = parseCheck(withAction({ kind: "swap", from: "SOL", to: JUP, amount: { units: "2" } }));
+    expect(units.ok && describeCheck(units.check)).toMatch(/If it breaks: Thresh drafts a vote to swap 2 SOL into JUP\.$/);
+  });
+});

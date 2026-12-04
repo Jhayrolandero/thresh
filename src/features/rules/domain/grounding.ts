@@ -15,13 +15,15 @@ export function numbersIn(text: string): number[] {
   return found;
 }
 
-/** The numbers a check uses: thresholds, close points and payment amounts. */
+/** The numbers a check uses: thresholds, close points, payment amounts and its action's amount. */
 export function checkNumbers(check: Check): number[] {
-  return check.terms.flatMap((t) =>
+  const terms = check.terms.flatMap((t) =>
     t.type === "metric"
       ? [t.threshold, ...(t.closeAt === undefined ? [] : [t.closeAt])]
       : t.where.flatMap((c) => (typeof c.value === "number" ? [c.value] : [])),
   );
+  const amount = check.onBreak?.amount;
+  return amount ? [...terms, "percent" in amount ? amount.percent : Number(amount.units)] : terms;
 }
 
 /**
@@ -33,7 +35,7 @@ export function ungroundedNumbers(check: Check, text: string): number[] {
   return checkNumbers(check).filter((n) => n !== 0 && !written.some((w) => Math.abs(w - Math.abs(n)) < 1e-9));
 }
 
-/** The tickers a check names (not "any"). */
+/** The tickers a check names (not "any"), with the coin its action swaps out of (the token it swaps into need not be held). */
 export function checkCoins(check: Check): string[] {
   const coins = check.terms.flatMap((t) =>
     t.type === "metric"
@@ -42,7 +44,7 @@ export function checkCoins(check: Check): string[] {
         : []
       : t.where.flatMap((c) => (c.field === "token" && typeof c.value === "string" ? [c.value] : [])),
   );
-  return [...new Set(coins)];
+  return [...new Set([...coins, ...(check.onBreak ? [check.onBreak.from] : [])])];
 }
 
 /** Tickers in the check that the treasury does not hold. */

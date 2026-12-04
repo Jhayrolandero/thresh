@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 import { emptyResult } from "@/features/watch/application/process-treasury";
-import { runWatchTick, type TickDeps } from "@/features/watch/application/run-watch-tick";
+import { runWatchTick, selectTreasuries, type TickDeps } from "@/features/watch/application/run-watch-tick";
 
 const treasury = (id: string): WatchedTreasury => ({ id, address: `ADDR${id}`, network: "mainnet", kind: "wallet", multisigAddress: null, label: null, createdAt: new Date(0) });
 
@@ -88,5 +88,30 @@ describe("runWatchTick", () => {
     await runWatchTick(deps([treasury("1")], async (t) => emptyResult(t), { onResult: (r) => void seen.push(r.treasuryId) }));
     expect(seen).toEqual(["1"]);
     expect((await runWatchTick(deps([], async (t) => emptyResult(t)))).treasuries).toEqual([]);
+  });
+});
+
+describe("runWatchTick: the opt-in filter", () => {
+  const devnet = (id: string): WatchedTreasury => ({ ...treasury(id), network: "devnet" });
+
+  it("with no filter, every watched treasury is read (the default)", async () => {
+    const seen: string[] = [];
+    await runWatchTick(deps([treasury("1"), devnet("2")], async (t) => (seen.push(t.id), emptyResult(t))));
+    expect(seen.sort()).toEqual(["1", "2"]);
+  });
+
+  it("with a filter, only the named treasury is read: the others are not processed at all", async () => {
+    const process = vi.fn(async (t: WatchedTreasury) => emptyResult(t));
+    const summary = await runWatchTick(deps([treasury("1"), devnet("1"), treasury("2")], process, { only: { address: "ADDR1", network: "devnet" } }));
+    expect(process).toHaveBeenCalledTimes(1);
+    expect(process.mock.calls[0][0]).toMatchObject({ id: "1", network: "devnet" });
+    expect(summary.treasuries).toHaveLength(1);
+  });
+
+  it("selects by address on every network when no network is given, and nothing when nothing matches", () => {
+    const list = [treasury("1"), devnet("1"), treasury("2")];
+    expect(selectTreasuries(list, { address: "ADDR1" }).map((t) => t.network)).toEqual(["mainnet", "devnet"]);
+    expect(selectTreasuries(list, { address: "ADDR9" })).toEqual([]);
+    expect(selectTreasuries(list, undefined)).toBe(list);
   });
 });

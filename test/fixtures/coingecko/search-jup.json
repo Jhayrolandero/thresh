@@ -1,0 +1,60 @@
+{
+  "coins": [
+    {
+      "id": "jupiter-exchange-solana",
+      "name": "Jupiter",
+      "api_symbol": "jupiter-exchange-solana",
+      "symbol": "JUP",
+      "market_cap_rank": 76
+    },
+    {
+      "id": "jupusd",
+      "name": "JupUSD",
+      "api_symbol": "jupusd",
+      "symbol": "JUPUSD",
+      "market_cap_rank": 472
+    },
+    {
+      "id": "solv-protocol-solvbtc-jupiter",
+      "name": "Solv Protocol SolvBTC Jupiter",
+      "api_symbol": "solv-protocol-solvbtc-jupiter",
+      "symbol": "SOLVBTC.JUP",
+      "market_cap_rank": 3537
+    },
+    {
+      "id": "jupiter",
+      "name": "Jupiter Project",
+      "api_symbol": "jupiter",
+      "symbol": "JUP",
+      "market_cap_rank": 4967
+    },
+    {
+      "id": "jupiter-cat",
+      "name": "Jupiter Cat",
+      "api_symbol": "jupiter-cat",
+      "symbol": "JUPCAT",
+      "market_cap_rank": 5697
+    },
+    {
+      "id": "jup-pad",
+      "name": "JUP PAD",
+      "api_symbol": "jup-pad",
+      "symbol": "JPAD",
+      "market_cap_rank": 10250
+    },
+    {
+      "id": "burning-jup",
+      "name": "Burning Jup",
+      "api_symbol": "burning-jup",
+      "symbol": "BURN",
+      "market_cap_rank": 12168
+    },
+    {
+      "id": "mockjup",
+      "name": "mockJUP",
+      "api_symbol": "mockjup",
+      "symbol": "MOCKJUP",
+      "market_cap_rank": null
+    }
+  ]
+}

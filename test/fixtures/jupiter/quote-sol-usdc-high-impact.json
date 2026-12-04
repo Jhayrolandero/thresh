@@ -1,0 +1,41 @@
+{
+  "inputMint": "So11111111111111111111111111111111111111112",
+  "inAmount": "200000000000000",
+  "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "outAmount": "12615969301248",
+  "otherAmountThreshold": "12489809608236",
+  "swapMode": "ExactIn",
+  "slippageBps": 100,
+  "platformFee": null,
+  "priceImpactPct": "0.0441739884659352405329706691",
+  "routePlan": [
+    {
+      "swapInfo": {
+        "ammKey": "5BUwFW4nRbftYTDMbgxykoFWqWHPzahFSNAaaaJtVKsq",
+        "label": "Perps",
+        "inputMint": "So11111111111111111111111111111111111111112",
+        "outputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+        "inAmount": "200000000000000",
+        "outAmount": "12615969301248",
+        "updateContextSlot": "477396598"
+      },
+      "percent": 100,
+      "bps": null
+    }
+  ],
+  "contextSlot": 477396599,
+  "timeTaken": 0.000352379,
+  "swapUsdValue": "13188308.0688375000000",
+  "mostReliableAmmsQuoteReport": {
+    "info": {
+      "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE": "AnchorError { error_name: \"TickArraySequenceInvalidIndex\", error_code_number: 6038, error_msg: \"Invalid index for tick array sequence\", error_origin: None, compared_values: None }",
+      "BZtgQEyS6eXUXicYPHecYQ7PybqodXQMvkjUbP4R8mUU": "Not used RG: FullLiquidIntermediate, contains ALT: true"
+    }
+  },
+  "longtailMarketQuoteReport": null,
+  "useIncurredSlippageForQuoting": null,
+  "useRewards": null,
+  "loadedLongtailToken": false,
+  "instructionVersion": null,
+  "transactionVersion": 0
+}

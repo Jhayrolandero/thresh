@@ -1,0 +1,17 @@
+{
+  "id": "jupiter-exchange-solana",
+  "symbol": "jup",
+  "name": "Jupiter",
+  "detail_platforms": {
+    "solana": {
+      "decimal_place": 6,
+      "contract_address": "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      "geckoterminal_url": "https://www.geckoterminal.com/solana/tokens/JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+    },
+    "unichain": {
+      "decimal_place": 6,
+      "contract_address": "0xbe51a5e8fa434f09663e8fb4cce79d0b2381afad",
+      "geckoterminal_url": "https://www.geckoterminal.com/unichain/tokens/0xbe51a5e8fa434f09663e8fb4cce79d0b2381afad"
+    }
+  }
+}

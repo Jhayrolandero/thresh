@@ -7,7 +7,12 @@ import type { DraftPlan, SquadsReader } from "@/features/vote-drafts/data/squads
 import type { DecodedMultisigState } from "@/features/treasury/data/solana/squads";
 import type { BrokenRuleInput } from "@/features/vote-drafts/domain/broken-rule";
 import { CANNOT_PROPOSE_LINE, MAINNET_READ_ONLY_LINE } from "@/features/vote-drafts/domain/proposer-permission";
+import { NATIVE_SOL_ADDRESS } from "@/features/treasury/domain/coin-mints";
+import { createJupiterClient } from "@/features/vote-drafts/data/jupiter-client";
+import { USDC, type HoldingsView } from "@/features/vote-drafts/domain/swap-plan";
 import type { ProposalState } from "@/features/vote-drafts/domain/vote-draft";
+
+import { CHECK_MULTISIG, CHECK_VAULT, fakeJupiter, recordedAlt, type QuoteAnswer } from "../jupiter-fixtures";
 
 const DEMO = "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc";
 const PROPOSER = "4Bdm9XBxe9RJqEUdskBuhvEuH9nmHd4oZedh3oKYwucg";
@@ -17,6 +22,18 @@ const TREASURY: DraftTreasury = { id: "0b8f8d9e-5a37-4a0f-9a4f-8f8f9b3c1a11", ne
 const RULE_ID = "a2f3c4d5-6e7f-4a8b-9c0d-1e2f3a4b5c6d";
 const RULE: BrokenRuleInput = { ruleId: RULE_ID, ruleText: "Keep SOL under 40%", now: "SOL 60%", shareCap: { coin: "SOL", sharePct: 60, limitPct: 40 } };
 const SOL = 1_000_000_000;
+
+/** The real check Squad on mainnet, where Thresh is Initiate-only (brief, 2026-12-04). */
+const MAINNET: DraftTreasury = { id: "1c9e7f2a-3b4d-4e5f-8a6b-7c8d9e0f1a2b", network: "mainnet", address: CHECK_VAULT, multisig: CHECK_MULTISIG };
+const STABLE_RULE: BrokenRuleInput = { ruleId: RULE_ID, ruleText: "Keep at least 30% in stablecoins", now: "20.1%", shareCap: null, stableFloor: { sharePct: 20.1, minPct: 30 } };
+/** The check vault as read on 2026-12-04: about 0.015 SOL and 0.25 USDC. */
+const HOLDINGS: HoldingsView = {
+  totalValueUsd: 1.24,
+  positions: [
+    { mint: NATIVE_SOL_ADDRESS, symbol: "SOL", decimals: 9, amountRaw: BigInt(15_000_000), valueUsd: 0.99, stable: false },
+    { mint: USDC.mint, symbol: "USDC", decimals: 6, amountRaw: BigInt(250_000), valueUsd: 0.25, stable: true },
+  ],
+};
 
 const state = (permissions: number, transactionIndex = 4): DecodedMultisigState => ({
   threshold: 2,
@@ -35,15 +52,29 @@ async function storeWith(row: Partial<StoredDraft> & Pick<StoredDraft, "transact
   return store;
 }
 
-function setup(options: { permissions?: number; vault?: number; proposals?: Record<number, ProposalState | null>; store?: DraftStore } = {}) {
+type SetupOptions = {
+  permissions?: number;
+  vault?: number;
+  /** Thresh's own SOL (it pays mainnet rent and fees). */
+  proposerLamports?: number;
+  proposals?: Record<number, ProposalState | null>;
+  store?: DraftStore;
+  /** Mainnet: what the fake Jupiter answers quotes with (recorded answers); null for no Jupiter. */
+  quotes?: QuoteAnswer | null;
+};
+
+function setup(options: SetupOptions = {}) {
   const proposals = { ...options.proposals };
+  const sent: DraftPlan[] = [];
   const reader: SquadsReader = {
     readMultisig: vi.fn(async () => state(options.permissions ?? 1)),
-    vaultLamports: vi.fn(async () => options.vault ?? 10 * SOL),
+    lamports: vi.fn(async (address: string) => (address === PROPOSER ? (options.proposerLamports ?? SOL / 50) : (options.vault ?? 10 * SOL))),
     readProposal: vi.fn(async (_m: string, index: number) => (index in proposals ? proposals[index] : { status: "Active" as const, approvals: 0, rejections: 0 })),
     transactionCreator: vi.fn(async () => PROPOSER),
+    vaultMemo: vi.fn(async (_m: string, index: number) => sent.find((p) => p.transactionIndex === index)?.memo ?? null),
+    tokenBalance: vi.fn(async () => BigInt(15_000_000)),
+    lookupTables: vi.fn(async () => [recordedAlt()]),
   };
-  const sent: DraftPlan[] = [];
   const sender = {
     proposer: PROPOSER,
     send: vi.fn(async (plan: DraftPlan) => {
@@ -54,15 +85,25 @@ function setup(options: { permissions?: number; vault?: number; proposals?: Reco
   };
   // Every store in these tests is (or spreads) a memory store, so its rows can be read.
   const store = (options.store ?? memoryDraftStore()) as ReturnType<typeof memoryDraftStore>;
-  const deps: DraftDeps = { reader, sender, store, destination: DESTINATION };
+  const quotes = options.quotes === undefined ? "ok" : options.quotes;
+  const jupiter = quotes === null ? null : createJupiterClient({ fetch: fakeJupiter(quotes).fetch });
+  const deps: DraftDeps = { reader, sender, store, destination: DESTINATION, jupiter, now: () => Date.parse("2026-12-04T14:07:31Z") };
   return { deps, reader, sender, sent, store };
 }
 
 describe("checkDraftAvailability", () => {
-  it("mainnet is read-only, with no chain read", async () => {
+  it("mainnet: available where Thresh can propose and nothing more, read on chain", async () => {
     const { deps, reader } = setup();
-    expect(await checkDraftAvailability(deps, { ...TREASURY, network: "mainnet" })).toEqual({ available: false, reason: MAINNET_READ_ONLY_LINE });
-    expect(reader.readMultisig).not.toHaveBeenCalled();
+    expect(await checkDraftAvailability(deps, MAINNET)).toEqual({ available: true, threshold: 2, transactionIndex: 4 });
+    expect(reader.readMultisig).toHaveBeenCalledWith(CHECK_MULTISIG);
+  });
+
+  it("mainnet: anywhere else it stays read-only, with the reason", async () => {
+    const { deps } = setup({ permissions: 1 | 2 });
+    const result = await checkDraftAvailability(deps, MAINNET);
+    expect(!result.available && result.reason).toMatch(new RegExp(`^${MAINNET_READ_ONLY_LINE}\\. `));
+    const noSquad = await checkDraftAvailability(deps, { ...MAINNET, multisig: null });
+    expect(!noSquad.available && noSquad.reason).toBe(`${MAINNET_READ_ONLY_LINE}. ${CANNOT_PROPOSE_LINE}: this treasury is not a Squads vault.`);
   });
 
   it("a treasury with no multisig cannot get votes", async () => {
@@ -104,15 +145,18 @@ describe("draftVote", () => {
 
     expect(outcome.status).toBe("drafted");
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ multisig: DEMO, transactionIndex: 5, vaultIndex: 0, destination: DESTINATION, memo: "Thresh draft: Keep SOL under 40% broke: SOL 60%" });
-    expect(sent[0].lamports).toBe(Math.ceil((10 * SOL * 0.2) / (0.6 * 0.6)));
+    expect(sent[0]).toMatchObject({ multisig: DEMO, transactionIndex: 5, vaultIndex: 0, action: { kind: "transfer", destination: DESTINATION }, memo: "Thresh draft: Keep SOL under 40% broke: SOL 60%" });
+    expect(sent[0].action.kind === "transfer" && sent[0].action.lamports).toBe(Math.ceil((10 * SOL * 0.2) / (0.6 * 0.6)));
     if (outcome.status !== "drafted") return;
     expect(outcome.draft).toMatchObject({
       ruleId: RULE_ID,
+      network: "devnet",
       transactionIndex: 5,
       signature: "sig-5",
       explorerUrl: "https://explorer.solana.com/tx/sig-5?cluster=devnet",
       squadsUrl: null,
+      swap: null,
+      action: null,
       threshold: 2,
       proposal: { status: "Active", approvals: 0, rejections: 0 },
       transfer: { basis: "share_cap", destination: DESTINATION },
@@ -129,12 +173,6 @@ describe("draftVote", () => {
     const { deps, sender } = setup({ permissions });
     const outcome = await draftVote(deps, TREASURY, RULE);
     expect(outcome.status).toBe("refused");
-    expect(sender.send).not.toHaveBeenCalled();
-  });
-
-  it("refuses on mainnet and sends nothing", async () => {
-    const { deps, sender } = setup();
-    expect(await draftVote(deps, { ...TREASURY, network: "mainnet" }, RULE)).toEqual({ status: "refused", reason: MAINNET_READ_ONLY_LINE });
     expect(sender.send).not.toHaveBeenCalled();
   });
 
@@ -155,11 +193,22 @@ describe("draftVote", () => {
   });
 
   it("drafts again once the earlier vote is closed (executed, rejected, cancelled)", async () => {
-    for (const status of ["Executed", "Rejected", "Cancelled", "Approved"] as const) {
+    for (const status of ["Executed", "Rejected", "Cancelled"] as const) {
       const store = await storeWith({ transactionIndex: 3, status: "submitted" });
       const { deps, sender } = setup({ store, proposals: { 3: { status, approvals: 2, rejections: 0 } } });
       expect((await draftVote(deps, TREASURY, RULE)).status).toBe("drafted");
       expect(sender.send).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("an approved vote not yet executed still counts as open: no second swap that could oversell", async () => {
+    for (const status of ["Draft", "Active", "Approved", "Executing"] as const) {
+      const store = await storeWith({ transactionIndex: 3, status: "submitted" });
+      const { deps, sender } = setup({ store, proposals: { 3: { status, approvals: status === "Approved" || status === "Executing" ? 2 : 0, rejections: 0 } } });
+      const outcome = await draftVote(deps, TREASURY, RULE);
+      expect(outcome.status, status).toBe("already_open");
+      expect(outcome.status === "already_open" && outcome.draft.proposal?.status).toBe(status);
+      expect(sender.send).not.toHaveBeenCalled();
     }
   });
 
@@ -290,5 +339,72 @@ describe("draftVote: one vote per rule, even across failures", () => {
     expect((await draftVote(deps, TREASURY, RULE)).status).toBe("drafted");
     expect(store.rows[0].status).toBe("failed");
     expect(sender.send).toHaveBeenCalledOnce();
+  });
+});
+
+describe("draftVote on mainnet: a Jupiter swap inside the vault (recorded Jupiter answers, 2026-12-04)", () => {
+  it("drafts the swap, linked to mainnet Explorer and the Squads app", async () => {
+    const { deps, sent, sender } = setup();
+    const outcome = await draftVote(deps, MAINNET, STABLE_RULE, HOLDINGS);
+
+    expect(outcome.status).toBe("drafted");
+    expect(sender.send).toHaveBeenCalledOnce();
+    expect(sent[0]).toMatchObject({ multisig: CHECK_MULTISIG, transactionIndex: 5, vaultIndex: 0, action: { kind: "swap" } });
+    if (outcome.status !== "drafted") return;
+    expect(outcome.draft).toMatchObject({
+      network: "mainnet",
+      explorerUrl: "https://explorer.solana.com/tx/sig-5",
+      squadsUrl: `https://app.squads.so/squads/${CHECK_VAULT}/transactions`,
+      transfer: null,
+      action: "swap",
+      swap: { receive: "0.59401 USDC", minimumReceive: "0.58807 USDC", slippageBps: 100, sizing: "direct" },
+    });
+    expect(outcome.draft.memo).toContain("(Jupiter quote 2026-12-04 14:07 UTC).");
+  });
+
+  it("returns the open vote, read back from chain as a swap, instead of drafting the rule again", async () => {
+    const { deps, sender } = setup();
+    await draftVote(deps, MAINNET, STABLE_RULE, HOLDINGS);
+    const second = await draftVote(deps, MAINNET, STABLE_RULE, HOLDINGS);
+    expect(sender.send).toHaveBeenCalledOnce();
+    expect(second).toMatchObject({ status: "already_open", draft: { network: "mainnet", action: "swap", transactionIndex: 5 } });
+  });
+
+  it("a refused swap (price impact over 3%) still drafts the vote, memo-only", async () => {
+    const { deps, sent } = setup({ quotes: "high_impact" });
+    const outcome = await draftVote(deps, MAINNET, STABLE_RULE, HOLDINGS);
+    expect(sent[0].action).toEqual({ kind: "memo" });
+    expect(outcome).toMatchObject({ status: "drafted", draft: { action: "memo", swap: null, transfer: null } });
+    expect(outcome.status === "drafted" && outcome.draft.memo).toContain("over the 3% limit");
+  });
+
+  it("refuses when Thresh holds under 0.01 SOL for rent and fees, and sends nothing", async () => {
+    const { deps, sender } = setup({ proposerLamports: SOL / 200 });
+    const outcome = await draftVote(deps, MAINNET, STABLE_RULE, HOLDINGS);
+    expect(outcome.status === "refused" && outcome.reason).toBe(
+      "Thresh's mainnet key holds 0.005 SOL, under the 0.01 SOL it needs for proposal rent and fees. Top it up to draft votes.",
+    );
+    expect(sender.send).not.toHaveBeenCalled();
+  });
+
+  it("refuses without Jupiter, and sends nothing", async () => {
+    const { deps, sender } = setup({ quotes: null });
+    expect((await draftVote(deps, MAINNET, STABLE_RULE, HOLDINGS)).status).toBe("refused");
+    expect(sender.send).not.toHaveBeenCalled();
+  });
+
+  it("refuses where Thresh may also vote, and sends nothing", async () => {
+    const { deps, sender } = setup({ permissions: 7 });
+    const outcome = await draftVote(deps, MAINNET, STABLE_RULE, HOLDINGS);
+    expect(outcome.status === "refused" && outcome.reason).toMatch(/^mainnet: read-only\. /);
+    expect(sender.send).not.toHaveBeenCalled();
+  });
+
+  it("devnet never swaps: the stand-in transfer, with no Jupiter call", async () => {
+    const { deps, sent } = setup();
+    const quote = vi.spyOn(deps.jupiter!, "quote");
+    await draftVote(deps, TREASURY, STABLE_RULE, HOLDINGS);
+    expect(sent[0].action.kind).toBe("transfer");
+    expect(quote).not.toHaveBeenCalled();
   });
 });

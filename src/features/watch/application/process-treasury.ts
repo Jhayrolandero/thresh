@@ -1,6 +1,7 @@
 import type { PaymentOut } from "@/features/treasury/domain/payments";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
+import { MAINNET_VOTE_WARNING } from "@/features/vote-drafts/domain/vote-draft";
 
 import type { AlertStore, AlertToStore, StoredAlert } from "../data/alert-repository";
 import type { TelegramPoster } from "../data/telegram-poster";
@@ -192,7 +193,7 @@ async function post(deps: ProcessDeps, treasury: WatchedTreasury, chatId: number
     const voteUrl = alert.squadDraftId ? await deps.voteUrl(alert.squadDraftId) : null;
     const text = telegramText(
       { title: alert.title, body: alert.body, source: alert.source, facts: alert.facts as AlertFacts },
-      { voteUrl, alertsUrl: alertsTabUrl(deps.appBaseUrl, treasury.address, treasury.network) },
+      { voteUrl, alertsUrl: alertsTabUrl(deps.appBaseUrl, treasury.address, treasury.network), voteWarning: treasury.network === "mainnet" ? MAINNET_VOTE_WARNING : null },
     );
     const messageId = await deps.telegram.post(chatId, text);
     await deps.alerts.markPosted(alert.id, messageId);

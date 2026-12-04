@@ -5,6 +5,7 @@ import type { VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
 
 const draft = (transactionIndex: number): VoteDraft => ({
   ruleId: "r-1",
+  network: "devnet",
   multisig: "m",
   transactionIndex,
   proposalPda: `p-${transactionIndex}`,
@@ -14,6 +15,8 @@ const draft = (transactionIndex: number): VoteDraft => ({
   threshold: 2,
   proposal: { status: "Active", approvals: 0, rejections: 0 },
   transfer: null,
+  swap: null,
+  action: null,
   memo: null,
 });
 

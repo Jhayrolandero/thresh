@@ -1,0 +1,60 @@
+{
+  "coins": [
+    {
+      "id": "pepe",
+      "name": "Pepe",
+      "api_symbol": "pepe",
+      "symbol": "PEPE",
+      "market_cap_rank": 52
+    },
+    {
+      "id": "ape-and-pepe",
+      "name": "Ape and Pepe",
+      "api_symbol": "ape-and-pepe",
+      "symbol": "APEPE",
+      "market_cap_rank": 116
+    },
+    {
+      "id": "pepecoin-network",
+      "name": "Pepecoin",
+      "api_symbol": "pepecoin-network",
+      "symbol": "PEP",
+      "market_cap_rank": 1233
+    },
+    {
+      "id": "pepecoin-2",
+      "name": "PepeCoin",
+      "api_symbol": "pepecoin-2",
+      "symbol": "PEPECOIN",
+      "market_cap_rank": 1345
+    },
+    {
+      "id": "pepecat-2",
+      "name": "PEPECAT",
+      "api_symbol": "pepecat-2",
+      "symbol": "PEPECAT",
+      "market_cap_rank": 1626
+    },
+    {
+      "id": "purple-pepe",
+      "name": "PURPLE PEPE",
+      "api_symbol": "purple-pepe",
+      "symbol": "PURPE",
+      "market_cap_rank": 1816
+    },
+    {
+      "id": "pepefork",
+      "name": "PepeFork",
+      "api_symbol": "pepefork",
+      "symbol": "PORK",
+      "market_cap_rank": 1825
+    },
+    {
+      "id": "based-pepe",
+      "name": "Based Pepe",
+      "api_symbol": "based-pepe",
+      "symbol": "PEPE",
+      "market_cap_rank": 2330
+    }
+  ]
+}

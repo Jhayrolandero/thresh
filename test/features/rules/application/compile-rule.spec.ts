@@ -5,9 +5,11 @@ import {
   INVALID_REASON,
   NO_TRADE_NOTE,
   interpretCompile,
+  resolveAction,
   safeTickers,
   type CompileRuleInput,
 } from "@/features/rules/application/compile-rule";
+import type { ResolvedToken } from "@/features/rules/application/resolve-swap-token";
 import { allOf, metric, payments } from "@/features/rules/domain/check";
 import { SIGNAL_NAMES } from "@/features/rules/domain/signals";
 
@@ -87,7 +89,7 @@ describe("interpretCompile", () => {
       reason: "Thresh can't see who holds BONK.",
     });
     const declined = interpretCompile({ text: "send 5 SOL to Bob", outcome: "declined" }, { sourceText: "send 5 SOL to Bob", heldCoins: null });
-    expect(declined).toMatchObject({ status: "declined", reason: expect.stringContaining("never moves money") });
+    expect(declined).toMatchObject({ status: "declined", reason: expect.stringContaining("it never sends money out") });
   });
 
   it("the Rules tab's typed text is the rule's text", () => {
@@ -98,6 +100,77 @@ describe("interpretCompile", () => {
       heldCoins: HELD,
     });
     expect(result).toMatchObject({ status: "compiled", text: typed, check: allOf(payments({ field: "amount_usd", op: ">", value: 50_000 })) });
+  });
+});
+
+describe("interpretCompile: a rule with a swap action (user, 2026-12-04)", () => {
+  const JUP = { symbol: "JUP", mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN", decimals: 6 };
+  const resolved: ResolvedToken = { ok: true, token: JUP };
+  const text = "if SOL drops 10% in a day, swap 50% of SOL into JUP";
+  const drop: CompileRuleInput["terms"] = [{ type: "metric", signal: "coin_change", coin: "SOL", window: "24h", op: ">", threshold: -10 }];
+
+  it("compiles the condition with the action, the token resolved, and says it in the preview", () => {
+    const result = interpretCompile(rule(text, drop, { onBreak: { from: "SOL", to: "JUP", percent: 50 } }), { sourceText: text, heldCoins: HELD, swapTo: resolved });
+    expect(result).toMatchObject({
+      status: "compiled",
+      note: null,
+      check: { onBreak: { kind: "swap", from: "SOL", to: JUP, amount: { percent: 50 } } },
+      preview: "I'll check that SOL's 24h price change stays above −10%. If it breaks: Thresh drafts a vote to swap 50% of SOL into JUP.",
+    });
+  });
+
+  it("a token that can't be pinned down is unsupported, with the resolver's reason", () => {
+    const reason = "Several Solana tokens are called GOAT (A, B). Name it more exactly (its full name), or paste its Solana mint address.";
+    const result = interpretCompile(rule(text, drop, { onBreak: { from: "SOL", to: "GOAT", percent: 50 } }), { sourceText: text, heldCoins: HELD, swapTo: { ok: false, reason } });
+    expect(result).toEqual({ status: "unsupported", text, reason });
+  });
+
+  it("an amount the member never wrote is invalid (never a made-up size)", () => {
+    const result = interpretCompile(rule(text, drop, { onBreak: { from: "SOL", to: "JUP", percent: 25 } }), { sourceText: text, heldCoins: HELD, swapTo: resolved });
+    expect(result.status).toBe("invalid");
+  });
+
+  it("swapping out of a coin the treasury does not hold is unsupported", () => {
+    const pyth = "if SOL drops 10% in a day, swap 50% of PYTH into JUP";
+    const result = interpretCompile(rule(pyth, drop, { onBreak: { from: "PYTH", to: "JUP", percent: 50 } }), { sourceText: pyth, heldCoins: HELD, swapTo: resolved });
+    expect(result).toMatchObject({ status: "unsupported", reason: "This treasury doesn't hold PYTH, so there is nothing to check." });
+  });
+
+  it("an action with no token named is the condition with the no-trade note, not a lookup of a placeholder", async () => {
+    const sell = "sell all BONK if it drops 20%";
+    const input = rule(sell, [{ type: "metric", signal: "coin_change", coin: "BONK", window: "24h", op: ">", threshold: -20 }], { onBreak: { from: "BONK", to: "?", percent: 100 } });
+    const calls: string[] = [];
+    expect(await resolveAction(input, async (t) => (calls.push(t), resolved))).toBeNull();
+    expect(calls).toEqual([]);
+    const result = interpretCompile(input, { sourceText: sell, heldCoins: HELD, swapTo: null });
+    expect(result).toMatchObject({ status: "compiled", note: NO_TRADE_NOTE });
+    expect(result.status === "compiled" && result.check.onBreak).toBeUndefined();
+  });
+
+  it("needs exactly one of percent or units", () => {
+    const both = interpretCompile(rule(text, drop, { onBreak: { from: "SOL", to: "JUP", percent: 50, units: 10 } }), { sourceText: text, heldCoins: HELD, swapTo: resolved });
+    const neither = interpretCompile(rule(text, drop, { onBreak: { from: "SOL", to: "JUP" } }), { sourceText: text, heldCoins: HELD, swapTo: resolved });
+    expect([both.status, neither.status]).toEqual(["invalid", "invalid"]);
+  });
+
+  it("without a resolver the action is refused, not dropped", async () => {
+    const input = rule(text, drop, { onBreak: { from: "SOL", to: "JUP", percent: 50 } });
+    const swapTo = await resolveAction(input, undefined);
+    expect(interpretCompile(input, { sourceText: text, heldCoins: HELD, swapTo }).status).toBe("unsupported");
+  });
+
+  it("resolveAction asks only for a rule with an action, and turns a failed lookup into a refusal", async () => {
+    const calls: string[] = [];
+    const resolver = async (t: string) => (calls.push(t), resolved);
+    expect(await resolveAction(rule(text, drop), resolver)).toBeNull();
+    expect(await resolveAction(rule(text, drop, { onBreak: { from: "SOL", to: "JUP", percent: 50 } }), resolver)).toEqual(resolved);
+    expect(calls).toEqual(["JUP"]);
+    const failing = await resolveAction(rule(text, drop, { onBreak: { from: "SOL", to: "JUP", percent: 50 } }), async () => Promise.reject(new Error("429")));
+    expect(failing).toMatchObject({ ok: false });
+  });
+
+  it("sending, bridging or withdrawing is out of scope: declined (the tool says so)", () => {
+    expect(COMPILE_RULE_DESCRIPTION).toMatch(/outcome "declined": asks Thresh to move money out of the treasury \(send, pay, transfer to an address, bridge, withdraw\)/);
   });
 });
 
