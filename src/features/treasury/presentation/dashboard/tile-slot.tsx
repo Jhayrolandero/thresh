@@ -1,4 +1,4 @@
-import { CircleAlertIcon, DatabaseIcon } from "lucide-react";
+import { CircleAlertIcon } from "lucide-react";
 import { Suspense, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import type { SolanaNetwork } from "../../domain/solana-account";
 import type { TileResult } from "../../domain/tile-result";
 import { Pill, TileHeader } from "./tile-header";
+import { glowStyle } from "./tile-parts";
 import { TILE_SPECS, type TileId } from "./tile-specs";
 
 /** One tile's content. The slot adds the frame, the header (unless you bring one) and the source line. */
@@ -23,12 +24,17 @@ export type TileView = {
   bare?: boolean;
   /** Extra classes on the frame, e.g. a stronger border. */
   frameClass?: string;
+  /** The line under the title, when it depends on the data. */
+  description?: ReactNode;
+  /** The warm or teal colour that glows from the frame's top-right corner. */
+  glow?: string;
+  /** Corner art placed inside the frame. */
+  art?: ReactNode;
 };
 
-const FRAME = "flex min-w-0 flex-col gap-2.5 rounded-[10px] border border-border bg-card p-4";
+const FRAME = "relative flex min-w-0 flex-col gap-3.5 overflow-hidden border border-border bg-card p-5 transition-colors hover:border-line-2";
 const ENTER = "animate-in fade-in slide-in-from-bottom-1.5 duration-500 ease-out motion-reduce:animate-none";
-export const SKEL =
-  "rounded bg-[linear-gradient(90deg,#181B19_0,#232723_50%,#181B19_100%)] bg-[length:400px_100%] motion-safe:animate-[shimmer_1.4s_linear_infinite]";
+export const SKEL = "t-shimmer";
 
 type SlotProps<T> = {
   id: TileId;
@@ -55,13 +61,15 @@ async function ResolvedTile<T>({ id, network, result, view }: SlotProps<T>) {
       <section
         data-tile={id}
         data-state={v.empty ? "empty" : "ok"}
-        className={cn(FRAME, ENTER, TILE_SPECS[id].className, v.bare && "p-0", v.frameClass)}
+        style={glowStyle(v.glow)}
+        className={cn(FRAME, ENTER, TILE_SPECS[id].className, v.bare && "gap-0 p-0", v.frameClass)}
       >
+        {v.art}
         {v.bare ? (
           v.body
         ) : (
           <>
-            {v.header ?? <TileHeader id={id} action={v.action} />}
+            {v.header ?? <TileHeader id={id} network={network} action={v.action} description={v.description} />}
             {v.body}
             <SourceLine id={id} network={network}>
               {v.badges}
@@ -74,7 +82,7 @@ async function ResolvedTile<T>({ id, network, result, view }: SlotProps<T>) {
 
   return (
     <section data-tile={id} data-state={resolved.status} className={cn(FRAME, ENTER, TILE_SPECS[id].className)}>
-      <TileHeader id={id} />
+      <TileHeader id={id} description={null} />
       {resolved.status === "error" ? (
         <p role="alert" className="flex items-start gap-2 text-[13px] leading-snug text-muted-foreground">
           <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
@@ -93,10 +101,7 @@ async function ResolvedTile<T>({ id, network, result, view }: SlotProps<T>) {
 export function SourceLine({ id, network, children }: { id: TileId; network: SolanaNetwork; children?: ReactNode }) {
   return (
     <div className="mt-auto flex flex-wrap items-center gap-1.5">
-      <Pill>
-        <DatabaseIcon className="size-[11px]" aria-hidden />
-        {TILE_SPECS[id].source(network)}
-      </Pill>
+      <Pill>{TILE_SPECS[id].source(network)}</Pill>
       {children}
     </div>
   );
@@ -112,9 +117,9 @@ export function TileSkeleton({ id }: { id: TileId }) {
       data-state="loading"
       aria-busy="true"
       aria-label={`${spec.label}, loading`}
-      className={cn(FRAME, spec.className, hero && "justify-end gap-3 p-5")}
+      className={cn(FRAME, spec.className, hero && "justify-end gap-3")}
     >
-      {!hero && <TileHeader id={id} />}
+      {!hero && <TileHeader id={id} description={null} />}
       {hero && <div className={cn(SKEL, "w-full flex-1")} />}
       <SkeletonBody id={id} />
     </section>

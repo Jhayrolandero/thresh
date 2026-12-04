@@ -158,11 +158,11 @@ async function rulesTab(page: Page, kept: string[]) {
 async function addRule(page: Page) {
   const before = (await ruleTexts(page)).length;
   await page.getByRole("button", { name: "Add a rule" }).click();
-  const words = page.getByLabel("Describe the rule in your own words");
+  const words = page.getByLabel("New rule");
   const result = page.locator("[data-compile-status]");
 
   await words.fill(UNSUPPORTED_RULE);
-  await page.getByRole("button", { name: "Check this rule" }).click();
+  await page.getByRole("button", { name: "Check it" }).click();
   await result.waitFor({ timeout: COMPILE_TIMEOUT_MS });
   const unsupported = await result.getAttribute("data-compile-status");
   const reason = (await page.locator("[data-reason]").innerText().catch(() => "")).trim();
@@ -173,7 +173,7 @@ async function addRule(page: Page) {
   await result.waitFor({ state: "detached", timeout: 5000 });
 
   await words.fill(ADDED_RULE);
-  await page.getByRole("button", { name: "Check this rule" }).click();
+  await page.getByRole("button", { name: "Check it" }).click();
   await result.waitFor({ timeout: COMPILE_TIMEOUT_MS });
   const status = await result.getAttribute("data-compile-status");
   if (status !== "compiled") fail(`add: Thresh did not compile "${ADDED_RULE}" (${status}: ${await result.innerText()})`);
@@ -190,7 +190,7 @@ async function addRule(page: Page) {
 async function turnOff(page: Page) {
   const row = page.locator("[data-rule-row]").filter({ hasText: ADDED_RULE });
   await openMenu(row);
-  await page.getByRole("menuitem", { name: "Turn off" }).click();
+  await page.getByRole("menuitem", { name: "Pause" }).click();
   await page.waitForFunction(
     (text) => [...document.querySelectorAll("[data-rule-row]")].some((r) => r.textContent?.includes(text) && r.getAttribute("data-rule-status") === "off"),
     ADDED_RULE,

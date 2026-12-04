@@ -2,11 +2,12 @@ import { isStablecoin } from "../domain/coin-mints";
 import { formatAge } from "../domain/age";
 import type { MarketSummary } from "../domain/market-summary";
 import { pickTrending, type TrendingPick } from "../domain/market-today";
-import { moneyFlow, type MoneyFlow, type PriceByToken } from "../domain/money-flow";
+import { dailyFlow, largestPaymentOut, moneyFlow, type DayFlow, type LargestPayment, type MoneyFlow, type PriceByToken } from "../domain/money-flow";
 import { latestNews, type CoinNews } from "../domain/news-feed";
 import { latestPaymentsOut, type PaymentOut } from "../domain/payments";
 import type { PoolDepth } from "../domain/pool-depth";
 import {
+  holdingLabel,
   holdingShares,
   stableShare,
   weightedChange24hPct,
@@ -37,8 +38,24 @@ export type HoldingsData = {
   /** Holdings counted but not listed. */
   moreCount: number;
 };
-export type MoneyFlowData = MoneyFlow & { transferCount: number; truncated: boolean };
-export type MarketData = { marketCapChange24hPct: number | null; trending: TrendingPick | null };
+export type MoneyFlowData = MoneyFlow & {
+  transferCount: number;
+  truncated: boolean;
+  /** The 30 days as rolling 24-hour buckets, oldest first. */
+  daily: DayFlow[];
+  /** The biggest priced payment out; null when none went out. */
+  largest: LargestPayment | null;
+};
+/** A coin the treasury holds, with its 24h price change. */
+export type HeldCoinMove = { tokenAddress: string; label: string; change24hPct: number | null; imageUrl: string | null };
+export type MarketData = {
+  marketCapChange24hPct: number | null;
+  trending: TrendingPick | null;
+  /** Total crypto market cap, hourly over 24h; null when the chart could not be read. */
+  marketCapSeries: number[] | null;
+  /** The largest coins held, with how each moved in 24h. */
+  heldCoins: HeldCoinMove[];
+};
 export type SellCostData = SellCost;
 export type NewsEntry = { title: string; url: string; sourceName: string | null; symbol: string; age: string };
 export type NewsData = { items: NewsEntry[] };
@@ -51,6 +68,8 @@ export const TRANSFER_WINDOW_DAYS = 30;
 export const HOLDINGS_LISTED = 8;
 const PAYMENTS_LISTED = 5;
 const NEWS_LISTED = 3;
+/** Held coins shown as chips on the Market tile. */
+export const MARKET_HELD_LISTED = 3;
 
 // ---- pure builders: resolved sources in, one tile out ----
 
@@ -101,20 +120,34 @@ export function holdingsTile(snapshot: HoldingsSnapshot, images: ReadonlyMap<str
   });
 }
 
-export function moneyFlowTile(window: TransferWindow, prices: PriceByToken): TileResult<MoneyFlowData> {
+export function moneyFlowTile(window: TransferWindow, prices: PriceByToken, nowMs: number): TileResult<MoneyFlowData> {
   const flow = moneyFlow(window.transfers, prices);
-  return ok({ ...flow, transferCount: window.transfers.length, truncated: window.truncated });
+  return ok({
+    ...flow,
+    transferCount: window.transfers.length,
+    truncated: window.truncated,
+    daily: dailyFlow(window.transfers, prices, nowMs, TRANSFER_WINDOW_DAYS),
+    largest: largestPaymentOut(window.transfers, prices),
+  });
 }
 
 export function marketTile(
   market: MarketSummary,
   trending: TrendingCoin[] | null,
   snapshot: HoldingsSnapshot | null,
+  marketCap: PricePoint[] | null = null,
+  images: ReadonlyMap<string, string> = new Map(),
 ): TileResult<MarketData> {
   const held = new Set((snapshot?.holdings ?? []).flatMap((h) => (h.coingeckoCoinId ? [h.coingeckoCoinId] : [])));
   return ok({
     marketCapChange24hPct: market.marketCapChange24hPct,
     trending: trending ? pickTrending(trending, held) : null,
+    marketCapSeries: marketCap && marketCap.length > 1 ? marketCap.map((p) => p.priceUsd) : null,
+    heldCoins: snapshot
+      ? holdingShares(snapshot.holdings, snapshot.totalValueUsd)
+          .slice(0, MARKET_HELD_LISTED)
+          .map((s) => ({ tokenAddress: s.tokenAddress, label: s.label, change24hPct: s.change24hPct, imageUrl: images.get(s.tokenAddress) ?? null }))
+      : [],
   });
 }
 
@@ -125,6 +158,8 @@ export function sellCostTile(
 ): TileResult<SellCostData> {
   const cost = sellEverythingCost(
     snapshot.holdings.map((h) => ({
+      tokenAddress: h.tokenAddress,
+      label: holdingLabel(h),
       valueUsd: h.valueUsd ?? 0,
       stable: isStablecoin(network, h.tokenAddress),
       pools: pools.get(h.tokenAddress) ?? null,

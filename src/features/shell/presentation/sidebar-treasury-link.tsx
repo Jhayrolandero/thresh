@@ -8,7 +8,7 @@ import { parseNetwork } from "@/features/treasury/domain/network";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import { cn } from "@/lib/utils";
 
-/** One watched treasury in the sidebar (HF .navi): avatar, label, badge; highlighted on its own pages. */
+/** One watched treasury in the sidebar: initials square, name, alert count; a white bar on the left marks the open one. */
 export function SidebarTreasuryLink({
   href,
   address,
@@ -32,14 +32,14 @@ export function SidebarTreasuryLink({
       href={href}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "flex h-[34px] items-center gap-2.5 rounded-md px-2.5 text-sm text-muted-foreground hover:bg-secondary hover:text-foreground",
-        active && "bg-secondary text-foreground shadow-[inset_2px_0_0_var(--primary)]",
+        "flex h-[38px] items-center gap-2.5 px-3 text-[13.5px] text-[#d4d4d4] hover:bg-raise hover:text-white",
+        active && "bg-raise text-white shadow-[inset_2px_0_0_var(--foreground)]",
       )}
     >
       <span
         className={cn(
-          "grid size-[22px] shrink-0 place-items-center rounded-md text-[9px] font-bold",
-          active ? "bg-primary text-primary-foreground" : "bg-input text-foreground",
+          "grid size-[22px] shrink-0 place-items-center border font-mono text-[9.5px] font-medium",
+          active ? "border-primary/45 text-accent-text" : "border-border text-muted-foreground",
         )}
         aria-hidden
       >

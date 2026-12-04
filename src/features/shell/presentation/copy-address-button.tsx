@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
 
+import { shortenAddress } from "@/features/treasury/domain/solana-address";
+
+/** The short address as a button: click copies the whole address, and "Copied" shows for a moment. */
 export function CopyAddressButton({ address }: { address: string }) {
   const [copied, setCopied] = useState(false);
 
@@ -14,15 +16,16 @@ export function CopyAddressButton({ address }: { address: string }) {
   }
 
   return (
-    <Button
+    <button
       type="button"
-      variant="ghost"
-      size="icon-sm"
-      className="text-muted-foreground"
-      aria-label={copied ? "Address copied" : "Copy address"}
       onClick={copy}
+      title={address}
+      aria-label={copied ? "Address copied" : `Copy address ${shortenAddress(address)}`}
+      className="inline-flex h-[22px] cursor-pointer items-center gap-1.5 border border-transparent px-1 font-mono text-[13px] text-muted-foreground transition-colors hover:bg-raise hover:text-foreground"
     >
-      {copied ? <CheckIcon /> : <CopyIcon />}
-    </Button>
+      {shortenAddress(address)}
+      {copied ? <CheckIcon className="size-3" strokeWidth={1.75} /> : <CopyIcon className="size-3" strokeWidth={1.75} />}
+      {copied && <span className="text-accent-text">Copied</span>}
+    </button>
   );
 }

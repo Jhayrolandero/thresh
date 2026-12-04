@@ -76,9 +76,9 @@ function Message({ children }: { children: React.ReactNode }) {
 
 export function RulesSkeleton() {
   return (
-    <div className="flex flex-col gap-6 py-6" aria-busy="true">
-      <div className="h-9 w-40 rounded bg-secondary" />
-      <div className="h-64 rounded-[10px] border border-input" />
+    <div className="flex flex-col gap-5" aria-busy="true">
+      <div className="t-shimmer h-9 w-40" />
+      <div className="h-64 border border-border" />
     </div>
   );
 }

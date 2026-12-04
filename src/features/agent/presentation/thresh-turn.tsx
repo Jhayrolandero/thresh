@@ -19,13 +19,10 @@ import { useElapsed } from "./use-thresh-chat";
 
 const ENTER = "animate-in fade-in slide-in-from-bottom-1.5 duration-500 ease-out motion-reduce:animate-none";
 const BTN =
-  "inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-md border px-3.5 text-sm font-semibold transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4 [&_svg]:shrink-0";
-const BTN_PRIMARY = cn(
-  BTN,
-  "border-primary bg-primary text-primary-foreground shadow-[0_8px_24px_-10px_rgba(255,122,26,0.7)] hover:border-[#FF8C3A] hover:bg-[#FF8C3A]",
-);
-const BTN_DEFAULT = cn(BTN, "border-input bg-secondary text-foreground hover:border-muted-foreground");
-const BTN_GHOST = cn(BTN, "border-transparent bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground");
+  "inline-flex h-[38px] items-center justify-center gap-2 whitespace-nowrap border px-4 text-sm font-medium transition-colors outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&_svg]:size-4 [&_svg]:shrink-0";
+const BTN_PRIMARY = cn(BTN, "border-primary bg-primary font-semibold text-primary-foreground hover:border-[#ff7347] hover:bg-[#ff7347]");
+const BTN_DEFAULT = cn(BTN, "border-border bg-card text-foreground hover:border-line-2 hover:bg-[#1c1c1c]");
+const BTN_GHOST = cn(BTN, "border-transparent bg-transparent px-3.5 text-muted-foreground hover:bg-raise hover:text-foreground");
 
 /**
  * One exchange (AgentKitChat's bubbles, HFOnboard's step card): the user's
@@ -64,14 +61,14 @@ export function ThreshTurn({
 
   return (
     <>
-      <p className="max-w-[85%] self-end rounded-[12px_12px_4px_12px] border border-input bg-secondary px-3.5 py-2.5 leading-normal whitespace-pre-wrap [overflow-wrap:anywhere]">
+      <p className="max-w-[85%] self-end border border-border bg-raise px-3.5 py-2.5 text-[14.5px] leading-normal whitespace-pre-wrap [overflow-wrap:anywhere]">
         {turn.text.trim()}
       </p>
       <div className="flex items-start gap-3">
-        <span className="grid size-7 shrink-0 place-items-center rounded-[7px] bg-primary" aria-hidden="true">
-          <LogoMark size={15} />
+        <span className="grid size-7 shrink-0 place-items-center" aria-hidden="true">
+          <LogoMark size={24} />
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-3.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-4">
           {turn.steps.length > 0 && (
             <OnboardStepsCard
               title={running ? `${AGENT_NAME} is checking this address` : `${AGENT_NAME} checked this address`}
@@ -134,11 +131,7 @@ export function ThreshTurn({
 function Thinking() {
   return (
     <p className="flex items-center gap-2.5 py-1 text-[13.5px] text-dim">
-      <span
-        role="img"
-        aria-label="running"
-        className="block size-[18px] shrink-0 animate-spin rounded-full border-2 border-primary border-r-transparent [animation-duration:0.8s] motion-reduce:animate-none"
-      />
+      <span role="img" aria-label="running" className="t-spin block size-[18px] shrink-0 rounded-full border-2 border-primary border-r-transparent" />
       Thinking
     </p>
   );

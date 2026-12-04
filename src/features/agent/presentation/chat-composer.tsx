@@ -3,6 +3,8 @@
 import { useLayoutEffect, type KeyboardEvent, type RefObject } from "react";
 import { ArrowUpIcon } from "lucide-react";
 
+import { cn } from "@/lib/utils";
+
 import { MAX_CHAT_TEXT } from "../domain/chat-history";
 
 /** The textarea grows with its text up to this, then scrolls. */
@@ -20,6 +22,7 @@ export function ChatComposer({
   sending,
   textareaRef,
   autoFocus,
+  hero = false,
   placeholder = "Paste an address, e.g. 8sjM83a4…oEg4bUJ, and tell me what matters to your group",
 }: {
   value: string;
@@ -29,6 +32,8 @@ export function ChatComposer({
   sending: boolean;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   autoFocus?: boolean;
+  /** The big box on the first visit, with its helper line; false is the one-row box under a conversation. */
+  hero?: boolean;
   placeholder?: string;
 }) {
   const canSend = !sending && value.trim().length > 0;
@@ -44,6 +49,33 @@ export function ChatComposer({
     submit();
   }
 
+  const send = (
+    <button
+      type="submit"
+      disabled={!canSend}
+      aria-label={sending ? "Thresh is replying" : "Send"}
+      className="grid size-8 shrink-0 place-items-center border border-primary bg-primary text-primary-foreground transition-colors outline-none hover:border-[#ff7347] hover:bg-[#ff7347] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:hover:border-primary disabled:hover:bg-primary"
+    >
+      {sending ? (
+        <span aria-hidden="true" className="t-spin block size-3.5 rounded-full border-2 border-primary-foreground border-r-transparent" />
+      ) : (
+        <ArrowUpIcon className="size-4" strokeWidth={1.75} />
+      )}
+    </button>
+  );
+  const textarea = (
+    <GrowingTextarea
+      textareaRef={textareaRef}
+      value={value}
+      onChange={onChange}
+      onKeyDown={onKeyDown}
+      placeholder={placeholder}
+      autoFocus={autoFocus}
+      rows={hero ? 3 : 2}
+      className={hero ? "px-4 pt-4 pb-1 text-[15px]" : "min-w-0 flex-1 py-1 text-[14.5px]"}
+    />
+  );
+
   return (
     <form
       onSubmit={(event) => {
@@ -51,34 +83,18 @@ export function ChatComposer({
         submit();
       }}
       aria-busy={sending || undefined}
-      className="rounded-[14px] border border-input bg-card px-3.5 pt-3.5 pb-2.5 shadow-[0_24px_60px_-12px_rgba(0,0,0,0.7),0_0_0_1px_#232723]"
+      className={cn("border border-line-2 bg-card", hero ? "flex flex-col" : "mt-2 flex items-end gap-2 py-2 pr-2 pl-3.5", sending && !hero && "opacity-60")}
     >
-      <GrowingTextarea
-        textareaRef={textareaRef}
-        value={value}
-        onChange={onChange}
-        onKeyDown={onKeyDown}
-        placeholder={placeholder}
-        autoFocus={autoFocus}
-      />
-      <div className="mt-2 flex items-center gap-1.5">
-        <span className="ml-1 text-xs text-dim">Enter to send · Shift+Enter for a new line</span>
-        <button
-          type="submit"
-          disabled={!canSend}
-          aria-label={sending ? "Thresh is replying" : "Send"}
-          className="ml-auto grid size-[34px] place-items-center rounded-lg border border-primary bg-primary text-primary-foreground shadow-[0_8px_24px_-10px_rgba(255,122,26,0.7)] transition-colors outline-none hover:border-[#FF8C3A] hover:bg-[#FF8C3A] focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none disabled:hover:border-primary disabled:hover:bg-primary"
-        >
-          {sending ? (
-            <span
-              aria-hidden="true"
-              className="block size-3.5 animate-spin rounded-full border-2 border-primary-foreground border-r-transparent motion-reduce:animate-none"
-            />
-          ) : (
-            <ArrowUpIcon className="size-[17px]" strokeWidth={2.2} />
-          )}
-        </button>
-      </div>
+      {textarea}
+      {hero ? (
+        <div className="flex items-center gap-3 border-t border-border py-2 pr-2 pl-4">
+          <span className="font-mono text-[11px] text-dim">Enter to send · Shift+Enter for a new line</span>
+          <span className="flex-1" />
+          {send}
+        </div>
+      ) : (
+        send
+      )}
     </form>
   );
 }
@@ -90,7 +106,11 @@ function GrowingTextarea({
   onKeyDown,
   placeholder,
   autoFocus,
+  rows,
+  className,
 }: {
+  rows: number;
+  className: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   value: string;
   onChange: (value: string) => void;
@@ -109,7 +129,7 @@ function GrowingTextarea({
     <textarea
       ref={textareaRef}
       value={value}
-      rows={2}
+      rows={rows}
       maxLength={MAX_CHAT_TEXT}
       aria-label="Message Thresh"
       placeholder={placeholder}
@@ -118,7 +138,7 @@ function GrowingTextarea({
       autoFocus={autoFocus}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={onKeyDown}
-      className="block min-h-16 w-full resize-none bg-transparent text-[15px] leading-normal outline-none placeholder:text-dim"
+      className={cn("block w-full resize-none bg-transparent leading-normal text-foreground outline-none placeholder:text-dim", rows === 3 && "min-h-[84px]", className)}
     />
   );
 }

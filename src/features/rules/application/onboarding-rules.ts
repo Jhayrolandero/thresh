@@ -31,6 +31,10 @@ export type Allocation = {
   /** The rest, together. */
   restCount: number;
   restPct: number;
+  /** What the bar is a share of. */
+  totalValueUsd: number;
+  coinCount: number;
+  stableSharePct: number;
 };
 
 export type OnboardRules =
@@ -44,7 +48,8 @@ export function allocationOf(snapshot: RuleSnapshot): Allocation | null {
   const coins = snapshot.holdings.data.coins;
   const slices = coins.slice(0, ALLOCATION_SLICES).map((c) => ({ symbol: c.symbol, sharePct: c.sharePct }));
   const rest = coins.slice(ALLOCATION_SLICES);
-  return { slices, restCount: rest.length, restPct: rest.reduce((sum, c) => sum + c.sharePct, 0) };
+  const { totalValueUsd, stableSharePct, holdingCount } = snapshot.holdings.data;
+  return { slices, restCount: rest.length, restPct: rest.reduce((sum, c) => sum + c.sharePct, 0), totalValueUsd, coinCount: holdingCount, stableSharePct };
 }
 
 function heldCoins(snapshot: RuleSnapshot): ReadonlySet<string> | null {

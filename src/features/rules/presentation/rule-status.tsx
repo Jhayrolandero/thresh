@@ -2,7 +2,7 @@ import { cn } from "@/lib/utils";
 
 import type { RuleStatus } from "../domain/evaluate";
 
-const PILL = "inline-flex h-[22px] items-center justify-self-start rounded-full border px-2 font-mono text-[11px] font-medium whitespace-nowrap";
+const PILL = "inline-flex h-[22px] items-center justify-self-start rounded-full border px-2.5 text-xs font-semibold whitespace-nowrap";
 
 export const STATUS_LABEL: Record<RuleStatus | "off", string> = {
   broken: "Broken",
@@ -14,13 +14,13 @@ export const STATUS_LABEL: Record<RuleStatus | "off", string> = {
 
 const PILL_STYLE: Record<RuleStatus | "off", string> = {
   broken: "border-primary bg-primary text-primary-foreground",
-  close: "border-foreground text-foreground",
-  ok: "border-input text-muted-foreground",
-  unknown: "border-dashed border-input text-muted-foreground",
+  close: "border-line-2 text-foreground",
+  ok: "border-line-2 text-foreground",
+  unknown: "border-dashed border-line-2 text-muted-foreground",
   off: "border-border text-dim",
 };
 
-/** Rules board status pill: Broken (filled orange), Close (light outline), OK, Unknown, Off. */
+/** Rules board status pill: Broken (filled orange), Close and OK (outlined), Unknown (dashed), Off. */
 export function StatusPill({ status }: { status: RuleStatus | "off" }) {
   return (
     <span data-status={status} className={cn(PILL, PILL_STYLE[status])}>
@@ -30,19 +30,19 @@ export function StatusPill({ status }: { status: RuleStatus | "off" }) {
 }
 
 const SEGMENTS = 20;
-const FILL: Record<RuleStatus, string> = { broken: "bg-primary", close: "bg-foreground", ok: "bg-dim", unknown: "bg-dim" };
+const FILL: Record<RuleStatus, string> = { broken: "t-dbar-acc", close: "t-dbar-ink", ok: "bg-line-2", unknown: "bg-line-2" };
 
-/** The board's arcade bar: 20 segments filled as far as the value has gone toward its limit. */
+/** The board's bar: 20 segments filled (dithered, in the accent when broken) as far as the value has gone toward its limit. */
 export function ClosenessBar({ status, ratio }: { status: RuleStatus | "off"; ratio: number | null }) {
   const filled = status === "off" || ratio === null ? 0 : Math.round(Math.max(0, Math.min(1, ratio)) * SEGMENTS);
   return (
     <div
-      className="grid h-2.5 grid-cols-[repeat(20,1fr)] gap-0.5"
+      className="flex gap-0.5"
       role="img"
       aria-label={ratio === null || status === "off" ? "not checked" : `${Math.round(ratio * 100)}% of the way to the limit`}
     >
       {Array.from({ length: SEGMENTS }, (_, i) => (
-        <div key={i} className={cn("rounded-[1px]", i < filled && status !== "off" ? FILL[status] : "bg-input")} />
+        <span key={i} className={cn("h-2.5 flex-1", i < filled && status !== "off" ? FILL[status] : "bg-raise")} />
       ))}
     </div>
   );

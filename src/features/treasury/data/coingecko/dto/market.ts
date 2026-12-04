@@ -86,3 +86,12 @@ export function toTrendingCoins(dto: z.infer<typeof trendingDto>): TrendingCoin[
     score: item.score,
   }));
 }
+
+// ---- /global/market_cap_chart?days=1&vs_currency=usd (paid plans): total crypto market cap, hourly for one day
+export const globalMarketCapChartDto = z.object({
+  market_cap_chart: z.object({ market_cap: z.array(z.tuple([z.number(), z.number()])) }),
+});
+
+export function toMarketCapPoints(dto: z.infer<typeof globalMarketCapChartDto>): PricePoint[] {
+  return dto.market_cap_chart.market_cap.map(([timestamp, usd]) => ({ timestamp, priceUsd: usd }));
+}

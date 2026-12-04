@@ -5,15 +5,10 @@ import { watchHref } from "@/features/agent/domain/onboarding";
 import { brokenRuleCount, listWatchedTreasuries } from "@/features/rules/application/server-rules";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
+import { initialsOf } from "./initials";
 import { SidebarTreasuryLink } from "./sidebar-treasury-link";
 
-const NOTE = "px-2.5 py-2 text-[13px] leading-normal text-muted-foreground";
-
-/** Two letters for the avatar square: the first letters of the label's first two words. */
-export function initialsOf(label: string): string {
-  const words = label.split(/\s+/).filter(Boolean);
-  return (words.length > 1 ? words[0][0] + words[1][0] : label.slice(0, 2)).toUpperCase();
-}
+const NOTE = "px-3 py-2 text-[13px] leading-normal text-muted-foreground";
 
 /** The sidebar's treasuries, from the database, newest first. Each broken-rule badge streams in on its own. */
 export async function WatchedTreasuries() {
@@ -48,9 +43,10 @@ async function BrokenBadge({ treasury }: { treasury: WatchedTreasury }) {
   if (broken === 0) return null;
   return (
     <span
-      className="inline-flex h-[18px] items-center rounded-full bg-primary px-1.5 text-[11px] font-bold text-primary-foreground"
+      className="inline-flex h-5 min-w-5 items-center justify-center gap-1 rounded-full border border-primary/45 bg-primary/10 px-1.5 text-[11px] text-accent-text"
       aria-label={`${broken} broken rule${broken === 1 ? "" : "s"}`}
     >
+      <span className="size-1 rounded-full bg-primary" aria-hidden />
       {broken}
     </span>
   );
@@ -59,7 +55,7 @@ async function BrokenBadge({ treasury }: { treasury: WatchedTreasury }) {
 export function WatchedTreasuriesSkeleton() {
   return (
     <div className="flex flex-col gap-1.5 px-2.5 py-2" aria-busy="true">
-      <div className="h-5 w-full rounded bg-secondary" />
+      <div className="t-shimmer h-[38px] w-full" />
     </div>
   );
 }

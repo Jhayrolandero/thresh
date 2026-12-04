@@ -22,7 +22,7 @@ export function TreasuryTabs({ address }: { address: string }) {
   const query = network === "mainnet" ? "" : `?network=${network}`;
 
   return (
-    <nav className="mt-2.5 flex" aria-label="Treasury sections">
+    <nav className="flex gap-7" aria-label="Treasury sections">
       {TABS.map(({ label, segment, icon: Icon }) => {
         const path = base + segment;
         const href = path + query;
@@ -33,11 +33,11 @@ export function TreasuryTabs({ address }: { address: string }) {
             href={href}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "mr-[22px] inline-flex h-10 items-center gap-2 border-b-2 border-transparent px-0.5 font-medium text-muted-foreground hover:text-foreground",
-              active && "border-primary text-foreground",
+              "inline-flex h-11 items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground",
+              active && "text-foreground shadow-[inset_0_-2px_0_var(--primary)]",
             )}
           >
-            <Icon className="size-[15px]" />
+            <Icon className="size-[15px]" strokeWidth={1.75} />
             {label}
           </Link>
         );

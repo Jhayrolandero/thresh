@@ -4,6 +4,10 @@ import { useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { CheckIcon, EyeIcon } from "lucide-react";
 
+import { PublishPricesAsOf } from "@/features/shell/presentation/shell-state";
+import { publicTreasuryName } from "@/features/treasury/domain/public-treasuries";
+import { shortenAddress } from "@/features/treasury/domain/solana-address";
+import { useTreasuryStatus } from "@/features/treasury/presentation/use-treasury-status";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import { cn } from "@/lib/utils";
@@ -15,7 +19,6 @@ import { BTN_PRIMARY } from "./buttons";
 
 const ENTER = "animate-in fade-in slide-in-from-bottom-1.5 duration-500 ease-out motion-reduce:animate-none";
 const BADGE = "inline-flex h-[18px] items-center rounded-full border px-2 text-[11px] font-medium whitespace-nowrap";
-const SLICE_COLORS = ["bg-primary", "bg-foreground", "bg-dim"];
 
 export type WatchRequest = {
   address: string;
@@ -59,12 +62,16 @@ export function RulePicker({ rules, watch, actions }: { rules: Extract<OnboardRu
 
   return (
     <div className={cn("flex flex-col gap-3.5", ENTER)} data-rule-picker="">
-      {rules.allocation && <AllocationBar allocation={rules.allocation} />}
-      <ul className="flex flex-col gap-2" aria-label="Suggested rules">
-        {rules.cards.map((card) => (
-          <RuleCardRow key={card.key} card={card} on={ticked.has(card.key)} onToggle={() => toggle(card.key)} />
-        ))}
-      </ul>
+      <PublishPricesAsOf at={rules.fetchedAt} />
+      {rules.allocation && <ResultCard allocation={rules.allocation} watch={watch} />}
+      <div className="flex flex-col gap-2">
+        <span className="font-mono text-[11px] tracking-[0.08em] text-dim uppercase">Rules Thresh suggests</span>
+        <ul className="flex flex-col gap-2" aria-label="Suggested rules">
+          {rules.cards.map((card) => (
+            <RuleCardRow key={card.key} card={card} on={ticked.has(card.key)} onToggle={() => toggle(card.key)} />
+          ))}
+        </ul>
+      </div>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={BTN_PRIMARY} onClick={start} disabled={count === 0 || saving} aria-busy={saving || undefined}>
           <EyeIcon strokeWidth={1.75} />
@@ -82,19 +89,65 @@ export function RulePicker({ rules, watch, actions }: { rules: Extract<OnboardRu
   );
 }
 
-function AllocationBar({ allocation }: { allocation: Allocation }) {
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+
+/** The check's result: name and address, value, coins, Squads threshold (once it is read) and stablecoin share, then the allocation bar. */
+function ResultCard({ allocation, watch }: { allocation: Allocation; watch: WatchRequest }) {
+  const squads = useTreasuryStatus(watch.address, watch.network)?.squads;
+  const name = publicTreasuryName(watch.address);
+  const stats: [string, string][] = [
+    ["Value", usd.format(allocation.totalValueUsd)],
+    ["Coins", String(allocation.coinCount)],
+    ...(squads ? ([["Squads", `${squads.threshold} of ${squads.of}`]] as [string, string][]) : []),
+    ["Stablecoins", formatPct(allocation.stableSharePct)],
+  ];
+  const art = name === "Pyth operations" ? "t-obj-teal t-orb" : "t-obj-warm t-diamond";
   return (
-    <div className="flex flex-col gap-2.5 rounded-[10px] border border-border bg-card p-3.5" data-allocation="">
-      <div className="flex h-2.5 gap-[3px] overflow-hidden rounded-[3px]">
-        {allocation.slices.map((s, i) => (
-          <div key={s.symbol} className={cn("h-full origin-left", SLICE_COLORS[i])} style={{ width: `${s.sharePct}%` }} />
+    <section
+      data-result-card=""
+      style={{ background: `radial-gradient(ellipse 80% 70% at 100% 0%, ${name === "Pyth operations" ? "rgba(45,140,130,0.22)" : "rgba(255,90,38,0.16)"}, rgba(10,10,10,0) 70%), var(--card)` }}
+      className="relative flex flex-col gap-3.5 overflow-hidden border border-border p-[18px]"
+    >
+      <div aria-hidden className={cn("t-obj -top-3.5 -right-3.5 size-[90px]", art)} />
+      <div className="relative flex items-baseline gap-2.5">
+        <span className="font-mono text-[11px] tracking-[0.08em] text-foreground uppercase">Result</span>
+        <span className="text-[13px] text-muted-foreground">
+          {name ? `${name} · ` : ""}
+          {shortenAddress(watch.address)}
+          {watch.network === "devnet" ? " · devnet" : ""}
+        </span>
+      </div>
+      <div className="relative flex flex-wrap gap-7">
+        {stats.map(([label, value]) => (
+          <div key={label} className="flex flex-col items-start gap-1">
+            <span className="font-mono text-[11px] tracking-[0.08em] text-dim uppercase">{label}</span>
+            <span className="font-mono text-[15px] text-foreground">{value}</span>
+          </div>
         ))}
-        {allocation.restPct > 0 && <div className="h-full bg-input" style={{ width: `${allocation.restPct}%` }} />}
+      </div>
+      <AllocationBar allocation={allocation} />
+    </section>
+  );
+}
+
+function AllocationBar({ allocation }: { allocation: Allocation }) {
+  const bars = ["t-dbar-acc", "t-dbar-ink"];
+  const swatches = ["bg-primary", "bg-foreground"];
+  const label = [...allocation.slices.map((s) => `${s.symbol} ${formatPct(s.sharePct)}`), allocation.restCount > 0 ? `${allocation.restCount} more ${formatPct(allocation.restPct)}` : null]
+    .filter(Boolean)
+    .join(", ");
+  return (
+    <div className="flex flex-col gap-3.5" data-allocation="">
+      <div role="img" aria-label={label} className="flex h-7 gap-[3px]">
+        {allocation.slices.map((s, i) => (
+          <span key={s.symbol} className={cn(bars[i] ?? "bg-line-2", i >= bars.length && "min-w-1")} style={{ width: `${s.sharePct}%` }} />
+        ))}
+        {allocation.restPct > 0 && <span className="min-w-1 bg-line-2" style={{ width: `${allocation.restPct}%` }} />}
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs">
         {allocation.slices.map((s, i) => (
           <span key={s.symbol} className="flex items-center gap-1.5">
-            <span className={cn("size-2 rounded-[2px]", SLICE_COLORS[i])} />
+            <span className={cn("size-2", swatches[i] ?? "bg-line-2")} />
             {s.symbol} <span className="text-muted-foreground">{formatPct(s.sharePct)}</span>
           </span>
         ))}
@@ -115,10 +168,7 @@ function RuleCardRow({ card, on, onToggle }: { card: RuleCard; on: boolean; onTo
     <li
       data-rule-card=""
       data-from-message={card.fromMessage || undefined}
-      className={cn(
-        "flex items-start gap-3 rounded-[10px] border px-3.5 py-3",
-        ticked ? "border-primary/35 bg-primary/5" : "border-border bg-card",
-      )}
+      className={cn("flex items-start gap-3 border px-3.5 py-3", ticked ? "border-primary/35 bg-primary/5" : "border-border bg-card")}
     >
       <button
         type="button"
@@ -128,8 +178,8 @@ function RuleCardRow({ card, on, onToggle }: { card: RuleCard; on: boolean; onTo
         disabled={!can}
         onClick={onToggle}
         className={cn(
-          "mt-0.5 grid size-[18px] shrink-0 place-items-center rounded-[4px] border-[1.5px] outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-40",
-          ticked ? "border-primary bg-primary" : "border-input",
+          "mt-0.5 grid size-[18px] shrink-0 cursor-pointer place-items-center border-[1.5px] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-40",
+          ticked ? "border-primary bg-primary" : "border-line-2",
         )}
       >
         {ticked && <CheckIcon className="size-3 text-primary-foreground" strokeWidth={3} />}
@@ -137,14 +187,14 @@ function RuleCardRow({ card, on, onToggle }: { card: RuleCard; on: boolean; onTo
       <div className="flex min-w-0 flex-1 flex-col gap-[3px]">
         <span className="flex flex-wrap items-center gap-2">
           <span className="font-semibold">{card.text}</span>
-          {card.result?.status === "broken" && <span className={cn(BADGE, "border-primary bg-primary font-bold text-primary-foreground")}>Broken now</span>}
-          {card.fromMessage && <span className={cn(BADGE, "border-primary/35 bg-primary/12 text-primary")}>from your message</span>}
+          {card.result?.status === "broken" && <span className={cn(BADGE, "border-primary bg-primary font-semibold text-primary-foreground")}>Broken now</span>}
+          {card.fromMessage && <span className={cn(BADGE, "border-primary/45 bg-primary/10 text-accent-text")}>from your message</span>}
         </span>
         <span className="text-[13px] text-muted-foreground">{card.reason ?? card.result?.detail}</span>
         {card.preview && <span className="text-xs text-dim">{card.preview}</span>}
         {card.note && <span className="text-xs text-dim">{card.note}</span>}
       </div>
-      {card.families[0] && <span className={cn(BADGE, "h-[22px] border-input text-muted-foreground")}>{card.families[0]}</span>}
+      {card.families[0] && <span className={cn(BADGE, "h-[22px] border-border text-muted-foreground")}>{card.families[0]}</span>}
     </li>
   );
 }

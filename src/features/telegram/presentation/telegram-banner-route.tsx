@@ -48,12 +48,12 @@ export async function TelegramBannerRoute({
 
 function Message({ state, children }: { state: string; children: React.ReactNode }) {
   return (
-    <section data-testid="telegram-banner" data-state={state} className="rounded-xl border border-input bg-card px-[26px] py-6">
-      <p className="text-[15px] text-muted-foreground">{children}</p>
+    <section data-testid="telegram-banner" data-state={state} className="border border-border bg-card p-6">
+      <p className="text-[14.5px] text-muted-foreground">{children}</p>
     </section>
   );
 }
 
 export function TelegramBannerSkeleton() {
-  return <div data-testid="telegram-banner" data-state="loading" className="min-h-[230px] rounded-xl border border-input bg-card" aria-busy="true" />;
+  return <div data-testid="telegram-banner" data-state="loading" className="t-shimmer min-h-[220px] border border-border" aria-busy="true" />;
 }

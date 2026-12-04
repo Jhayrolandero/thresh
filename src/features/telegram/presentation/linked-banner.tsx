@@ -7,7 +7,10 @@ import { BTN_DEFAULT } from "@/features/rules/presentation/buttons";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 import { unlinkTelegramAction } from "./actions";
+import { cn } from "@/lib/utils";
+
 import { BannerCard } from "./banner-card";
+import { TelegramIcon } from "./telegram-icon";
 
 /** The banner once a group is linked: its name and an Unlink button. */
 export function LinkedBanner({
@@ -35,21 +38,26 @@ export function LinkedBanner({
   }
 
   return (
-    <BannerCard state="linked">
-      <div className="flex flex-col gap-1.5">
-        <span className="font-mono text-xs tracking-wide text-primary uppercase">Telegram</span>
-        <h2 className="text-[22px] font-bold tracking-tight" data-testid="linked-title">
-          Linked to {chatTitle}
-        </h2>
-        <p className="max-w-[560px] leading-normal text-muted-foreground">
-          Members can mention @{botUsername} in the group to ask about this treasury. Payment, price and rule alerts will post there too. It still can&apos;t move money.
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" data-testid="unlink-telegram" className={BTN_DEFAULT} onClick={unlink} disabled={pending}>
-          {pending ? "Unlinking…" : "Unlink"}
-        </button>
-        {error && <span className="text-[13px] text-destructive">{error}</span>}
+    <BannerCard state="linked" variant="linked">
+      <div className="flex flex-wrap items-end gap-4">
+        <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-3.5">
+          <span className="inline-flex items-center gap-2 font-mono text-[11px] tracking-[0.08em] text-accent-text uppercase">
+            <TelegramIcon size={13} color="currentColor" />
+            Telegram
+          </span>
+          <h2 className="text-[22px] font-semibold tracking-[-0.015em]" data-testid="linked-title">
+            Linked to {chatTitle}
+          </h2>
+          <p className="max-w-[560px] text-[14.5px] text-muted-foreground">
+            Members can mention @{botUsername} in the group to ask about this treasury. Payment, price and rule alerts will post there too. It still can&apos;t move money.
+          </p>
+        </div>
+        <div className="flex flex-col items-end gap-2">
+          {error && <span className="text-[13px] text-down">{error}</span>}
+          <button type="button" data-testid="unlink-telegram" className={cn(BTN_DEFAULT, "h-9 px-4")} onClick={unlink} disabled={pending}>
+            {pending ? "Unlinking…" : "Unlink"}
+          </button>
+        </div>
       </div>
     </BannerCard>
   );
