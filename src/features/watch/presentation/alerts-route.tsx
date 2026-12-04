@@ -4,6 +4,8 @@ import { connection } from "next/server";
 import { parseNetwork } from "@/features/treasury/domain/network";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 
+import { watchIntervalMs, watchIntervalPhrase } from "@/features/watch/domain/watch-interval";
+
 import { getServerAlerts, type AlertsFeed as Feed } from "../application/server-alerts";
 import { AlertsFeed } from "./alerts-feed";
 
@@ -28,7 +30,8 @@ export async function AlertsRoute({
   }
   // Not watched: the banner above already says so.
   if (feed.status === "unwatched") return null;
-  return <AlertsFeed alerts={feed.alerts} lastTickAt={feed.lastTickAt} />;
+  const pace = watchIntervalPhrase(watchIntervalMs(process.env.WATCH_INTERVAL_MS));
+  return <AlertsFeed alerts={feed.alerts} lastTickAt={feed.lastTickAt} pace={pace} />;
 }
 
 export function AlertsSkeleton() {
