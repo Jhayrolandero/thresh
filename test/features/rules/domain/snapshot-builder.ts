@@ -37,7 +37,7 @@ export function snapshot({
     fetchedAt: Date.parse("2026-12-04T12:00:00Z"),
     holdings: {
       status: "ok",
-      data: { totalValueUsd: coins.length ? 10_000 : 0, stableValueUsd: stable * 100, stableSharePct: stable, change24hPct, coins },
+      data: { totalValueUsd: coins.length ? 10_000 : 0, holdingCount: coins.length, stableValueUsd: stable * 100, stableSharePct: stable, change24hPct, coins },
     },
     history:
       history === undefined

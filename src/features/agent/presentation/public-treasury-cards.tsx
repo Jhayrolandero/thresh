@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronRightIcon } from "lucide-react";
 
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 import { PUBLIC_TREASURIES, type PublicTreasury } from "@/features/treasury/domain/public-treasuries";
+import { PublishPricesAsOf } from "@/features/shell/presentation/shell-state";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import type { PublicTreasuriesResponse } from "@/features/treasury/application/public-treasury-prices";
 
@@ -18,16 +18,20 @@ export function PublicTreasuryCards({ onPick }: { onPick: (message: string) => v
   const asOf = prices?.asOf ? `${new Date(prices.asOf).toISOString().slice(11, 16)} UTC` : null;
 
   return (
-    <section className="flex flex-col gap-2.5" aria-label="Public treasuries">
-      <div className="flex items-baseline gap-3">
-        <span className="font-mono text-[11px] tracking-[0.06em] text-dim uppercase">Or try a public treasury</span>
+    <section className="mx-auto flex w-full max-w-[760px] flex-col gap-3.5 px-6 pt-8 pb-10" aria-label="Public treasuries">
+      <PublishPricesAsOf at={prices?.asOf ? Date.parse(prices.asOf) : null} />
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="flex min-w-60 flex-1 flex-col gap-1">
+          <h2 className="text-lg font-semibold tracking-[-0.01em]">Or try a public treasury</h2>
+          <p className="text-[13.5px] text-muted-foreground">Recorded values, priced by CoinGecko.</p>
+        </div>
         {asOf && (
-          <span className="ml-auto font-mono text-[11px] text-dim">
+          <span className="font-mono text-[11px] text-dim">
             {COINGECKO_ATTRIBUTION} · Prices as of {asOf}
           </span>
         )}
       </div>
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(300px,100%),1fr))] gap-4">
         {PUBLIC_TREASURIES.map((treasury) => (
           <TreasuryCard
             key={treasury.id}
@@ -41,6 +45,13 @@ export function PublicTreasuryCards({ onPick }: { onPick: (message: string) => v
   );
 }
 
+/** Each card's corner dither and glow, by treasury: the canvas gives Jito a warm diamond and Pyth a teal orb. */
+const CARD_ART: Record<string, { glow: string; object: string }> = {
+  jito: { glow: "rgba(255,90,38,0.16)", object: "t-obj-warm t-diamond" },
+  pyth: { glow: "rgba(45,140,130,0.22)", object: "t-obj-teal t-orb" },
+};
+const DEFAULT_ART = CARD_ART.jito;
+
 function TreasuryCard({
   treasury,
   reading,
@@ -51,31 +62,41 @@ function TreasuryCard({
   onPick: () => void;
 }) {
   const live = reading?.totalValueUsd !== undefined && reading.holdingCount !== undefined;
+  const art = CARD_ART[treasury.id] ?? DEFAULT_ART;
   return (
     <button
       type="button"
       onClick={onPick}
-      className="flex min-w-0 items-center gap-3 rounded-[10px] border border-border bg-card p-3.5 text-left transition-colors outline-none hover:border-input focus-visible:ring-3 focus-visible:ring-ring/50"
+      style={{ background: `radial-gradient(ellipse 80% 70% at 100% 0%, ${art.glow}, rgba(10,10,10,0) 70%), var(--card)` }}
+      className="relative flex min-w-0 cursor-pointer flex-col gap-[18px] overflow-hidden border border-border px-5 py-[18px] text-left text-foreground transition-colors outline-none hover:border-line-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
-      <span className="grid size-9 shrink-0 place-items-center rounded-md bg-[#2B2F2A] text-[15px] font-bold">{treasury.initials}</span>
-      <span className="flex min-w-0 flex-col gap-[3px]">
-        <span className="font-semibold">{treasury.name}</span>
+      <span aria-hidden className={`t-obj ${art.object} -top-4 -right-4 size-[84px]`} />
+      <span className="relative flex flex-col gap-1">
+        <span className="text-base font-medium">
+          {treasury.name}
+          <span className="ml-1.5 font-mono text-[11px] tracking-[0.08em] text-muted-foreground">WATCH →</span>
+        </span>
         <span className="truncate font-mono text-xs text-dim">
           {shortenAddress(treasury.address)}
           {treasury.note ? ` · ${treasury.note}` : ""}
         </span>
       </span>
-      {live ? (
-        <span className="ml-auto flex shrink-0 flex-col items-end gap-0.5">
-          <span className="font-mono text-[15px]">{compactUsd.format(reading.totalValueUsd!)}</span>
-          <span className="text-[11px] text-dim">
-            {reading.holdingCount} {reading.holdingCount === 1 ? "coin" : "coins"}
-          </span>
+      {live && (
+        <span className="relative flex items-end gap-7">
+          <Stat label="Value" value={compactUsd.format(reading.totalValueUsd!)} />
+          <Stat label="Coins" value={String(reading.holdingCount)} />
         </span>
-      ) : (
-        <ChevronRightIcon className="ml-auto size-4 shrink-0 text-dim" strokeWidth={1.75} aria-hidden="true" />
       )}
     </button>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <span className="flex flex-col gap-1">
+      <span className="font-mono text-[11px] tracking-[0.08em] text-dim uppercase">{label}</span>
+      <span className="font-mono text-xl">{value}</span>
+    </span>
   );
 }
 

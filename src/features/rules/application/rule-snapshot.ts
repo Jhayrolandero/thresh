@@ -65,6 +65,7 @@ export function snapshotHoldings(snapshot: HoldingsSnapshot, network: SolanaNetw
     .reduce((sum, h) => sum + (h.valueUsd ?? 0), 0);
   return {
     totalValueUsd: total,
+    holdingCount: snapshot.holdingCount,
     stableValueUsd,
     stableSharePct: total > 0 ? (stableValueUsd / total) * 100 : 0,
     change24hPct: weightedChange24hPct(snapshot.holdings),

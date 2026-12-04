@@ -17,6 +17,8 @@ export type SnapshotCoin = {
 
 export type SnapshotHoldings = {
   totalValueUsd: number;
+  /** Coins the wallet holds, priced or not (what the dashboard counts). */
+  holdingCount: number;
   stableValueUsd: number;
   stableSharePct: number;
   /** The whole treasury's 24h change; null when no coin has one. */

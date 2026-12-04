@@ -31,9 +31,9 @@ export function OnboardStepsCard({
   const thinking = working && !steps.some((s) => s.status === "running");
 
   return (
-    <div className="rounded-[10px] border border-border bg-card px-3.5 py-1.5">
-      <div className={cn("flex items-center gap-2 py-2", open && "border-b border-border")}>
-        <span className={cn("text-[13px] font-semibold", working && "text-shimmer")}>{title}</span>
+    <section aria-label="Steps" className="border border-border bg-card">
+      <div className="flex items-center gap-2.5 px-3.5 py-2.5">
+        <span className={cn("text-[13px] font-semibold", working && "t-shimtext")}>{title}</span>
         <span className="font-mono text-xs text-dim tabular-nums">
           {done} of {Math.max(steps.length, 1)} · {formatSeconds(elapsedMs)}
         </span>
@@ -42,27 +42,27 @@ export function OnboardStepsCard({
           onClick={() => setOpen((o) => !o)}
           aria-expanded={open}
           aria-label={open ? "Hide steps" : "Show steps"}
-          className="-mr-1 ml-auto grid size-6 place-items-center rounded-md text-dim transition-colors hover:bg-secondary hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="ml-auto grid size-6 place-items-center text-muted-foreground transition-colors hover:bg-raise hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <ChevronDownIcon className={cn("size-[15px] transition-transform", !open && "-rotate-90")} strokeWidth={1.75} />
         </button>
       </div>
       {open && (
-        <ol aria-live="polite" className="flex flex-col">
+        <ol aria-live="polite" className="flex flex-col px-3.5 pb-1">
           {steps.map((step) => (
             <StepRow key={step.id} step={step} />
           ))}
           {thinking && <ThinkingRow first={steps.length === 0} />}
         </ol>
       )}
-    </div>
+    </section>
   );
 }
 
 function StepRow({ step }: { step: OnboardStep }) {
   const running = step.status === "running";
   return (
-    <li data-status={step.status} className={cn("flex min-w-0 items-center gap-2.5 py-[7px] text-[13.5px]", ENTER)}>
+    <li data-status={step.status} className={cn("flex min-h-9 min-w-0 items-center gap-2.5 border-t border-border text-[13.5px]", ENTER)}>
       <StatusIcon status={step.status} />
       <span className={cn("shrink-0", running && "font-semibold text-foreground")}>{step.label}</span>
       {step.target && <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{step.target}</span>}
@@ -77,13 +77,10 @@ function StepRow({ step }: { step: OnboardStep }) {
 /** Shown while the model decides its next call: a spinner and a shimmer, no made-up step. */
 function ThinkingRow({ first }: { first: boolean }) {
   return (
-    <li data-pending="" className={cn("flex items-center gap-2.5 py-[7px] text-[13.5px] text-dim", ENTER)}>
-      <StatusIcon status="running" />
+    <li data-pending="" className={cn("flex min-h-9 items-center gap-2.5 border-t border-border text-[13.5px] text-dim", ENTER)}>
+      <span role="img" aria-label="running" className="t-spin block size-[18px] shrink-0 rounded-full border-2 border-line-2 border-r-transparent" />
       <span>{first ? "Reading your message" : "Thinking"}</span>
-      <span
-        aria-hidden="true"
-        className="ml-auto h-2.5 w-24 rounded bg-[linear-gradient(90deg,#181B19_0,#232723_50%,#181B19_100%)] bg-[length:400px_100%] motion-safe:animate-[shimmer_1.4s_linear_infinite]"
-      />
+      <span aria-hidden="true" className="t-shimmer ml-auto h-2.5 w-24" />
     </li>
   );
 }
@@ -91,17 +88,13 @@ function ThinkingRow({ first }: { first: boolean }) {
 function StatusIcon({ status }: { status: OnboardStep["status"] }) {
   if (status === "running") {
     return (
-      <span
-        role="img"
-        aria-label="running"
-        className="block size-[18px] shrink-0 animate-spin rounded-full border-2 border-primary border-r-transparent [animation-duration:0.8s] motion-reduce:animate-none"
-      />
+      <span role="img" aria-label="running" className="t-spin block size-[18px] shrink-0 rounded-full border-2 border-primary border-r-transparent" />
     );
   }
   const Icon = status === "done" ? CheckIcon : CircleAlertIcon;
   return (
-    <span role="img" aria-label={status} className="grid size-[18px] shrink-0 place-items-center rounded-full bg-primary/12">
-      <Icon className="size-3 text-primary" strokeWidth={status === "done" ? 2.5 : 2} />
+    <span role="img" aria-label={status} className="grid size-[18px] shrink-0 place-items-center rounded-full bg-primary/14 text-primary">
+      <Icon className="size-3" strokeWidth={status === "done" ? 2.5 : 2} />
     </span>
   );
 }

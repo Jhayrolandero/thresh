@@ -29,7 +29,7 @@ describe("buildOnboardRules", () => {
   it("starter cards with a live status, the allocation's top three and the rest", () => {
     const rules = buildOnboardRules(PYTH_HEAVY, []);
     if (rules.status !== "ok") throw new Error("expected ok");
-    expect(rules.allocation).toEqual({ slices: [{ symbol: "PYTH", sharePct: 90 }, { symbol: "SOL", sharePct: 6 }, { symbol: "JTO", sharePct: 3 }], restCount: 1, restPct: 1 });
+    expect(rules.allocation).toMatchObject({ slices: [{ symbol: "PYTH", sharePct: 90 }, { symbol: "SOL", sharePct: 6 }, { symbol: "JTO", sharePct: 3 }], restCount: 1, restPct: 1, coinCount: 4 });
     expect(rules.cards.map((c) => [c.text, c.addedBy, c.result?.status])).toEqual([
       ["No single coin above 40% of the treasury", "thresh", "broken"],
       ["Keep at least 30% in stablecoins", "thresh", "broken"],
