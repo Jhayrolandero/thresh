@@ -1,0 +1,73 @@
+import type { PoolDepth } from "./pool-depth";
+
+/** The pool with the most liquidity; pools without a liquidity figure are ignored. */
+export function deepestPool(pools: PoolDepth[]): (PoolDepth & { liquidityUsd: number }) | null {
+  let best: (PoolDepth & { liquidityUsd: number }) | null = null;
+  for (const pool of pools) {
+    if (pool.liquidityUsd === null || pool.liquidityUsd <= 0) continue;
+    if (!best || pool.liquidityUsd > best.liquidityUsd) best = { ...pool, liquidityUsd: pool.liquidityUsd };
+  }
+  return best;
+}
+
+/**
+ * Our simple estimate of the price impact of selling `sellValueUsd` into a
+ * pool: amount / (2 x pool liquidity), in percent, never above 100.
+ */
+export function priceImpactPct(sellValueUsd: number, poolLiquidityUsd: number): number {
+  if (poolLiquidityUsd <= 0) return 100;
+  return Math.min(100, (sellValueUsd / (2 * poolLiquidityUsd)) * 100);
+}
+
+export type SellInput = {
+  valueUsd: number;
+  /** Dollar stablecoins are already dollars: selling them costs nothing. */
+  stable: boolean;
+  /** The pools found for the coin; null when they were not looked up or the lookup failed. */
+  pools: PoolDepth[] | null;
+};
+
+export type SellCost = {
+  costUsd: number;
+  /** Of the value that has pool data. */
+  costPct: number;
+  /** Coins counted, out of the coins that have a value. */
+  coins: { counted: number; of: number };
+  /** Share of the total value the estimate covers. */
+  coveredSharePct: number;
+};
+
+/**
+ * Price impact of selling every coin at once, each into its deepest pool,
+ * summed. Null when no coin that is not a stablecoin has pool data: there is
+ * nothing to base an estimate on.
+ */
+export function sellEverythingCost(inputs: SellInput[], totalValueUsd: number): SellCost | null {
+  const valued = inputs.filter((i) => i.valueUsd > 0);
+  let costUsd = 0;
+  let coveredUsd = 0;
+  let counted = 0;
+  let poolBacked = 0;
+  for (const input of valued) {
+    if (input.stable) {
+      coveredUsd += input.valueUsd;
+      counted += 1;
+      continue;
+    }
+    const pool = input.pools ? deepestPool(input.pools) : null;
+    if (!pool) continue;
+    costUsd += input.valueUsd * (priceImpactPct(input.valueUsd, pool.liquidityUsd) / 100);
+    coveredUsd += input.valueUsd;
+    counted += 1;
+    poolBacked += 1;
+  }
+  const hasVolatile = valued.some((i) => !i.stable);
+  if (hasVolatile && poolBacked === 0) return null;
+  if (coveredUsd === 0) return null;
+  return {
+    costUsd,
+    costPct: (costUsd / coveredUsd) * 100,
+    coins: { counted, of: valued.length },
+    coveredSharePct: totalValueUsd > 0 ? Math.min(100, (coveredUsd / totalValueUsd) * 100) : 0,
+  };
+}

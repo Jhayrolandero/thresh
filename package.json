@@ -13,7 +13,8 @@
     "ai:smoke": "tsx --conditions=react-server scripts/ai-smoke.ts",
     "cg:smoke": "tsx --conditions=react-server scripts/coingecko-smoke.ts",
     "agent:eval": "tsx --conditions=react-server scripts/agent-eval.ts",
-    "e2e:onboard": "tsx scripts/e2e-onboard.ts"
+    "e2e:onboard": "tsx scripts/e2e-onboard.ts",
+    "e2e:dashboard": "tsx scripts/e2e-dashboard.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.113",

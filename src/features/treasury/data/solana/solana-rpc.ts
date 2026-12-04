@@ -23,6 +23,9 @@ export type RpcAccount = {
 
 export type RpcSignature = { signature: string; failed: boolean; blockTime: number | null };
 
+/** One mint's balance in a wallet, summed over its token accounts (Token and Token-2022). */
+export type RpcTokenBalance = { mint: string; amountRaw: string; decimals: number };
+
 export type RpcInstruction = { programId: string; accounts: string[] };
 
 /** A transaction reduced to what the Squads check reads: keys, signers, every instruction (inner ones too). */
@@ -39,7 +42,16 @@ export type SolanaRpc = {
   getSignaturesForAddress(address: string, limit: number, signal?: AbortSignal): Promise<RpcSignature[]>;
   /** null when the RPC no longer has the transaction. */
   getTransaction(signature: string, signal?: AbortSignal): Promise<RpcTransaction | null>;
+  /** Native balance in lamports (0 for an account that does not exist). */
+  getBalance(address: string, signal?: AbortSignal): Promise<number>;
+  /** Token balances by mint, from both token programs; empty accounts are left out. */
+  getTokenBalances(owner: string, signal?: AbortSignal): Promise<RpcTokenBalance[]>;
 };
+
+export const TOKEN_PROGRAM_IDS = [
+  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+] as const;
 
 /** Enough data for every check we run: a Squads header plus ~59 members, the Token-2022 account type byte. */
 export const ACCOUNT_DATA_SLICE = 2048;
@@ -80,6 +92,24 @@ const transactionResult = z
   })
   .nullable();
 
+const balanceResult = z.object({ value: z.number() });
+
+const tokenAccount = z.object({
+  account: z.object({
+    data: z.object({
+      parsed: z.object({
+        info: z.object({
+          mint: z.string(),
+          tokenAmount: z.object({ amount: z.string().regex(/^\d+$/), decimals: z.number().int() }),
+        }),
+      }),
+    }),
+  }),
+});
+
+// Accounts the RPC could not parse are skipped one by one, so one odd account cannot hide the rest.
+const tokenAccountsResult = z.object({ value: z.array(z.unknown()) });
+
 const rpcEnvelope = z.object({
   result: z.unknown().optional(),
   error: z.object({ code: z.number() }).optional(),
@@ -116,6 +146,32 @@ export function createSolanaRpc(options: SolanaRpcOptions): SolanaRpc {
         signal,
       );
       return result ? toTransaction(result) : null;
+    },
+
+    async getBalance(address, signal) {
+      const result = await call("getBalance", [address, { commitment: "confirmed" }], balanceResult, signal);
+      return result.value;
+    },
+
+    async getTokenBalances(owner, signal) {
+      const totals = new Map<string, RpcTokenBalance>();
+      for (const programId of TOKEN_PROGRAM_IDS) {
+        const result = await call(
+          "getTokenAccountsByOwner",
+          [owner, { programId }, { encoding: "jsonParsed", commitment: "confirmed" }],
+          tokenAccountsResult,
+          signal,
+        );
+        for (const raw of result.value) {
+          const parsed = tokenAccount.safeParse(raw);
+          if (!parsed.success) continue;
+          const { mint, tokenAmount } = parsed.data.account.data.parsed.info;
+          const previous = totals.get(mint);
+          const amountRaw = (BigInt(previous?.amountRaw ?? "0") + BigInt(tokenAmount.amount)).toString();
+          totals.set(mint, { mint, amountRaw, decimals: tokenAmount.decimals });
+        }
+      }
+      return [...totals.values()].filter((t) => t.amountRaw !== "0");
     },
   };
 }

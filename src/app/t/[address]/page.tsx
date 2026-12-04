@@ -1,5 +1,12 @@
-import { EmptyState } from "@/features/shell/presentation/empty-state";
+import { Suspense } from "react";
 
-export default function DashboardPage() {
-  return <EmptyState />;
+import { DashboardSkeleton } from "@/features/treasury/presentation/dashboard/dashboard";
+import { DashboardRoute } from "@/features/treasury/presentation/dashboard/dashboard-route";
+
+export default function DashboardPage({ params, searchParams }: PageProps<"/t/[address]">) {
+  return (
+    <Suspense fallback={<DashboardSkeleton />}>
+      <DashboardRoute params={params} searchParams={searchParams} />
+    </Suspense>
+  );
 }
