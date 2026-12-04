@@ -11,10 +11,11 @@
  *   5. the dashboard's "What Thresh noticed" lists it too
  *   6. "Ask why" opens the home chat with "Why: <title>" in the box
  *   7. a second tick makes no second alert for the same break
+ * Every tick it triggers is limited to the demo treasury (?only=<vault>&network=devnet), so it never
+ * reads, alerts or drafts on any other watched treasury (a mainnet Squad would get a real vote).
  * Finally removes only the alert rows it asserted on (by id) and puts back only the demo
  * treasury's watch state, and only if no other tick changed it since the test last wrote it
- * (on-chain proposals stay). Other treasuries' alerts and states are the real loop's: the tick
- * the test triggers may add some, and they are left alone. Refuses to run when any treasury is linked to Telegram:
+ * (on-chain proposals stay). Refuses to run when any treasury is linked to Telegram:
  * the tick would post to a real group. Screenshots go to .qa/alerts (or --shots=<dir>).
  * Needs DATABASE_URL and CRON_SECRET (the server reads the same .env), and the migrated tables.
  * Run: pnpm e2e:alerts http://localhost:3700 [--shots=<dir>]
@@ -60,7 +61,11 @@ async function shot(page: Page, name: string): Promise<void> {
 type TickSummary = { treasuries: { address: string; network: string; status: string; alerts: number; error?: string }[] };
 
 async function tick(secret: string | null): Promise<Response> {
-  return fetch(new URL("/api/cron/watch", baseUrl).href, {
+  // Only the devnet demo treasury: a tick over every treasury could draft a real mainnet vote.
+  const url = new URL("/api/cron/watch", baseUrl);
+  url.searchParams.set("only", DEMO_VAULT);
+  url.searchParams.set("network", "devnet");
+  return fetch(url.href, {
     headers: secret ? { authorization: `Bearer ${secret}` } : {},
     signal: AbortSignal.timeout(TICK_TIMEOUT_MS),
   });
@@ -103,6 +108,7 @@ async function main() {
     const first = await tick(secret);
     if (first.status !== 200) fail(`the cron route answered ${first.status}`);
     const summary = (await first.json()) as TickSummary;
+    if (summary.treasuries.some((t) => t.address !== DEMO_VAULT || t.network !== "devnet")) fail("the tick read a treasury other than the demo one");
     const mineResult = summary.treasuries.find((t) => t.address === DEMO_VAULT && t.network === "devnet");
     if (!mineResult || mineResult.status !== "ok") fail(`the tick did not read the demo treasury: ${mineResult?.status ?? "missing"} ${mineResult?.error ?? ""}`);
     stateWritten = (await demoState()) ?? null;

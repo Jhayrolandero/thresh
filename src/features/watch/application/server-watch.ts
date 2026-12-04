@@ -26,7 +26,7 @@ import type { Headline } from "../domain/alert";
 import { createExplainer, type Narrate } from "./explain-alert";
 import { heldCoins } from "./held-coins";
 import { createTreasuryProcessor, type ProcessDeps, type TreasuryResult, type TreasuryWorld, type VoteResult } from "./process-treasury";
-import { runWatchTick, TREASURY_LEASE_MS, type TickDeps, type TickSummary } from "./run-watch-tick";
+import { runWatchTick, TREASURY_LEASE_MS, type TickDeps, type TickFilter, type TickSummary } from "./run-watch-tick";
 
 /** The model gets this long to write two sentences; after that the template speaks. */
 const NARRATE_TIMEOUT_MS = 15_000;
@@ -85,7 +85,7 @@ async function voteFor(treasury: WatchedTreasury, ruleId: string, drafts: SquadD
 }
 
 /** The tick on the real services: Neon, CoinGecko, Solana, the model, Telegram. Built per tick. */
-export function createServerTickDeps(onResult?: (result: TreasuryResult) => void): TickDeps {
+export function createServerTickDeps(onResult?: (result: TreasuryResult) => void, only?: TickFilter): TickDeps {
   const db = createServerDb();
   const treasuries = new TreasuryRepository(db);
   const rules = new RuleRepository(db);
@@ -115,10 +115,11 @@ export function createServerTickDeps(onResult?: (result: TreasuryResult) => void
     recordError: (treasury, message) => state.saveError(treasury.id, message),
     now: Date.now,
     onResult,
+    ...(only ? { only } : {}),
   };
 }
 
-/** One tick of the watch loop on the real services (the runner script and the cron route call this). */
-export function runServerWatchTick(onResult?: (result: TreasuryResult) => void): Promise<TickSummary> {
-  return runWatchTick(createServerTickDeps(onResult));
+/** One tick of the watch loop on the real services (the runner script and the cron route call this); only limits it to one treasury. */
+export function runServerWatchTick(onResult?: (result: TreasuryResult) => void, only?: TickFilter): Promise<TickSummary> {
+  return runWatchTick(createServerTickDeps(onResult, only));
 }
