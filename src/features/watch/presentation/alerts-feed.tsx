@@ -13,7 +13,7 @@ import { CheckedTick } from "./checked-tick";
 const kindsOf = (id: AlertFilterId): readonly string[] => ALERT_FILTERS.find((f) => f.id === id)?.kinds ?? [];
 
 /** HFAlerts' list: "All alerts" with the filters (All / Payments / Prices / Rules, with counts) and the timeline. */
-export function AlertsFeed({ alerts, lastTickAt }: { alerts: AlertView[]; lastTickAt: number | null }) {
+export function AlertsFeed({ alerts, lastTickAt, pace }: { alerts: AlertView[]; lastTickAt: number | null; pace: string }) {
   const [filter, setFilter] = useState<AlertFilterId>("all");
   const count = (id: AlertFilterId) => alerts.filter((a) => kindsOf(id).includes(a.kind)).length;
   const shown = alerts.filter((a) => kindsOf(filter).includes(a.kind));
@@ -46,7 +46,7 @@ export function AlertsFeed({ alerts, lastTickAt }: { alerts: AlertView[]; lastTi
       {shown.length === 0 ? (
         <p data-alerts-empty="" className="rounded-[10px] border border-border bg-card px-[18px] py-4 text-[13px] text-muted-foreground">
           {alerts.length === 0
-            ? "Nothing yet. Thresh checks this treasury every minute and will post here when a payment goes out, a price moves a lot, or a rule breaks."
+            ? `Nothing yet. Thresh checks this treasury ${pace} and will post here when a payment goes out, a price moves a lot, or a rule breaks.`
             : "No alerts of this kind yet."}
         </p>
       ) : (
