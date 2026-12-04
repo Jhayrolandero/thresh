@@ -2,7 +2,7 @@
  * End-to-end check of home page onboarding in headless Chrome (the system
  * Chrome, driven by playwright-core), against a running dev server.
  *   1. garbage -> stays on / and shows the agent's explanation
- *   2. the Pyth ops address -> "Watch this treasury" -> click -> /t/<address>
+ *   2. the Pyth ops address -> "Watch this treasury" (focused) -> Enter -> /t/<address>
  * Exits 1 on any failure.
  * Run: pnpm e2e:onboard http://localhost:3200 [--shots=<dir>]
  * Chrome path: CHROME_PATH, else the macOS default install.
@@ -16,13 +16,16 @@ const PYTH_OPS = "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2";
 const DEFAULT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 /** Model + RPC + CoinGecko, or the 20s fallback: generous but bounded. */
 const ANSWER_TIMEOUT_MS = 60_000;
+/** Lets the 500ms entry fade finish, so shots show the settled state. */
+const SETTLE_MS = 700;
 
 const args = process.argv.slice(2);
 const baseUrl = args.find((a) => !a.startsWith("--"));
 const shotsDir = args.find((a) => a.startsWith("--shots="))?.slice("--shots=".length);
 
-async function shot(page: Page, name: string) {
+async function shot(page: Page, name: string, { settle = true } = {}) {
   if (!shotsDir) return;
+  if (settle) await page.waitForTimeout(SETTLE_MS);
   mkdirSync(shotsDir, { recursive: true });
   const path = join(shotsDir, `${name}.png`);
   await page.screenshot({ path, fullPage: true });
@@ -63,15 +66,17 @@ async function main() {
     await send(page, PYTH_OPS);
     // Mid-run: the extract row is done and the agent is on to the next check.
     await page.locator("li[data-status]").nth(1).waitFor({ timeout: ANSWER_TIMEOUT_MS });
-    await shot(page, "3-running");
+    await shot(page, "3-running", { settle: false });
     const watch = page.getByRole("link", { name: "Watch this treasury" });
     await watch.waitFor({ timeout: ANSWER_TIMEOUT_MS });
     const summary = (await page.getByRole("status").filter({ hasText: "In one line:" }).innerText()).trim();
     console.log(`ok  Pyth ops: button shown : "${summary}"`);
     await shot(page, "4-wallet-found");
-    await watch.click();
+    // The button takes focus when it appears, so Enter opens the treasury.
+    if (!(await watch.evaluate((el) => el === document.activeElement))) fail("Pyth ops: the Watch button is not focused");
+    await page.keyboard.press("Enter");
     await page.waitForURL((url) => url.pathname === `/t/${PYTH_OPS}`, { timeout: 20_000 });
-    console.log(`ok  clicked -> ${new URL(page.url()).pathname}`);
+    console.log(`ok  Enter -> ${new URL(page.url()).pathname}`);
     await shot(page, "5-treasury-page");
   } finally {
     await browser.close();
