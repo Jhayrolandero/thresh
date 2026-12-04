@@ -37,7 +37,7 @@ const balances = (network: SolanaNetwork) =>
   network === "mainnet" ? "CoinGecko · wallet balances" : "Solana RPC · CoinGecko prices";
 
 export const TILE_SPECS: Record<TileId, TileSpec> = {
-  "total-value": { label: "Total value", icon: WalletIcon, className: "sm:col-span-2 lg:row-span-2", source: balances },
+  "total-value": { label: "Total value", icon: WalletIcon, className: "sm:col-span-2", source: balances },
   "value-history": {
     label: "Value, last 30 days",
     icon: TrendingUpIcon,
@@ -51,10 +51,10 @@ export const TILE_SPECS: Record<TileId, TileSpec> = {
     className: "",
     source: () => "CoinGecko · wallet transfers",
   },
-  holdings: { label: "Holdings", icon: LayoutGridIcon, className: "sm:col-span-2 lg:row-span-2", source: balances },
+  holdings: { label: "Holdings", icon: LayoutGridIcon, className: "sm:col-span-2 lg:col-start-1 lg:row-span-2 lg:row-start-2", source: balances },
   market: { label: "Market today", icon: ZapIcon, className: "", source: () => "CoinGecko · market, trending" },
   "sell-cost": { label: "Cost to sell everything", icon: TrendingDownIcon, className: "", source: () => "CoinGecko · token pools" },
-  news: { label: "Latest news", icon: NewspaperIcon, className: "sm:col-span-2 lg:col-span-2", source: () => "CoinGecko · news" },
+  news: { label: "Latest news", icon: NewspaperIcon, className: "sm:col-span-2 lg:col-span-4", source: () => "CoinGecko · news" },
 };
 
 /**

@@ -16,11 +16,11 @@ export function totalValueView(data: TotalValueData, network: SolanaNetwork): Ti
     body: (
       <>
         {/* .dz sets its own position, so the dither sits in a wrapper that is placed. */}
-        <div className="absolute inset-x-0 top-0 bottom-[55%]" aria-hidden>
+        <div className="absolute inset-x-0 top-0 bottom-[62%]" aria-hidden>
           <div className="dz dz-chunk dz-accent size-full" />
         </div>
         <div
-          className="absolute inset-x-0 top-[45%] bottom-0 bg-[linear-gradient(180deg,rgba(18,21,19,0),#121513_30%)]"
+          className="absolute inset-x-0 top-[38%] bottom-0 bg-[linear-gradient(180deg,rgba(18,21,19,0),#121513_30%)]"
           aria-hidden
         />
         <div className="relative z-[2] mt-auto flex flex-col gap-2.5 p-5">
