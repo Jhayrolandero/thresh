@@ -8,6 +8,8 @@ import { extractCandidates, type AddressCandidate } from "@/features/treasury/do
 import type { HoldingsSummary } from "@/features/treasury/domain/holding";
 import type { AccountInspection, SolanaNetwork, SquadsActivity } from "@/features/treasury/domain/solana-account";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
+import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors";
+import type { ChatRule, DraftOutcome } from "@/features/vote-drafts/domain/vote-draft";
 
 import { classifyOnboarding, undecidedReason, type Classification, type UndecidedReason } from "../domain/classify-onboarding";
 import type { OnboardStep, OnboardToolName } from "../domain/onboarding";
@@ -22,8 +24,19 @@ import {
   describeInspection,
 } from "../domain/step-text";
 
+/** Squads votes from chat (vote-drafts feature): rules at an address, and a draft for one of them. */
+export type VoteChatDeps = {
+  listRules(address: string): Promise<ChatRule[]>;
+  draft(treasury: ChatRule["treasury"], ruleId: string): Promise<DraftOutcome>;
+};
+
+/** A vote drafted (or found open) this turn: the page shows its card. */
+export type ChatVote = Extract<DraftOutcome, { draft: unknown }>;
+
 export type OnboardingDeps = {
   rpc: Record<SolanaNetwork, SolanaRpc>;
+  /** Without it the chat has no vote tools. */
+  votes?: VoteChatDeps;
   /** CoinGecko balances for a mainnet wallet. Only called for mainnet. The signal cancels the request. */
   getHoldings: (address: string, signal: AbortSignal) => Promise<HoldingsSummary>;
   now?: () => number;
@@ -84,6 +97,9 @@ export function createOnboardingSession(
   const attempted = new Set<string>();
   const key = (network: SolanaNetwork, address: string) => `${network}:${address}`;
   const proposals: CompileResult[] = [];
+  /** Rules list_rules returned this turn, by id: the only ids draft_vote accepts. */
+  const listedRules = new Map<string, ChatRule>();
+  const votes: ChatVote[] = [];
 
   function emit(step: OnboardStep) {
     rows.set(step.id, step);
@@ -258,6 +274,44 @@ export function createOnboardingSession(
   }
 
   /**
+   * The rules of the watched treasury at an address the user wrote (its vault
+   * or its multisig), each with its status now. Only these ids can get a vote.
+   */
+  async function listRules(address: string) {
+    if (!deps.votes) return { refused: "Votes can't be drafted here." };
+    if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be looked up." };
+    const rules = await untilStopped(deps.votes.listRules(address), signal);
+    for (const rule of rules) listedRules.set(rule.id, rule);
+    if (rules.length === 0) return { skipped: "No watched treasury at this address has rules. Rules are added on the treasury's page." };
+    return { rules: rules.map((r) => ({ id: r.id, text: r.text, status: r.status, now: r.now, network: r.treasury.network })) };
+  }
+
+  /**
+   * Drafts a Squads vote (devnet) for a rule list_rules returned, at most one
+   * per message. Not cut short by the run's deadline: a vote that was sent
+   * finishes and is stored, so asking again finds it open.
+   */
+  async function draftVote(ruleId: string) {
+    const rule = listedRules.get(ruleId);
+    if (!deps.votes || !rule) return { refused: "Only a rule id list_rules returned in this turn can get a vote." };
+    if (votes.length > 0) return { refused: "One vote per message." };
+    let outcome: DraftOutcome;
+    try {
+      outcome = await deps.votes.draft(rule.treasury, ruleId);
+    } catch (error) {
+      return { error: error instanceof DraftTransactionError ? `Drafting failed on devnet: ${error.message}` : "Drafting failed (network or database). Do not say a vote exists." };
+    }
+    if (outcome.status === "refused") return { status: "refused", reason: outcome.reason };
+    votes.push(outcome);
+    const { draft } = outcome;
+    return {
+      status: outcome.status,
+      proposal: { number: draft.transactionIndex, status: draft.proposal?.status ?? "unknown", votes: `${draft.proposal?.approvals ?? "?"} of ${draft.threshold}` },
+      note: "The page shows the proposal card with its explorer link: do not write links or addresses.",
+    };
+  }
+
+  /**
    * What the kind is decided for: the latest message's addresses; when it has
    * none, the addresses the model tried to look at this turn (an earlier
    * one), including lookups that failed.
@@ -277,6 +331,14 @@ export function createOnboardingSession(
     holdings,
     runChecks,
     compileRule,
+    listRules,
+    draftVote,
+    /** True once list_rules returned rules this turn: draft_vote has ids to work with. */
+    hasListedRules: () => listedRules.size > 0,
+    /** The vote tools exist only when the server wired them. */
+    canDraftVotes: deps.votes !== undefined,
+    /** Votes drafted (or found open) this turn. */
+    votes: (): ChatVote[] => [...votes],
     /** The rules compiled from this message, in the order the model sent them. */
     proposals: (): CompileResult[] => [...proposals],
     classify: (): Classification | null => classifyOnboarding({ candidates: subjects(), inspections: [...inspections.values()] }),

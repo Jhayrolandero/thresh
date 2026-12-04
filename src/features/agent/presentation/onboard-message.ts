@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
+import type { VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
 
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 
@@ -13,7 +14,11 @@ export type OnboardDataParts = {
   step: OnboardStep;
   outcome: OnboardOutcome;
   rules: OnboardRules;
+  /** Squads votes drafted (or found open) this turn. */
+  votes: ChatVoteCard[];
 };
+
+export type ChatVoteCard = { status: "drafted" | "already_open"; draft: VoteDraft };
 
 export type OnboardUIMessage = UIMessage<never, OnboardDataParts>;
 

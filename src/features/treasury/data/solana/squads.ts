@@ -1,4 +1,4 @@
-import { decodeBase58 } from "../../domain/base58";
+import { decodeBase58, encodeBase58 } from "../../domain/base58";
 import { anchorAccountDiscriminator, findProgramAddress } from "./program-address";
 
 /** Squads v4 program, same id on mainnet and devnet (Squads-Protocol/v4 README). */
@@ -11,7 +11,8 @@ const encode = (text: string) => new TextEncoder().encode(text);
 export type DecodedMultisig = { threshold: number; timeLock: number; memberCount: number; voterCount: number | null };
 
 /** Member permission bits (state/multisig.rs Permission): Initiate 1, Vote 2, Execute 4. */
-const VOTE_PERMISSION = 2;
+export const SQUADS_PERMISSION = { initiate: 1, vote: 2, execute: 4 } as const;
+const VOTE_PERMISSION = SQUADS_PERMISSION.vote;
 const MEMBER_SIZE = 33;
 
 export function hasMultisigDiscriminator(data: Uint8Array): boolean {
@@ -28,16 +29,58 @@ export function hasMultisigDiscriminator(data: Uint8Array): boolean {
  * counts votes, so voters (Vote permission) are the "of N".
  */
 export function decodeSquadsMultisig(data: Uint8Array): DecodedMultisig | null {
-  if (!hasMultisigDiscriminator(data) || data.length < 95) return null;
+  const at = membersOffset(data);
+  if (at === null) return null;
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const threshold = view.getUint16(72, true);
   const timeLock = view.getUint32(74, true);
+  const memberCount = view.getUint32(at, true);
+  return { threshold, timeLock, memberCount, voterCount: countVoters(data, at + 4, memberCount) };
+}
+
+/** Where the members Vec (its u32 length) starts, or null when the bytes do not fit the layout. */
+function membersOffset(data: Uint8Array): number | null {
+  if (!hasMultisigDiscriminator(data) || data.length < 95) return null;
   const rentCollectorTag = data[94];
   if (rentCollectorTag > 1) return null;
-  const membersAt = 94 + 1 + (rentCollectorTag === 1 ? 32 : 0) + 1;
-  if (data.length < membersAt + 4) return null;
-  const memberCount = view.getUint32(membersAt, true);
-  return { threshold, timeLock, memberCount, voterCount: countVoters(data, membersAt + 4, memberCount) };
+  const at = 94 + 1 + (rentCollectorTag === 1 ? 32 : 0) + 1;
+  return data.length < at + 4 ? null : at;
+}
+
+export type SquadsMember = { key: string; /** Permission mask: SQUADS_PERMISSION bits. */ permissions: number };
+
+export type DecodedMultisigState = {
+  threshold: number;
+  /** Index of the latest vault or config transaction; the next one is this + 1. */
+  transactionIndex: number;
+  /** Transactions at or below this index are stale (a config change happened after them). */
+  staleTransactionIndex: number;
+  members: SquadsMember[];
+};
+
+/**
+ * The parts of a Squads v4 Multisig account a proposer needs: every member
+ * with its permission mask, and the transaction indexes (u64 at 78 and 86,
+ * read as numbers: they count transactions, far below 2^53). Null when the
+ * bytes do not fit the layout or the members list is cut off.
+ */
+export function decodeSquadsMultisigState(data: Uint8Array): DecodedMultisigState | null {
+  const at = membersOffset(data);
+  if (at === null) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const count = view.getUint32(at, true);
+  const first = at + 4;
+  if (data.length < first + count * MEMBER_SIZE) return null;
+  const members = Array.from({ length: count }, (_, i) => {
+    const start = first + i * MEMBER_SIZE;
+    return { key: encodeBase58(data.subarray(start, start + 32)), permissions: data[start + 32] };
+  });
+  return {
+    threshold: view.getUint16(72, true),
+    transactionIndex: Number(view.getBigUint64(78, true)),
+    staleTransactionIndex: Number(view.getBigUint64(86, true)),
+    members,
+  };
 }
 
 function countVoters(data: Uint8Array, firstMemberAt: number, memberCount: number): number | null {
@@ -47,6 +90,16 @@ function countVoters(data: Uint8Array, firstMemberAt: number, memberCount: numbe
     if (data[firstMemberAt + i * MEMBER_SIZE + 32] & VOTE_PERMISSION) voters += 1;
   }
   return voters;
+}
+
+/** Proposal PDA of a v4 vault transaction: seeds ["multisig", multisig, "transaction", index u64 LE, "proposal"]. */
+export function deriveSquadsProposal(multisig: string, transactionIndex: number): string {
+  const key = decodeBase58(multisig);
+  if (key?.length !== 32) throw new Error("multisig is not a 32-byte address");
+  if (!Number.isSafeInteger(transactionIndex) || transactionIndex < 0) throw new RangeError("transaction index must be a whole number");
+  const index = new Uint8Array(8);
+  new DataView(index.buffer).setBigUint64(0, BigInt(transactionIndex), true);
+  return findProgramAddress([encode("multisig"), key, encode("transaction"), index, encode("proposal")], SQUADS_V4_PROGRAM_ID).address;
 }
 
 /** Vault PDA of a v4 multisig: seeds ["multisig", multisig, "vault", index u8]. */

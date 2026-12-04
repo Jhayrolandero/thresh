@@ -7,7 +7,9 @@ import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 
 import { countRules } from "../application/treasury-rules";
 import { getServerTreasuryRules } from "../application/server-rules";
-import { RulesBoard } from "./rules-board";
+import { getDraftAvailability, getOpenDrafts } from "@/features/vote-drafts/application/server-vote-drafts";
+
+import { RulesBoard, type DraftingView } from "./rules-board";
 
 /** The Rules tab for the address and ?network= of the request: every rule, checked now. */
 export async function RulesRoute({
@@ -39,7 +41,16 @@ export async function RulesRoute({
       </Message>
     );
   }
-  return <RulesBoard address={address} network={network} rows={rules.rows} counts={countRules(rules.rows)} checkedAt={rules.checkedAt} />;
+  const drafting = await draftingFor(rules);
+  return <RulesBoard address={address} network={network} rows={rules.rows} counts={countRules(rules.rows)} checkedAt={rules.checkedAt} drafting={drafting} />;
+}
+
+/** Squads votes: available only on a devnet Squads where Thresh can propose; the open ones show under their rule. */
+async function draftingFor(rules: NonNullable<Awaited<ReturnType<typeof getServerTreasuryRules>>>): Promise<DraftingView> {
+  const availability = await getDraftAvailability(rules.treasury);
+  if (!availability.available) return availability;
+  const broken = rules.rows.filter((r) => r.result?.status === "broken").map((r) => r.id);
+  return { available: true, drafts: await getOpenDrafts(rules.treasury, broken, availability.threshold) };
 }
 
 function Message({ children }: { children: React.ReactNode }) {

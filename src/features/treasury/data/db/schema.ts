@@ -1,4 +1,5 @@
-import { bigint, boolean, index, jsonb, pgEnum, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { bigint, boolean, index, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 import { RULE_AUTHORS } from "@/features/rules/domain/rule";
 
@@ -66,4 +67,40 @@ export const linkCodes = pgTable(
     usedAt: timestamp("used_at", { withTimezone: true }),
   },
   (t) => [index("link_codes_treasury_id_idx").on(t.treasuryId)],
+);
+
+export const SQUAD_DRAFT_STATUSES = ["pending", "submitted", "failed"] as const;
+
+/**
+ * A Squads vote Thresh drafted on devnet (vote-drafts feature). The proposal
+ * itself lives on chain; this row ties it to the rule and treasury it was
+ * drafted for, so a second draft is not made while one is still open.
+ */
+export const squadDrafts = pgTable(
+  "squad_drafts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Null when the draft was not made for a rule, or the rule was deleted since. */
+    ruleId: uuid("rule_id").references(() => rules.id, { onDelete: "set null" }),
+    treasuryId: uuid("treasury_id")
+      .notNull()
+      .references(() => treasuries.id, { onDelete: "cascade" }),
+    multisig: text("multisig").notNull(),
+    transactionIndex: bigint("transaction_index", { mode: "number" }).notNull(),
+    proposalPda: text("proposal_pda").notNull(),
+    /** Null until the transaction is sent (and when a landed draft was found on chain without it). */
+    signature: text("signature"),
+    /**
+     * pending: reserved before sending (the expected index and proposal are known), outcome not yet
+     * confirmed; submitted: the proposal is on chain; failed: it never landed. Rows from before this
+     * column existed were all submitted.
+     */
+    status: text("status", { enum: SQUAD_DRAFT_STATUSES }).notNull().default("submitted"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("squad_drafts_treasury_rule_idx").on(t.treasuryId, t.ruleId),
+    // One draft in flight per rule: a second request cannot reserve while one is pending.
+    uniqueIndex("squad_drafts_one_pending_per_rule").on(t.treasuryId, t.ruleId).where(sql`${t.status} = 'pending'`),
+  ],
 );

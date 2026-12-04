@@ -5,6 +5,7 @@ import {
   MULTISIG_DISCRIMINATOR,
   SQUADS_V4_PROGRAM_ID,
   decodeSquadsMultisig,
+  decodeSquadsMultisigState,
   deriveSquadsVault,
 } from "@/features/treasury/data/solana/squads";
 import { decodeBase58 } from "@/features/treasury/domain/base58";
@@ -74,5 +75,28 @@ describe("decodeSquadsMultisig", () => {
   it("returns null for other bytes", () => {
     expect(decodeSquadsMultisig(accountData("account-usdc-mint"))).toBeNull();
     expect(decodeSquadsMultisig(new Uint8Array(0))).toBeNull();
+  });
+});
+
+describe("decodeSquadsMultisigState", () => {
+  it("reads members with their permission masks and the transaction index (devnet demo, recorded 2026-12-04)", () => {
+    expect(decodeSquadsMultisigState(accountData("devnet-account-multisig"))).toEqual({
+      threshold: 2,
+      transactionIndex: 1,
+      staleTransactionIndex: 0,
+      members: [
+        { key: "4Bdm9XBxe9RJqEUdskBuhvEuH9nmHd4oZedh3oKYwucg", permissions: 1 },
+        { key: "EyCaVTrqM7H93RazvTFj8CKyWMQcar2MpM4DNNkzsS1q", permissions: 7 },
+        { key: "HqoEs6JbYH3sceAjozpvKWdotR1PkGQ8poVWRN8FbMW7", permissions: 7 },
+        { key: "JBR3bzmqRQWJp3upZ77KqcSbNAxtnvQ45fmxL6nc8fiC", permissions: 7 },
+      ],
+    });
+  });
+
+  it("is null when the members list is cut off or the account is not a multisig", () => {
+    const data = accountData("devnet-account-multisig");
+    // 150 bytes: the header and the members count, but not all four 33-byte members.
+    expect(decodeSquadsMultisigState(data.subarray(0, 150))).toBeNull();
+    expect(decodeSquadsMultisigState(accountData("account-usdc-mint"))).toBeNull();
   });
 });
