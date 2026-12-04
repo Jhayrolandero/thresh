@@ -8,6 +8,7 @@ import type { SolanaNetwork } from "../domain/solana-account";
 import { failed, unavailable, type TileResult } from "../domain/tile-result";
 import {
   DEVNET_UNAVAILABLE,
+  HOLDINGS_LISTED,
   holdingsTile,
   marketTile,
   moneyFlowTile,
@@ -44,6 +45,7 @@ export type DashboardDeps = HoldingsDeps & {
     | "getGlobal"
     | "getTrending"
     | "getTokenPools"
+    | "getTokenImages"
   >;
   solana: Pick<SolanaRpc, "getBalance" | "getTokenBalances">;
   /** Unix milliseconds. */
@@ -92,6 +94,7 @@ export function getDashboard(
   const charts = sources.charts();
   const pools = network === "mainnet" ? observed(holdings.then((h) => loadPools(cg, h, network))) : null;
   const news = observed(holdings.then((h) => loadNews(cg, h, network)));
+  const images = observed(holdings.then((h) => loadHoldingImages(cg, h)));
 
   const tiles: DashboardTiles = {
     totalValue: settle(async () => totalValueTile(await holdings)),
@@ -100,7 +103,10 @@ export function getDashboard(
       return valueHistoryTile(snapshot, await charts, chartHoldings(snapshot), nowMs);
     }),
     stableShare: settle(async () => stableShareTile(await holdings, network)),
-    holdings: settle(async () => holdingsTile(await holdings)),
+    holdings: settle(async () => {
+      const snapshot = await holdings;
+      return holdingsTile(snapshot, await images);
+    }),
     moneyFlow: settle(async () => {
       if (!transfers || !transferPrices) return unavailable(DEVNET_UNAVAILABLE);
       return moneyFlowTile(await transfers, await transferPrices);
@@ -146,6 +152,25 @@ async function loadPools(
     ),
   );
   return new Map(candidates.length === 0 ? [] : answered(results));
+}
+
+/** Icons are optional: a slow or failed image read gives no images, never a failed tile. */
+const IMAGES_TIMEOUT_MS = 5000;
+
+/** Image URLs of the listed holdings, by the holding's token address, in one call. Never rejects. */
+async function loadHoldingImages(cg: DashboardDeps["coingecko"], snapshot: HoldingsSnapshot): Promise<Map<string, string>> {
+  const listed = topHoldings(snapshot.holdings, HOLDINGS_LISTED).map((h) => h.tokenAddress);
+  // CoinGecko lists native SOL by its wrapped mint.
+  const mintOf = (address: string) => (address === NATIVE_SOL_ADDRESS ? WRAPPED_SOL_MINT : address);
+  try {
+    const byMint = await Promise.race([
+      cg.getTokenImages(listed.map(mintOf)),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("images timed out")), IMAGES_TIMEOUT_MS)),
+    ]);
+    return new Map(listed.flatMap((address) => (byMint.has(mintOf(address)) ? [[address, byMint.get(mintOf(address))!] as const] : [])));
+  } catch {
+    return new Map();
+  }
 }
 
 async function loadNews(cg: DashboardDeps["coingecko"], snapshot: HoldingsSnapshot, network: SolanaNetwork): Promise<CoinNews[]> {

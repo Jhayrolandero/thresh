@@ -135,9 +135,9 @@ function SkeletonBody({ id }: { id: TileId }) {
     case "holdings":
       return (
         <>
-          <div className={cn(SKEL, "h-[34px] w-full")} />
+          <div className={cn(SKEL, "h-[50px] w-full")} />
           <div className="grid grid-cols-3 gap-2">
-            {[0, 1, 2].map((i) => (
+            {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
               <div key={i} className={cn(SKEL, "h-9")} />
             ))}
           </div>

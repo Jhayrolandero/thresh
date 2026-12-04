@@ -27,9 +27,11 @@ import type { HoldingsSnapshot } from "./holdings-source";
 export type TotalValueData = { totalUsd: number; change24hPct: number | null; holdingCount: number };
 export type ValueHistoryData = { series: Record<Range, ValueSeries | null> };
 export type StableShareData = StableShare & { totalUsd: number };
+/** A listed holding: its share, and CoinGecko's image for the token when there is one. */
+export type ListedHolding = HoldingShare & { imageUrl: string | null };
 export type HoldingsData = {
   count: number;
-  top: HoldingShare[];
+  top: ListedHolding[];
   /** Combined share of the priced holdings that are not in top. */
   restSharePct: number;
   /** Holdings counted but not listed. */
@@ -45,7 +47,8 @@ export type NoticedData = { payments: NoticedPayment[]; windowDays: number; trun
 
 export const DEVNET_UNAVAILABLE = "Not available on devnet: CoinGecko has no onchain data for it.";
 export const TRANSFER_WINDOW_DAYS = 30;
-const HOLDINGS_LISTED = 5;
+/** Coins the Holdings tile lists (and fetches images for). */
+export const HOLDINGS_LISTED = 8;
 const PAYMENTS_LISTED = 5;
 const NEWS_LISTED = 3;
 
@@ -85,9 +88,10 @@ export function stableShareTile(snapshot: HoldingsSnapshot, network: SolanaNetwo
   return ok({ ...share, totalUsd: snapshot.totalValueUsd });
 }
 
-export function holdingsTile(snapshot: HoldingsSnapshot): TileResult<HoldingsData> {
+/** images: token address to image URL; a coin without one shows a colour square. */
+export function holdingsTile(snapshot: HoldingsSnapshot, images: ReadonlyMap<string, string> = new Map()): TileResult<HoldingsData> {
   const shares = holdingShares(snapshot.holdings, snapshot.totalValueUsd);
-  const top = shares.slice(0, HOLDINGS_LISTED);
+  const top = shares.slice(0, HOLDINGS_LISTED).map((s) => ({ ...s, imageUrl: images.get(s.tokenAddress) ?? null }));
   const restSharePct = shares.slice(HOLDINGS_LISTED).reduce((sum, s) => sum + s.sharePct, 0);
   return ok({
     count: snapshot.holdingCount,

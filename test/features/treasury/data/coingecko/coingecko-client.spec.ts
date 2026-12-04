@@ -276,6 +276,27 @@ describe("getTrending", () => {
   });
 });
 
+describe("getTokenImages", () => {
+  const JTO = "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL";
+  const WSOL = "So11111111111111111111111111111111111111112";
+
+  it("asks once for all the addresses and maps the ones CoinGecko knows (recorded response)", async () => {
+    const { client, calls } = clientServing(fixture("onchain-tokens-multi"));
+    const images = await client.getTokenImages([JTO, WSOL, JTO, "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url.pathname).toBe(`/api/v3/onchain/networks/solana/tokens/multi/${JTO},${WSOL},4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`);
+    expect([...images.keys()]).toEqual([JTO, WSOL]); // the unknown devnet mint is not in the answer
+    expect(images.get(JTO)).toMatch(/^https:\/\/coin-images\.coingecko\.com\//);
+  });
+
+  it("makes no call for no addresses, and drops a placeholder that is not an https image", async () => {
+    const { client, calls } = clientServing({ data: [{ attributes: { address: JTO, image_url: "missing.png" } }, { attributes: { address: WSOL, image_url: null } }] });
+    expect((await client.getTokenImages([])).size).toBe(0);
+    expect(calls).toHaveLength(0);
+    expect((await client.getTokenImages([JTO, WSOL])).size).toBe(0);
+  });
+});
+
 describe("getTokenPools", () => {
   it("returns liquidity per pool", async () => {
     const { client, calls } = clientServing(fixture("bonk-pools"));

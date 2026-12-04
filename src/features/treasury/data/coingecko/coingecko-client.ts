@@ -19,6 +19,7 @@ import {
 } from "./dto/market";
 import { newsDto, toNewsItems } from "./dto/news";
 import { tokenPoolsDto, toPoolDepths } from "./dto/pools";
+import { toTokenImages, tokensMultiDto } from "./dto/tokens";
 import {
   toTransfers,
   toWalletBalancesPage,
@@ -37,6 +38,8 @@ export const COINGECKO_PRO_BASE_URL = "https://pro-api.coingecko.com/api/v3";
 /** CoinGecko's maximum per_page for wallet balances. */
 export const BALANCES_PER_PAGE = 100;
 export const DEFAULT_MAX_BALANCE_PAGES = 10;
+/** CoinGecko's maximum addresses for the multi-token endpoint. */
+export const MAX_TOKENS_PER_CALL = 30;
 /** CoinGecko rejects a transfers window longer than 30 days (HTTP 400). */
 export const MAX_TRANSFER_WINDOW_SECONDS = 30 * 24 * 60 * 60;
 
@@ -80,6 +83,11 @@ export type CoinGeckoClient = {
   getTrending(): Promise<TrendingCoin[]>;
   /** DEX pools trading a Solana token, with liquidity per pool. */
   getTokenPools(tokenAddress: string): Promise<PoolDepth[]>;
+  /**
+   * Image URL of each Solana token CoinGecko knows, by token address, in one call
+   * (up to 30 addresses, MAX_TOKENS_PER_CALL). Unknown tokens are not in the map.
+   */
+  getTokenImages(tokenAddresses: string[]): Promise<Map<string, string>>;
 };
 
 type Query = Record<string, string | number | undefined>;
@@ -139,6 +147,14 @@ export function createCoinGeckoClient(options: CoinGeckoClientOptions): CoinGeck
     async getTokenPools(tokenAddress) {
       const dto = await get(`/onchain/networks/solana/tokens/${seg(tokenAddress)}/pools`, {}, tokenPoolsDto);
       return toPoolDepths(dto);
+    },
+
+    async getTokenImages(tokenAddresses) {
+      const unique = [...new Set(tokenAddresses)];
+      if (unique.length === 0) return new Map();
+      if (unique.length > MAX_TOKENS_PER_CALL) throw new RangeError(`at most ${MAX_TOKENS_PER_CALL} token addresses per call`);
+      const dto = await get(`/onchain/networks/solana/tokens/multi/${unique.map(seg).join(",")}`, {}, tokensMultiDto);
+      return toTokenImages(dto);
     },
   };
 }
