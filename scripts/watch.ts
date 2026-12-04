@@ -1,6 +1,6 @@
 /**
  * The watch loop, run locally: one tick now, then one every WATCH_INTERVAL_MS
- * (default 300000, five minutes). A tick reads every watched treasury, finds
+ * (default 60000, one minute). A tick reads every watched treasury, finds
  * new payments out, big price moves and rules that broke or came back, stores
  * the alerts, drafts a devnet vote for a broken rule where Thresh can propose,
  * and posts to each treasury's linked Telegram group. Logs one line per
@@ -16,7 +16,7 @@ import { shortenAddress } from "@/features/treasury/domain/solana-address";
 
 config({ quiet: true });
 
-const DEFAULT_INTERVAL_MS = 300_000;
+const DEFAULT_INTERVAL_MS = 60_000;
 const once = process.argv.includes("--once");
 
 function intervalMs(): number {

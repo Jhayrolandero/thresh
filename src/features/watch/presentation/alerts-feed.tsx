@@ -46,7 +46,7 @@ export function AlertsFeed({ alerts, lastTickAt }: { alerts: AlertView[]; lastTi
       {shown.length === 0 ? (
         <p data-alerts-empty="" className="rounded-[10px] border border-border bg-card px-[18px] py-4 text-[13px] text-muted-foreground">
           {alerts.length === 0
-            ? "Nothing yet. Thresh checks this treasury every 5 minutes and will post here when a payment goes out, a price moves a lot, or a rule breaks."
+            ? "Nothing yet. Thresh checks this treasury every minute and will post here when a payment goes out, a price moves a lot, or a rule breaks."
             : "No alerts of this kind yet."}
         </p>
       ) : (
