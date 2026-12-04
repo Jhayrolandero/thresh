@@ -8,7 +8,8 @@ import type { AccountKind, SolanaNetwork } from "@/features/treasury/domain/sola
 /** The agent's display name in user-facing copy (user decision, 2026-12-04). */
 export const AGENT_NAME = "Thresh";
 
-export type OnboardKind = "not_an_address" | AccountKind;
+/** thresh_wallet: the address is Thresh's own proposer key, decided from the address itself, never from an inspection. */
+export type OnboardKind = "not_an_address" | "thresh_wallet" | AccountKind;
 
 export type OnboardResult = {
   kind: OnboardKind;

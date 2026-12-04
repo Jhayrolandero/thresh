@@ -1,5 +1,5 @@
 import type { SellCostData } from "../../application/dashboard-tiles";
-import { formatPct, formatUsd } from "./format";
+import { approxUsd, formatPct } from "./format";
 import { Pill } from "./tile-header";
 import type { TileView } from "./tile-slot";
 
@@ -14,7 +14,7 @@ export function sellCostView(data: SellCostData): TileView {
           {data.costPct > 0 && data.costPct < 0.1 ? "<0.1%" : formatPct(data.costPct, { digits: data.costPct < 10 ? 1 : 0 })}
         </span>
         <span className="text-[12.5px] leading-snug text-muted-foreground">
-          about {formatUsd(data.costUsd)}, from pool depth
+          {approxUsd(data.costUsd)}, from pool depth
           <span className="block text-xs text-dim">
             covers {counted} of {of} coins, {formatPct(data.coveredSharePct, { digits: 0 })} of the value
           </span>

@@ -2,6 +2,7 @@
 
 import { DefaultChatTransport, readUIMessageStream } from "ai";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 
 import { toRequestMessages, type ChatTurnState } from "./chat-turn";
 import { ONBOARD_API_PATH, type OnboardUIMessage } from "./onboard-message";
@@ -13,6 +14,7 @@ import { ONBOARD_API_PATH, type OnboardUIMessage } from "./onboard-message";
  * then the outcome. A turn that is still running blocks the next send.
  */
 export function useThreshChat() {
+  const router = useRouter();
   const [turns, setTurns] = useState<ChatTurnState[]>([]);
   const controller = useRef<AbortController | null>(null);
   const counter = useRef(0);
@@ -40,6 +42,7 @@ export function useThreshChat() {
         messages: toRequestMessages(base, text),
       });
       let answered = false;
+      let renamed = false;
       for await (const message of readUIMessageStream<OnboardUIMessage>({ stream, terminateOnError: true })) {
         if (current.signal.aborted) return;
         const outcomePart = message.parts.find((part) => part.type === "data-outcome");
@@ -47,6 +50,7 @@ export function useThreshChat() {
         answered = outcome !== null;
         const rulesPart = message.parts.find((part) => part.type === "data-rules");
         const votesPart = message.parts.find((part) => part.type === "data-votes");
+        renamed ||= message.parts.some((part) => part.type === "data-renamed");
         patch({
           rules: rulesPart?.type === "data-rules" ? rulesPart.data : null,
           votes: votesPart?.type === "data-votes" ? votesPart.data : undefined,
@@ -57,11 +61,13 @@ export function useThreshChat() {
       }
       if (current.signal.aborted) return;
       patch({ phase: answered ? "done" : "error", finishedAt: Date.now() });
+      // A route handler cannot refresh what is on screen: the sidebar and header re-read the new name.
+      if (renamed) router.refresh();
     } catch {
       if (current.signal.aborted) return;
       patch({ phase: "error", finishedAt: Date.now() });
     }
-  }, []);
+  }, [router]);
 
   const send = useCallback(
     (text: string) => {

@@ -11,7 +11,7 @@ import { AlertTimeline } from "@/features/watch/presentation/alert-card";
 import type { SolanaNetwork } from "../../domain/solana-account";
 import { shortenAddress } from "../../domain/solana-address";
 import type { TileResult } from "../../domain/tile-result";
-import { formatAmount, formatUsd } from "./format";
+import { approxUsd, formatAmount } from "./format";
 import { Pill } from "./tile-header";
 import { SKEL } from "./tile-slot";
 
@@ -127,7 +127,7 @@ function PaymentRow({ payment: p, last }: { payment: NoticedPayment; last: boole
           {formatAmount(p.amount)} {token} went to <span className="font-mono" title={p.toAddress}>{shortenAddress(p.toAddress)}</span>.
         </span>
         <span className="leading-normal text-muted-foreground">
-          {p.valueUsd !== null ? `About ${formatUsd(p.valueUsd)} at today's price. ` : "No price for this token. "}
+          {p.valueUsd !== null ? `${approxUsd(p.valueUsd, { capital: true })} at today's price. ` : "No price for this token. "}
           {p.firstToAddress === true && "First payment to this address in 30 days."}
         </span>
         <div className="flex flex-wrap items-center gap-1.5">

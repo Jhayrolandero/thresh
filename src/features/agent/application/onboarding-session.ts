@@ -8,12 +8,14 @@ import { extractCandidates, type AddressCandidate } from "@/features/treasury/do
 import type { HoldingsSummary } from "@/features/treasury/domain/holding";
 import type { AccountInspection, SolanaNetwork, SquadsActivity } from "@/features/treasury/domain/solana-account";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
+import { LABEL_RULE_TEXT, LabelInputError, type RenameOutcome } from "@/features/treasury/application/rename-treasury";
+import { parseLabel } from "@/features/treasury/domain/treasury-label";
 import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors";
 import type { ChatRule, DraftOutcome } from "@/features/vote-drafts/domain/vote-draft";
 
 import { classifyOnboarding, undecidedReason, type Classification, type UndecidedReason } from "../domain/classify-onboarding";
 import type { OnboardStep, OnboardToolName } from "../domain/onboarding";
-import { DEVNET_HOLDINGS_LINE } from "../domain/onboarding-copy";
+import { DEVNET_HOLDINGS_LINE, THRESH_WALLET_LINE } from "../domain/onboarding-copy";
 import {
   STEP_LABELS,
   type FailureReason,
@@ -33,8 +35,18 @@ export type VoteChatDeps = {
 /** A vote drafted (or found open) this turn: the page shows its card. */
 export type ChatVote = Extract<DraftOutcome, { draft: unknown }>;
 
+/** What the chat's rename needs: the server renames every treasury watched at the address (the label is checked there too). */
+export type RenameChatDep = (address: string, label: string) => Promise<RenameOutcome>;
+
+/** A treasury renamed this turn. */
+export type ChatRename = { label: string; networks: SolanaNetwork[] };
+
 export type OnboardingDeps = {
   rpc: Record<SolanaNetwork, SolanaRpc>;
+  /** Thresh's own wallet addresses (public halves only): never a treasury, never inspected. */
+  threshWallets?: ReadonlySet<string>;
+  /** Without it the chat has no rename tool. */
+  rename?: RenameChatDep;
   /** Without it the chat has no vote tools. */
   votes?: VoteChatDeps;
   /** CoinGecko balances for a mainnet wallet. Only called for mainnet. The signal cancels the request. */
@@ -90,6 +102,8 @@ export function createOnboardingSession(
   const now = deps.now ?? Date.now;
   const candidates = extractCandidates(texts.latest);
   const allowed = new Set([...candidates, ...(texts.earlier ?? []).flatMap(extractCandidates)].map((c) => c.address));
+  const own: ReadonlySet<string> = deps.threshWallets ?? new Set();
+  const renamed: ChatRename[] = [];
   const rows = new Map<string, OnboardStep>();
   const runs = new Map<string, Promise<unknown>>();
   const inspections = new Map<string, AccountInspection>();
@@ -158,6 +172,7 @@ export function createOnboardingSession(
   async function inspect(address: string, network: SolanaNetwork, by: By): Promise<AccountInspection | Refusal> {
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be inspected." };
     attempted.add(address);
+    if (own.has(address)) return { refused: THRESH_WALLET_LINE };
     const first = await inspectOn(address, network, by);
     let found = first;
     if (network === "mainnet" && first.kind === "empty_account") {
@@ -312,6 +327,27 @@ export function createOnboardingSession(
   }
 
   /**
+   * Renames the treasuries watched at an address the user wrote (its vault or its multisig), to a name
+   * the user gave. Only treasuries already watched: nothing is created. Refuses a name that is not
+   * 1 to 60 characters, and an address the user did not write.
+   */
+  async function rename(address: string, name: string) {
+    if (!deps.rename) return { refused: "Renaming isn't available here." };
+    if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be renamed." };
+    const label = parseLabel(name);
+    if (label === null) return { refused: LABEL_RULE_TEXT };
+    let outcome: RenameOutcome;
+    try {
+      outcome = await deps.rename(address, label);
+    } catch (error) {
+      return { error: error instanceof LabelInputError ? error.message : "Renaming failed (network or database). Do not say it was renamed." };
+    }
+    if (outcome.status === "not_watched") return { status: "not_watched", reason: "No treasury is watched at this address yet, so nothing was renamed. The user can rename it after they start watching it." };
+    renamed.push({ label: outcome.label, networks: outcome.networks });
+    return { status: "renamed", name: outcome.label, networks: outcome.networks };
+  }
+
+  /**
    * What the kind is decided for: the latest message's addresses; when it has
    * none, the addresses the model tried to look at this turn (an earlier
    * one), including lookups that failed.
@@ -333,16 +369,21 @@ export function createOnboardingSession(
     compileRule,
     listRules,
     draftVote,
+    rename,
+    /** Treasuries renamed this turn: the page refreshes its sidebar and header. */
+    renamed: (): ChatRename[] => [...renamed],
     /** True once list_rules returned rules this turn: draft_vote has ids to work with. */
     hasListedRules: () => listedRules.size > 0,
+    /** The rename tool exists only when the server wired it. */
+    canRename: deps.rename !== undefined,
     /** The vote tools exist only when the server wired them. */
     canDraftVotes: deps.votes !== undefined,
     /** Votes drafted (or found open) this turn. */
     votes: (): ChatVote[] => [...votes],
     /** The rules compiled from this message, in the order the model sent them. */
     proposals: (): CompileResult[] => [...proposals],
-    classify: (): Classification | null => classifyOnboarding({ candidates: subjects(), inspections: [...inspections.values()] }),
-    undecidedReason: (): UndecidedReason => undecidedReason({ candidates: subjects(), inspections: [...inspections.values()] }),
+    classify: (): Classification | null => classifyOnboarding({ candidates: subjects(), inspections: [...inspections.values()], own }),
+    undecidedReason: (): UndecidedReason => undecidedReason({ candidates: subjects(), inspections: [...inspections.values()], own }),
     steps: (): OnboardStep[] => [...rows.values()],
   };
 }

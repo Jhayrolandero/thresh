@@ -6,6 +6,7 @@ import { getCachedSources } from "@/features/treasury/application/server-dashboa
 import type { TreasurySources } from "@/features/treasury/application/treasury-sources";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
+import { backfillKnownLabels } from "@/features/treasury/application/rename-treasury";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
@@ -39,9 +40,11 @@ export function getServerTreasuryRules(target: Target, sources?: TreasurySources
   return getTreasuryRules({ ...repositories(), snapshot }, target);
 }
 
-/** Every watched treasury, newest first. */
-export function listWatchedTreasuries(): Promise<WatchedTreasury[]> {
-  return repositories().treasuries.list();
+/** Every watched treasury, newest first. Known public treasuries still on the default label get their name here (idempotent). */
+export async function listWatchedTreasuries(): Promise<WatchedTreasury[]> {
+  const { treasuries } = repositories();
+  const rows = await treasuries.list();
+  return backfillKnownLabels({ treasuries }, rows).catch(() => rows);
 }
 
 /** The address's saved label on each network it is watched on. */

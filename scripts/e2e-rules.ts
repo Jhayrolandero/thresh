@@ -130,14 +130,14 @@ async function onboard(page: Page): Promise<string[]> {
 }
 
 async function sidebar(page: Page) {
-  const link = page.getByRole("list", { name: "Watched treasuries" }).getByRole("link", { name: /Treasury GAdn…bJA2/ });
+  const link = page.getByRole("list", { name: "Watched treasuries" }).getByRole("link", { name: /Pyth operations/ });
   await link.waitFor({ timeout: PAGE_TIMEOUT_MS });
   if ((await link.getAttribute("aria-current")) !== "page") fail("sidebar: the treasury is not highlighted");
   // The title streams in after the shell (it reads the label from the database).
   const heading = page.getByRole("heading", { level: 1 }).first();
   await page.waitForFunction(() => (document.querySelector("h1")?.textContent ?? "").trim().length > 0, undefined, { timeout: PAGE_TIMEOUT_MS });
   const title = await heading.innerText();
-  if (title !== "Treasury GAdn…bJA2") fail(`header: title is "${title}"`);
+  if (title !== "Pyth operations") fail(`header: title is "${title}"`);
   console.log(`ok  sidebar lists "${(await link.innerText()).replace(/\s+/g, " ")}"; header "${title}"`);
   await page.waitForFunction(() => document.querySelectorAll('[data-state="loading"]').length === 0, undefined, { timeout: PAGE_TIMEOUT_MS });
   await shot(page, "2-sidebar-with-treasury");

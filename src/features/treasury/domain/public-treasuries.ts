@@ -23,3 +23,8 @@ export const PUBLIC_TREASURIES: readonly PublicTreasury[] = [
   { id: "jito", name: "Jito Foundation", initials: "JF", address: JITO_VAULT },
   { id: "pyth", name: "Pyth operations", initials: "PY", address: PYTH_OPS_VAULT, note: "ops wallet" },
 ];
+
+/** The published name of a known public treasury, or null. Names are our own labels: neither CoinGecko nor the chain has them. */
+export function publicTreasuryName(address: string): string | null {
+  return PUBLIC_TREASURIES.find((t) => t.address === address)?.name ?? null;
+}
