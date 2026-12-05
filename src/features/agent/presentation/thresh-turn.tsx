@@ -14,6 +14,7 @@ import { ConnectWalletButton } from "@/features/auth/presentation/connect-wallet
 import { EditLockedNote } from "@/features/auth/presentation/edit-locked-note";
 import { RULES_LOCKED_LINE } from "@/features/auth/domain/edit-rights";
 
+import type { SquadPick } from "../domain/member-squads";
 import { AGENT_NAME, watchTarget, watchedAs } from "../domain/onboarding";
 import { CHAT_ERROR_LINE, OFFLINE_LINE, UNDECIDED_LINE } from "../domain/onboarding-copy";
 import { answerOf, type ChatTurnState } from "./chat-turn";
@@ -38,15 +39,15 @@ export function ThreshTurn({
   latest,
   onRetry,
   onCheckAnother,
-  onSend,
+  onCheckSquad,
 }: {
   turn: ChatTurnState;
   /** Only the newest turn offers a retry and moves focus to its Watch button. */
   latest: boolean;
   onRetry: () => void;
   onCheckAnother: () => void;
-  /** Sends a message as if typed: "Check this Squad" sends the Squad's address. */
-  onSend: (text: string) => void;
+  /** "Check this Squad": sends the Squad's address as if typed, on the card's network. */
+  onCheckSquad: (squad: SquadPick) => void;
 }) {
   const elapsed = useElapsed(turn.startedAt, turn.finishedAt);
   const running = turn.phase === "running";
@@ -113,7 +114,7 @@ export function ThreshTurn({
             </div>
           )}
           {!running && squads?.status === "found" && squads.squads.length > 0 && (
-            <MemberSquadCards squads={squads.squads} onCheck={onSend} onPasteInstead={onCheckAnother} />
+            <MemberSquadCards squads={squads.squads} onCheck={onCheckSquad} onPasteInstead={onCheckAnother} />
           )}
           {turn.votes?.map((vote) => (
             <ProposalCard

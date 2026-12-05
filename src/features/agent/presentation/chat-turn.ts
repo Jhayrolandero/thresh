@@ -1,5 +1,7 @@
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
 
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 import type { SquadsOutcome } from "../domain/member-squads";
 import type { ChatAccess, ChatVoteCard, OnboardUIMessage } from "./onboard-message";
@@ -11,6 +13,8 @@ export type ChatTurnState = {
   id: string;
   /** The user's message, as written. */
   text: string;
+  /** The network of the Squad card this message came from; a retry sends it again. */
+  network?: SolanaNetwork;
   steps: OnboardStep[];
   /** The answer as streamed so far (the last text part). */
   streamed: string;

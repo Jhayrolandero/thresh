@@ -2,6 +2,8 @@ import { hasToolCall, isStepCount, streamText, type LanguageModel } from "ai";
 
 import type { CompileResult } from "@/features/rules/application/compile-rule";
 
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+
 import type { ChatTurn } from "../domain/chat-history";
 import type { ProposedAction } from "../domain/proposed-action";
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
@@ -53,6 +55,11 @@ export type RunOnboardingInput = {
   checksTimeoutMs?: number;
   totalTimeoutMs?: number;
   maxSteps?: number;
+  /**
+   * The network a Squad card was picked on. The latest message's addresses are checked there only
+   * (never the other network), so onboarding starts on the picked card's network.
+   */
+  network?: SolanaNetwork;
   /** The caller going away (e.g. the request's signal): stops the model, the tools and their network calls. */
   abortSignal?: AbortSignal;
 };
@@ -102,6 +109,7 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     const proposing = input.treasury && input.propose ? input.treasury : undefined;
     const session = createOnboardingSession(texts, depsFor(input, proposing !== undefined), input.onStep, run.signal, proposing, {
       callerSignal: input.abortSignal,
+      network: input.network,
     });
 
     let modelLine: string | null = null;

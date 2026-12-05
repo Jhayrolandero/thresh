@@ -7,7 +7,7 @@ import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import { cn } from "@/lib/utils";
 
-import type { ChatSquad } from "../domain/member-squads";
+import { pickedSquad, squadKey, type ChatSquad, type SquadPick } from "../domain/member-squads";
 
 const ENTER = "animate-in fade-in slide-in-from-bottom-1.5 duration-500 ease-out motion-reduce:animate-none";
 const MONO_LABEL = "font-mono text-[11px] tracking-[0.08em] text-dim uppercase";
@@ -16,24 +16,25 @@ const compactUsd = new Intl.NumberFormat("en-US", { style: "currency", currency:
 /**
  * The canvas's "your Squads" cards (Main-squads): one card per Squad the wallet is a member of,
  * the first one picked. A card only selects; "Check this Squad" sends its multisig address, exactly
- * as if the user had pasted it (same checks, rule suggestions and Watch button); "Paste an address
- * instead" goes back to the composer.
+ * as if the user had pasted it (same checks, rule suggestions and Watch button), on the card's own
+ * network (the same address can exist on both); "Paste an address instead" goes back to the composer.
  */
-export function MemberSquadCards({ squads, onCheck, onPasteInstead }: { squads: ChatSquad[]; onCheck: (multisig: string) => void; onPasteInstead: () => void }) {
-  const [picked, setPicked] = useState(squads[0]?.multisig ?? null);
+export function MemberSquadCards({ squads, onCheck, onPasteInstead }: { squads: ChatSquad[]; onCheck: (squad: SquadPick) => void; onPasteInstead: () => void }) {
+  const [pickedKey, setPickedKey] = useState<string | null>(null);
+  const picked = pickedSquad(squads, pickedKey);
   const priced = squads.some((s) => s.holdings.status === "ok");
   return (
     <div className={cn("flex flex-col gap-4", ENTER)} data-member-squads="">
       <div role="radiogroup" aria-label="Your Squads" className="grid grid-cols-[repeat(auto-fill,minmax(min(200px,100%),1fr))] gap-3">
         {squads.map((squad) => (
-          <SquadCard key={`${squad.network}:${squad.multisig}`} squad={squad} checked={picked === squad.multisig} onPick={() => setPicked(squad.multisig)} />
+          <SquadCard key={`${squad.network}:${squad.multisig}`} squad={squad} checked={picked !== null && squadKey(picked) === squadKey(squad)} onPick={() => setPickedKey(squadKey(squad))} />
         ))}
       </div>
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
           disabled={!picked}
-          onClick={() => picked && onCheck(picked)}
+          onClick={() => picked && onCheck({ network: picked.network, multisig: picked.multisig })}
           className="inline-flex h-[38px] cursor-pointer items-center gap-2 border border-primary bg-primary px-4 text-sm font-semibold text-primary-foreground hover:border-[#ff7347] hover:bg-[#ff7347] disabled:opacity-70 [&_svg]:size-4"
         >
           <EyeIcon strokeWidth={1.75} />
@@ -61,6 +62,7 @@ function SquadCard({ squad, checked, onPick }: { squad: ChatSquad; checked: bool
       aria-checked={checked}
       aria-label={name}
       data-multisig={squad.multisig}
+      data-network={squad.network}
       onClick={onPick}
       className={cn(
         "relative flex cursor-pointer flex-col gap-3.5 overflow-hidden border bg-card p-4 text-left text-foreground",

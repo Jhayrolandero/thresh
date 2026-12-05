@@ -76,6 +76,20 @@ export class TreasuryRepository {
     return row ?? null;
   }
 
+  /**
+   * Saves a verified Squad link on a row stored as a plain wallet: it becomes that Squad's vault.
+   * Update only: it never creates a row and never changes a label or a row of another kind.
+   * Returns whether a row was updated.
+   */
+  async linkVault(address: string, network: SolanaNetwork, multisigAddress: string): Promise<boolean> {
+    const updated = await this.db
+      .update(treasuries)
+      .set({ kind: "squads_vault", multisigAddress })
+      .where(and(sameTreasury(address, network), eq(treasuries.kind, "wallet")))
+      .returning({ id: treasuries.id });
+    return updated.length > 0;
+  }
+
   /** Stop watching. Returns whether a row was removed. */
   async remove(address: string, network: SolanaNetwork): Promise<boolean> {
     const removed = await this.db

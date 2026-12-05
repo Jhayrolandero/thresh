@@ -28,6 +28,7 @@ async function send(
   handler: (request: Request) => Promise<Response>,
   text: string,
   earlier: OnboardUIMessage[] = [],
+  body?: { network: "mainnet" | "devnet" },
 ): Promise<OnboardUIMessage> {
   const transport = new DefaultChatTransport<OnboardUIMessage>({
     api: "/api/onboard",
@@ -39,6 +40,7 @@ async function send(
     messageId: undefined,
     abortSignal: undefined,
     messages: [...earlier, { id: "u-latest", role: "user", parts: [{ type: "text", text }] }],
+    ...(body ? { body } : {}),
   });
   let last: OnboardUIMessage | undefined;
   for await (const message of readUIMessageStream<OnboardUIMessage>({ stream })) last = message;
@@ -46,6 +48,32 @@ async function send(
 }
 
 describe("onboard route handler", () => {
+  it("a Squad card's network travels with the message: a Squad on both networks is checked on the picked one", async () => {
+    const both = () => {
+      const rpc = () => createSolanaRpc({ url: "https://rpc.test", fetch: fakeRpc(["account-pyth-multisig"]).fetch });
+      return { rpc: { mainnet: rpc(), devnet: rpc() }, getHoldings: async () => { throw new Error("no CoinGecko in this test"); } } satisfies OnboardingDeps;
+    };
+    const handler = createOnboardHandler({ deps: both, model: () => failingModel() });
+    const picked = await send(handler, PYTH_MULTISIG, [], { network: "devnet" });
+    const outcome = picked.parts.find((p) => p.type === "data-outcome");
+    expect(outcome?.type === "data-outcome" && outcome.data.result).toMatchObject({ kind: "squads_multisig", network: "devnet" });
+
+    const typed = await send(handler, PYTH_MULTISIG);
+    const typedOutcome = typed.parts.find((p) => p.type === "data-outcome");
+    expect(typedOutcome?.type === "data-outcome" && typedOutcome.data.result).toMatchObject({ network: "mainnet" });
+  });
+
+  it("an unknown network in the body is refused", async () => {
+    const handler = createOnboardHandler({ deps, model: () => failingModel() });
+    const response = await handler(
+      new Request("http://localhost/api/onboard", {
+        method: "POST",
+        body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: PYTH_MULTISIG }] }], network: "testnet" }),
+      }),
+    );
+    expect(response.status).toBe(400);
+  });
+
   it("streams one reconciled step part per tool call, then the outcome", async () => {
     const model = scriptedModel([
       [{ tool: "extract_candidates", input: {} }],

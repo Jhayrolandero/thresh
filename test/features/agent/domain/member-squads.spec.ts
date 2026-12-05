@@ -7,6 +7,8 @@ import {
   SQUADS_PARTIAL_NOTE,
   SQUADS_UNKNOWN_LINE,
   asksForOwnSquads,
+  pickedSquad,
+  squadKey,
   squadsReply,
   type ChatSquad,
 } from "@/features/agent/domain/member-squads";
@@ -51,5 +53,22 @@ describe("squadRole", () => {
     expect(squadRole(1)).toBe("proposes only");
     expect(squadRole(4)).toBe("executes only");
     expect(squadRole(0)).toBe("no permissions");
+  });
+});
+
+describe("picking a Squad card", () => {
+  const mainnet: ChatSquad = { ...squad, network: "mainnet" };
+  const devnet: ChatSquad = { ...squad, network: "devnet" };
+
+  it("a Squad address on both networks is two cards: picking one never selects the other", () => {
+    expect(squadKey(mainnet)).not.toBe(squadKey(devnet));
+    expect(pickedSquad([mainnet, devnet], squadKey(devnet))).toBe(devnet);
+    expect(pickedSquad([mainnet, devnet], squadKey(mainnet))).toBe(mainnet);
+  });
+
+  it("the first card is picked until the user picks, and a stale key falls back to it", () => {
+    expect(pickedSquad([mainnet, devnet], null)).toBe(mainnet);
+    expect(pickedSquad([devnet, mainnet], "mainnet:gone")).toBe(devnet);
+    expect(pickedSquad([], null)).toBeNull();
   });
 });

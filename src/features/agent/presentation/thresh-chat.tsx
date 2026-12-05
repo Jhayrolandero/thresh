@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 
 import { MAX_CHAT_TEXT } from "../domain/chat-history";
+import type { SquadPick } from "../domain/member-squads";
 import { ChatComposer } from "./chat-composer";
 import { PublicTreasuryCards } from "./public-treasury-cards";
 import { QuickPromptChips } from "./quick-prompt-chips";
@@ -26,6 +27,11 @@ export function ThreshChat({ hero, initialDraft, account = null }: { hero: React
 
   const send = (text: string) => {
     chat.send(text);
+    setDraft("");
+  };
+  /** "Check this Squad": the address as the message, the card's network beside it so onboarding starts there. */
+  const checkSquad = (squad: SquadPick) => {
+    chat.send(squad.multisig, squad.network);
     setDraft("");
   };
   // Keeps the newest words in view while the answer streams in.
@@ -79,7 +85,7 @@ export function ThreshChat({ hero, initialDraft, account = null }: { hero: React
             focusComposer();
           }}
           onCheckAnother={focusComposer}
-          onSend={send}
+          onCheckSquad={checkSquad}
         />
       ))}
       <div className="flex-1" />

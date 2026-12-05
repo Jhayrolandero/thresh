@@ -141,11 +141,18 @@ export function createOnboardingSession(
     /** The caller going away: also stops a Squads search, which outlives the run's own deadline. */
     callerSignal?: AbortSignal;
     squadsTimeoutMs?: number;
+    /**
+     * The network a Squad card was picked on: the latest message's addresses are checked on this
+     * network only (no fallback to the other), so a Squad on both networks stays the picked one.
+     */
+    network?: SolanaNetwork;
   } = {},
 ) {
   const now = deps.now ?? Date.now;
   let squadsRun: Promise<SquadsOutcome> | null = null;
   const candidates = extractCandidates(texts.latest);
+  /** Only the latest message's addresses can be pinned. */
+  const pinnedNetwork = candidates.length > 0 ? options.network : undefined;
   const allowed = new Set([...candidates, ...(texts.earlier ?? []).flatMap(extractCandidates)].map((c) => c.address));
   const own: ReadonlySet<string> = deps.threshWallets ?? new Set();
   const renamed: ChatRename[] = [];
@@ -240,9 +247,10 @@ export function createOnboardingSession(
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be inspected." };
     attempted.add(address);
     if (own.has(address)) return { refused: THRESH_WALLET_LINE };
-    const first = await inspectOn(address, network, by);
+    const pinned = pinnedNetwork !== undefined && candidates.some((c) => c.address === address);
+    const first = await inspectOn(address, pinned ? pinnedNetwork : network, by);
     let found = first;
-    if (network === "mainnet" && first.kind === "empty_account") {
+    if (!pinned && network === "mainnet" && first.kind === "empty_account") {
       const devnet = await inspectOn(address, "devnet", by);
       if (devnet.kind !== "empty_account") found = devnet;
     }
@@ -482,21 +490,33 @@ export function createOnboardingSession(
       AbortSignal.timeout(options.squadsTimeoutMs ?? SQUADS_SEARCH_TIMEOUT_MS),
       ...(options.callerSignal ? [options.callerSignal] : []),
     ]);
-    let found: { squads: MemberSquadSearch["squads"]; complete: boolean };
+    // Kept as each network answers: when the deadline cuts the other one short, what this one found stays.
+    const answered = new Map<SolanaNetwork, MemberSquadSearch>();
+    const summarize = () => {
+      const results = SOLANA_NETWORKS.flatMap((network) => answered.get(network) ?? []);
+      return { squads: results.flatMap((r) => r.squads), complete: results.length === SOLANA_NETWORKS.length && results.every((r) => r.complete) };
+    };
+    let found: ReturnType<typeof summarize>;
     try {
       found = await track(
         { id: "squads:wallet", tool: "find_my_squads", target: shortenAddress(wallet), by },
         async () => {
-          const results = await Promise.all(
-            SOLANA_NETWORKS.map((network) => squads.search(network, wallet, stop).catch(() => ({ squads: [], complete: false }))),
+          await Promise.all(
+            SOLANA_NETWORKS.map((network) =>
+              squads.search(network, wallet, stop).then(
+                (result) => void answered.set(network, result),
+                () => {},
+              ),
+            ),
           );
-          return { squads: results.flatMap((r) => r.squads), complete: results.every((r) => r.complete) };
+          return summarize();
         },
         (r) => describeMemberSquads(r.squads.length, r.complete),
         stop,
       );
     } catch {
-      return { status: "found", wallet, complete: false, squads: [] };
+      // The deadline (or the caller leaving) cut the search short. The caller going away returns nothing; a deadline keeps what was found.
+      found = options.callerSignal?.aborted ? { squads: [], complete: false } : { ...summarize(), complete: false };
     }
     if (found.squads.length === 0) return { status: "found", wallet, complete: found.complete, squads: [] };
 
@@ -602,8 +622,8 @@ export function createOnboardingSession(
     votes: (): ChatVote[] => [...votes],
     /** The rules compiled from this message, in the order the model sent them. */
     proposals: (): CompileResult[] => [...proposals],
-    classify: (): Classification | null => classifyOnboarding({ candidates: subjects(), inspections: [...inspections.values()], own }),
-    undecidedReason: (): UndecidedReason => undecidedReason({ candidates: subjects(), inspections: [...inspections.values()], own }),
+    classify: (): Classification | null => classifyOnboarding({ candidates: subjects(), inspections: [...inspections.values()], own, pinnedNetwork }),
+    undecidedReason: (): UndecidedReason => undecidedReason({ candidates: subjects(), inspections: [...inspections.values()], own, pinnedNetwork }),
     steps: (): OnboardStep[] => [...rows.values()],
   };
 }

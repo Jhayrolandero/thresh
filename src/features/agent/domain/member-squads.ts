@@ -20,6 +20,21 @@ export type ChatSquad = {
   holdings: { status: "ok"; valueUsd: number; coinCount: number } | { status: "devnet" } | { status: "failed" };
 };
 
+/**
+ * Which card: a Squad address can exist on both networks, so a card is its network and multisig
+ * together. "Check this Squad" sends this pair, never the address alone.
+ */
+export type SquadPick = { network: SolanaNetwork; multisig: string };
+
+export function squadKey(squad: SquadPick): string {
+  return `${squad.network}:${squad.multisig}`;
+}
+
+/** The card a key names, or the first card when none does (nothing picked yet). */
+export function pickedSquad<T extends SquadPick>(squads: readonly T[], key: string | null): T | null {
+  return squads.find((s) => squadKey(s) === key) ?? squads[0] ?? null;
+}
+
 /** What find_my_squads found: nobody logged in, or the Squads (complete false: some reads failed, so some may be missing). */
 export type SquadsOutcome = { status: "login_required" } | { status: "found"; wallet: string; complete: boolean; squads: ChatSquad[] };
 

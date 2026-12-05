@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { runOnboarding } from "@/features/agent/application/onboarding-agent";
-import type { OnboardingDeps, SquadsChatDeps } from "@/features/agent/application/onboarding-session";
+import { createOnboardingSession, type OnboardingDeps, type SquadsChatDeps } from "@/features/agent/application/onboarding-session";
 import { SQUADS_FOUND_LINE, SQUADS_LOGIN_LINE, SQUADS_UNKNOWN_LINE } from "@/features/agent/domain/member-squads";
 import type { MemberSquad } from "@/features/treasury/data/solana/member-squads";
 import { deriveSquadsVault } from "@/features/treasury/data/solana/squads";
@@ -111,5 +111,45 @@ describe("find my Squads (runOnboarding with a scripted model)", () => {
     const run = await runOnboarding({ text: "show me my squads", deps: d, model: () => failingModel() });
     expect(run.agent).toBe("offline");
     expect(run.squads).toMatchObject({ status: "found", squads: [{ multisig: DEVNET_SQUAD.multisig }] });
+  });
+});
+
+describe("a search that times out on one network keeps the other network's Squads", () => {
+  /** A devnet read that never answers and ignores its signal, like a hung public RPC. */
+  const hungDevnet: SquadsChatDeps = {
+    ...byNetwork({ mainnet: [MAINNET_SQUAD] }),
+    search: (network) => (network === "devnet" ? new Promise(() => {}) : Promise.resolve({ squads: [MAINNET_SQUAD], complete: true })),
+  };
+
+  it("returns mainnet's Squads with complete: false when devnet runs out of time", async () => {
+    const session = createOnboardingSession({ latest: "find my squads" }, deps(WALLET, hungDevnet), undefined, undefined, undefined, { squadsTimeoutMs: 50 });
+    session.findMySquads("agent");
+    const outcome = await session.squadsOutcome();
+    expect(outcome).toMatchObject({ status: "found", complete: false, squads: [{ multisig: MAINNET_SQUAD.multisig, network: "mainnet" }] });
+  });
+
+  it("a search that rejects on one network keeps the other's too", async () => {
+    const failing: SquadsChatDeps = {
+      ...hungDevnet,
+      search: (network) => (network === "devnet" ? Promise.reject(new Error("rpc down")) : Promise.resolve({ squads: [MAINNET_SQUAD], complete: true })),
+    };
+    const session = createOnboardingSession({ latest: "find my squads" }, deps(WALLET, failing));
+    session.findMySquads("agent");
+    expect(await session.squadsOutcome()).toMatchObject({ status: "found", complete: false, squads: [{ network: "mainnet" }] });
+  });
+
+  it("nothing found before the time ran out is still an incomplete, empty result", async () => {
+    const none: SquadsChatDeps = { ...hungDevnet, search: () => new Promise(() => {}) };
+    const session = createOnboardingSession({ latest: "find my squads" }, deps(WALLET, none), undefined, undefined, undefined, { squadsTimeoutMs: 30 });
+    session.findMySquads("agent");
+    expect(await session.squadsOutcome()).toEqual({ status: "found", wallet: WALLET, complete: false, squads: [] });
+  });
+
+  it("the caller going away may return nothing", async () => {
+    const caller = new AbortController();
+    const session = createOnboardingSession({ latest: "find my squads" }, deps(WALLET, hungDevnet), undefined, undefined, undefined, { callerSignal: caller.signal });
+    session.findMySquads("agent");
+    caller.abort();
+    expect(await session.squadsOutcome()).toEqual({ status: "found", wallet: WALLET, complete: false, squads: [] });
   });
 });

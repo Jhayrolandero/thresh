@@ -17,6 +17,8 @@ import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { findMemberSquads } from "@/features/treasury/data/solana/member-squads";
 
+import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
+
 import { readThreshWalletAddresses } from "../data/thresh-wallets";
 import { getModel } from "../application/get-model";
 import { runOnboarding } from "../application/onboarding-agent";
@@ -35,6 +37,8 @@ const requestBody = z.object({
       }),
     )
     .min(1),
+  /** The network of the Squad card the message came from ("Check this Squad"); typed addresses leave it out. */
+  network: z.enum(SOLANA_NETWORKS).optional(),
 });
 
 export type OnboardHandlerDeps = {
@@ -69,6 +73,7 @@ export function createOnboardHandler({ deps, model, suggest, wallet: walletOf, a
           text: chat.text,
           history: chat.history,
           deps: deps(wallet),
+          network: chat.network,
           model,
           abortSignal: request.signal,
           onStep: (step) => writer.write({ type: "data-step", id: step.id, data: step }),
@@ -119,7 +124,9 @@ async function readChat(request: Request) {
     return null;
   }
   const parsed = requestBody.safeParse(body);
-  return parsed.success ? sanitizeChat(parsed.data.messages) : null;
+  if (!parsed.success) return null;
+  const chat = sanitizeChat(parsed.data.messages);
+  return chat && { ...chat, network: parsed.data.network };
 }
 
 /**

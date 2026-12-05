@@ -16,6 +16,7 @@ import { readSessionSecret } from "../data/auth-env";
 import { openSession } from "../data/session-token";
 import { EDIT_CHECK_FAILED_LINE, EDIT_REFUSED_LINE, type EditableTreasury } from "../domain/edit-rights";
 import { SESSION_COOKIE, type Session } from "../domain/login";
+import { checkEditAccess, type EditAccess } from "./edit-access";
 import { createEditRights, type EditOptions } from "./edit-rights";
 import { watchOwner, type WatchOwner } from "./watch-owner";
 
@@ -98,16 +99,23 @@ export async function canEditWatched(wallet: string | null, treasury: EditableTr
 }
 
 /**
- * For one treasury's page: whether to show edit controls, and whether the chain could not be read
- * (then the page says so instead of telling a member to log in with a member wallet).
+ * For one treasury's page (and its heading): whether to show edit controls, and whether the chain
+ * could not be read. Traces a vault with no stored link, the same answer as the actions give, and
+ * saves the Squad link that check verifies on chain (see checkEditAccess) so lists pick it up.
  */
-export async function editAccess(wallet: string | null, treasury: EditableTreasury, options?: EditOptions): Promise<{ canEdit: boolean; checkFailed: boolean }> {
-  if (!wallet) return { canEdit: false, checkFailed: false };
-  try {
-    return { canEdit: await editRights.canEdit(wallet, treasury, options), checkFailed: false };
-  } catch {
-    return { canEdit: false, checkFailed: true };
-  }
+export async function editAccess(wallet: string | null, treasury: EditableTreasury, options?: EditOptions): Promise<EditAccess> {
+  return checkEditAccess(
+    {
+      canEdit: editRights.canEdit,
+      verifiedOwner: (row) => resolveWatchOwner(row, null),
+      saveLink: async (row, multisig) => {
+        await new TreasuryRepository(createServerDb()).linkVault(row.address, row.network, multisig);
+      },
+    },
+    wallet,
+    treasury,
+    options,
+  );
 }
 
 /**
