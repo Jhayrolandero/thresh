@@ -1,7 +1,6 @@
 import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import type { TreasuryTarget } from "@/features/rules/application/manage-rules";
 import { treasuryLabel } from "@/features/treasury/domain/treasury-label";
-import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import type { TelegramRepository } from "../data/telegram-repository";
 import {
@@ -18,19 +17,22 @@ import {
   pickedTreasuryLine,
   treasuryHeading,
 } from "../domain/copy";
-import { EXPIRED_TEXT, cancelledText, failedText, parseCallbackData, parseTreasuryChoiceData, savedText, type PendingAction } from "../domain/pending-action";
-import { senderLabel, type IncomingCallback, type IncomingMessage } from "../domain/telegram-message";
+import { EXPIRED_TEXT, cancelledText, failedText, parseCallbackData, savedText, type PendingAction } from "../domain/pending-action";
+import { senderLabel, type IncomingCallback } from "../domain/telegram-message";
+import { choicePage, parseMoreData, parsePickData, type TreasuryChoiceRequest } from "../domain/treasury-choice";
 import { ActionFailedError } from "./execute-action";
+import { groupTreasuries } from "./group-treasuries";
 import type { TelegramApi } from "./handle-message";
+import { CHOOSE_TREASURY_LINE } from "../domain/copy";
 
 export type CallbackHandlerDeps = {
   api: TelegramApi;
-  telegram: Pick<TelegramRepository, "listByChat" | "getAction" | "claimAction" | "finishAction" | "expireAction">;
+  telegram: Pick<TelegramRepository, "listByChat" | "getChoice" | "claimChoice" | "getAction" | "claimAction" | "finishAction" | "expireAction">;
   treasuries: Pick<TreasuryRepository, "getById">;
   /** Makes the confirmed change (done by the Telegram user who tapped Save); throws ActionFailedError with a reason safe to show. */
   execute: (target: TreasuryTarget, action: PendingAction["action"], by: number) => Promise<string>;
-  /** Continues a member's question for the treasury a "Which treasury?" button picked (the message handler's resume). */
-  resume?: (request: IncomingMessage, treasuryId: string) => Promise<void>;
+  /** Continues a member's kept question for the treasury a "Which treasury?" button picked (the message handler's resume). */
+  resume?: (choice: TreasuryChoiceRequest, treasuryId: string) => Promise<void>;
   now: () => number;
   /** Where Save's work runs (see MessageHandlerDeps.background): a vote can take a while, the tap is answered first. */
   background?: (work: Promise<void>) => void;
@@ -105,23 +107,60 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     await edit(action.chatId, messageId, headed(heading, savedText(senderLabel(callback.from), detail)));
   }
 
-  /** A "Which treasury?" button: its message becomes "Asking about X." and the member's question continues for X. */
-  async function pickTreasury(treasuryId: string, callback: IncomingCallback) {
-    const { request } = callback;
-    const { resume } = deps;
-    // The question is read back from the message the button answers; when that is gone there is nothing to continue.
-    if (!request || !resume) return void (await answer(callback.id, REQUEST_GONE_LINE, true));
-    const links = await deps.telegram.listByChat(callback.chatId);
-    const treasury: WatchedTreasury | null = links.some((l) => l.treasuryId === treasuryId) ? await deps.treasuries.getById(treasuryId) : null;
+  /**
+   * The kept question behind a "Which treasury?" button, when it can still be used: it belongs to this
+   * group, has not run out (10 minutes) and has not been picked. Says why not to the tapper, and returns null.
+   */
+  async function usableChoice(choiceId: string, callback: IncomingCallback): Promise<TreasuryChoiceRequest | null> {
+    const choice = await deps.telegram.getChoice(choiceId);
+    // A button belongs to the group it was sent in; a missing, swept or expired one can't be continued.
+    if (!choice || choice.chatId !== callback.chatId || choice.expiresAt <= new Date(deps.now())) {
+      await answer(callback.id, REQUEST_GONE_LINE, true);
+      return null;
+    }
+    if (choice.status !== "pending") {
+      await answer(callback.id, HANDLED_LINE);
+      return null;
+    }
+    return choice;
+  }
+
+  /** A treasury button: its message becomes "Asking about X." and the member's kept question continues for X. */
+  async function pickTreasury(pick: { choiceId: string; position: number }, callback: IncomingCallback) {
+    if (!deps.resume) return void (await answer(callback.id, REQUEST_GONE_LINE, true));
+    const choice = await usableChoice(pick.choiceId, callback);
+    if (!choice) return;
+    const treasuryId = choice.treasuryIds[pick.position];
+    const group = await groupTreasuries(deps.telegram, deps.treasuries, callback.chatId);
+    const treasury = group.find((t) => t.id === treasuryId);
     if (!treasury) return void (await answer(callback.id, UNLINKED_TAP_LINE, true));
+    // One statement decides: two fast taps give one answer.
+    const claimed = await deps.telegram.claimChoice(choice.id, new Date(deps.now()));
+    if (!claimed) return void (await answer(callback.id, HANDLED_LINE));
     await answer(callback.id);
     await edit(callback.chatId, callback.messageId, pickedTreasuryLine(treasuryLabel(treasury)));
-    await resume(request, treasury.id);
+    await deps.resume(claimed, treasury.id);
+  }
+
+  /** "More…": the next page of treasury buttons, on the same message. Picks nothing, so it claims nothing. */
+  async function showMore(more: { choiceId: string; offset: number }, callback: IncomingCallback) {
+    const choice = await usableChoice(more.choiceId, callback);
+    if (!choice) return;
+    const group = await groupTreasuries(deps.telegram, deps.treasuries, callback.chatId);
+    const likely = choice.treasuryIds.flatMap((id) => group.find((t) => t.id === id) ?? []);
+    // Positions in the kept list are what buttons carry: a treasury the group dropped since leaves the list short.
+    if (likely.length !== choice.treasuryIds.length || more.offset >= likely.length) return void (await answer(callback.id, UNLINKED_TAP_LINE, true));
+    await answer(callback.id);
+    await deps.api
+      .editChoices(callback.chatId, callback.messageId, CHOOSE_TREASURY_LINE, choicePage(choice.id, likely.map((t) => ({ id: t.id, label: treasuryLabel(t), address: t.address, network: t.network })), more.offset))
+      .catch(() => {});
   }
 
   return async function handleCallback(callback: IncomingCallback): Promise<void> {
-    const picked = parseTreasuryChoiceData(callback.data);
+    const picked = parsePickData(callback.data);
     if (picked) return pickTreasury(picked, callback);
+    const more = parseMoreData(callback.data);
+    if (more) return showMore(more, callback);
     const parsed = parseCallbackData(callback.data);
     if (!parsed) return void (await answer(callback.id));
     const action = await deps.telegram.getAction(parsed.id);

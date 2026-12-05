@@ -689,6 +689,7 @@ async function groupTurn(c: GroupCase): Promise<GroupSeen & { reply: string }> {
     sendMessage: async (_chat, text) => void seen.sent.push(text),
     sendWithButtons: async (_chat, text) => (seen.buttons.push(text), 100 + seen.buttons.length),
     sendChoices: async (_chat, _text, options) => (seen.choices.push(options.choices.map((choice) => choice.label)), 200 + seen.choices.length),
+    editChoices: async () => {},
     editMessage: async () => {},
     answerCallback: async () => {},
     isAdmin: async (_chat, userId) => userId === GROUP_ADMIN.id,
@@ -713,6 +714,7 @@ async function groupTurn(c: GroupCase): Promise<GroupSeen & { reply: string }> {
         throw new Error("not used");
       },
       listByChat: async () => followed.map((t) => ({ treasuryId: t.id, chatId: GROUP_CHAT, chatTitle: "Eval group", linkedAt: new Date() })),
+      createChoice: async (input) => ({ id: "44444444-4444-4444-8444-444444444444", ...input, replyTo: input.replyTo, treasuryIds: [...input.treasuryIds], status: "pending" as const }),
       createAction: async (input) => {
         seen.stored.push(input.action);
         seen.storedFor.push(input.treasuryId);

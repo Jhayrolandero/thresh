@@ -43,10 +43,11 @@ import { createMessageHandler, type TelegramApi } from "@/features/telegram/appl
 import { TelegramRepository } from "@/features/telegram/data/telegram-repository";
 import { createChatLimiter } from "@/features/telegram/domain/chat-limiter";
 import { CHOOSE_TREASURY_LINE, NOT_ADMIN_LINE, NOT_ADMIN_TAP_LINE } from "@/features/telegram/domain/copy";
-import { ACTION_TTL_MS, EXPIRED_TEXT, treasuryChoiceData } from "@/features/telegram/domain/pending-action";
+import { ACTION_TTL_MS, EXPIRED_TEXT } from "@/features/telegram/domain/pending-action";
+import { parsePickData } from "@/features/telegram/domain/treasury-choice";
 import type { IncomingCallback, IncomingMessage, Sender } from "@/features/telegram/domain/telegram-message";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
-import { linkCodes, telegramActions, telegramLinks } from "@/features/treasury/data/db/schema";
+import { linkCodes, telegramActions, telegramChoices, telegramLinks } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { defaultLabel, treasuryLabel } from "@/features/treasury/domain/treasury-label";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
@@ -109,6 +110,7 @@ function fakeTelegram() {
       buttons.push({ chatId, messageId, text, save: options.save, cancel: options.cancel });
       return messageId;
     },
+    editChoices: async () => {},
     sendChoices: async (chatId, text, options) => {
       const messageId = nextMessageId++;
       choices.push({ chatId, messageId, text, labels: options.choices.map((c) => c.label), data: options.choices.map((c) => c.data) });
@@ -337,8 +339,9 @@ async function multiTreasuryFlow(page: Page, { db, treasuries, telegram, fail }:
 
     console.log("  picking the Squad's treasury leads to Save and Cancel for it, named in the first line");
     const squadButton = asked.data[asked.labels.indexOf(squadName)];
-    if (squadButton !== treasuryChoiceData(squad.id)) fail(`the Squad's button carries "${squadButton}"`);
-    await handleCallback({ id: "pick-1", chatId: MULTI_CHAT.id, messageId: asked.messageId, data: squadButton, from: ADMIN, request: question });
+    if (parsePickData(squadButton)?.position !== 0) fail(`the Squad's button carries "${squadButton}", not the first treasury of the stored list`);
+    // The question is read back from the database (telegram_choices), as Telegram sends nothing but the button.
+    await handleCallback({ id: "pick-1", chatId: MULTI_CHAT.id, messageId: asked.messageId, data: squadButton, from: ADMIN });
     await settle();
     if (fake.edits.at(-1)?.text !== `Asking about ${squadName}.`) fail(`the buttons' message became "${fake.edits.at(-1)?.text ?? "nothing"}"`);
     const proposal = fake.buttons.at(-1);
@@ -361,6 +364,7 @@ async function multiTreasuryFlow(page: Page, { db, treasuries, telegram, fail }:
   } finally {
     for (const treasuryId of [demo.id, squad.id]) for (const rule of await ruleOn(treasuryId)) await rules.remove(treasuryId, rule.id);
     await db.delete(telegramActions).where(eq(telegramActions.chatId, MULTI_CHAT.id));
+    await db.delete(telegramChoices).where(eq(telegramChoices.chatId, MULTI_CHAT.id));
     await telegram.unlink(demo.id);
     await telegram.unlink(squad.id);
     for (const link of previous) if (link) await telegram.link({ treasuryId: link.treasuryId, chatId: link.chatId, chatTitle: link.chatTitle, now: link.linkedAt });

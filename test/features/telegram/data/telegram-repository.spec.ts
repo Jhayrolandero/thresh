@@ -188,4 +188,39 @@ describe("TelegramRepository (in-process Postgres, real migration files)", () =>
       expect(await repo.getAction(id)).toBeNull();
     });
   });
+
+  describe("treasury choices", () => {
+    const ask = (over: Partial<Parameters<typeof repo.createChoice>[0]> = {}) =>
+      repo.createChoice({ chatId: SUPERGROUP, askedBy: 501, messageId: 42, text: "keep 30% in stablecoins", replyTo: { text: "an alert", messageId: 7 }, treasuryIds: [pyth, other], expiresAt: at(10), now: at(0), ...over });
+
+    it("keeps the question, the reply context and the likely treasuries in order", async () => {
+      const made = await ask();
+      expect(made).toMatchObject({ chatId: SUPERGROUP, askedBy: 501, messageId: 42, text: "keep 30% in stablecoins", replyTo: { text: "an alert", messageId: 7 }, treasuryIds: [pyth, other], status: "pending", expiresAt: at(10) });
+      expect(await repo.getChoice(made.id)).toEqual(made);
+      expect(await repo.getChoice("00000000-0000-4000-8000-000000000000")).toBeNull();
+    });
+
+    it("keeps a question with no reply context and no sender", async () => {
+      const made = await ask({ replyTo: null, askedBy: null });
+      expect(await repo.getChoice(made.id)).toMatchObject({ replyTo: null, askedBy: null });
+    });
+
+    it("is claimed once: the first tap wins, later taps and an expired one get nothing", async () => {
+      const made = await ask();
+      const [first, second] = await Promise.all([repo.claimChoice(made.id, at(1)), repo.claimChoice(made.id, at(1))]);
+      expect([first, second].filter(Boolean)).toHaveLength(1);
+      expect((await repo.getChoice(made.id))?.status).toBe("picked");
+      expect(await repo.claimChoice(made.id, at(2))).toBeNull();
+      const late = await ask();
+      expect(await repo.claimChoice(late.id, at(10))).toBeNull();
+    });
+
+    it("sweeps the chat's expired questions when a new one is made, and no other chat's", async () => {
+      const old = await ask({ expiresAt: at(5) });
+      const elsewhere = await ask({ chatId: -77, expiresAt: at(5) });
+      await ask({ now: at(6), expiresAt: at(16) });
+      expect(await repo.getChoice(old.id)).toBeNull();
+      expect(await repo.getChoice(elsewhere.id)).not.toBeNull();
+    });
+  });
 });

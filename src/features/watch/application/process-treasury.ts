@@ -200,7 +200,7 @@ async function post(deps: ProcessDeps, treasury: WatchedTreasury, chatId: number
       { voteUrl, alertsUrl: alertsTabUrl(deps.appBaseUrl, treasury.address, treasury.network), voteWarning: treasury.network === "mainnet" ? MAINNET_VOTE_WARNING : null, heading },
     );
     const messageId = await deps.telegram.post(chatId, text);
-    await deps.alerts.markPosted(alert.id, messageId);
+    await deps.alerts.markPosted(alert.id, messageId, chatId);
     return true;
   } catch {
     await deps.alerts.setStatus(alert.id, afterFailedPost(alert.telegramStatus)).catch(() => undefined);

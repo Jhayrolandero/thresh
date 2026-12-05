@@ -67,6 +67,7 @@ export function fakeApi() {
   const typing: number[] = [];
   const buttons: SentWithButtons[] = [];
   const choices: SentChoices[] = [];
+  const choiceEdits: { chatId: number; messageId: number; text: string; choices: { label: string; data: string }[] }[] = [];
   const edits: { chatId: number; messageId: number; text: string }[] = [];
   const answers: Answered[] = [];
   const state = { admins: new Set([ADMIN.id, OTHER_ADMIN.id]), adminCheckFails: false, nextMessageId: 900 };
@@ -84,6 +85,9 @@ export function fakeApi() {
       choices.push({ chatId, messageId, text, replyToMessageId: options.replyToMessageId, choices: options.choices });
       return messageId;
     },
+    async editChoices(chatId, messageId, text, buttons) {
+      choiceEdits.push({ chatId, messageId, text, choices: buttons });
+    },
     async editMessage(chatId, messageId, text) {
       edits.push({ chatId, messageId, text });
     },
@@ -98,7 +102,7 @@ export function fakeApi() {
       typing.push(chatId);
     },
   };
-  return Object.assign(api, { sent, typing, buttons, choices, edits, answers, state });
+  return Object.assign(api, { sent, typing, buttons, choices, choiceEdits, edits, answers, state });
 }
 
 export const tap = (data: string, from: Sender = ADMIN, over: Partial<IncomingCallback> = {}): IncomingCallback => ({

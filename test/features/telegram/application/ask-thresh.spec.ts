@@ -133,14 +133,14 @@ describe("createAskThresh", () => {
       expect(await ask({ ...BOTH, repliedToTreasuryId: "33333333-3333-4333-8333-333333333333" })).toEqual({ choose: [TREASURY.id, OPS.id] });
     });
 
-    it("offers at most eight buttons", async () => {
-      const many = Array.from({ length: 10 }, (_, i) => ({ ...OPS, id: `00000000-0000-4000-8000-00000000000${i}`.slice(0, 36), label: `T${i}` }));
+    it("offers every likely treasury, however many (the handler pages them)", async () => {
+      const many = Array.from({ length: 20 }, (_, i) => ({ ...OPS, id: `00000000-0000-4000-8000-0000000000${String(i).padStart(2, "0")}`, label: `T${i}` }));
       const { ask } = chooser([]);
       const outcome = await ask({ text: "hi", treasuries: many });
-      expect("choose" in outcome && outcome.choose).toHaveLength(8);
+      expect("choose" in outcome && outcome.choose).toEqual(many.map((m) => m.id));
     });
 
-    it("a treasury's coins go to the model's list when they can be read, and never hold it up when they can't", async () => {
+    it("a treasury's full coin set goes to the model's list when it can be read; when it can't (devnet, a failure, not wired) it is marked unknown", async () => {
       const resolve = vi.fn(async () => [0]);
       const runFn = vi.fn(async () => ({ result: null, agent: "answered" as const, steps: [], ruleProposals: [], reply: "ok" }));
       const mainnet = { ...TREASURY };
@@ -151,8 +151,8 @@ describe("createAskThresh", () => {
         heldCoins: async (t) => (t.address === WALLET ? new Set(["SOL", "USDC"]) : Promise.reject(new Error("down"))),
       });
       await ask({ text: "how much SOL?", treasuries: [mainnet, OPS] });
-      const [call] = resolve.mock.calls[0] as unknown as [{ treasuries: { coins?: string[] }[] }];
-      expect(call.treasuries.map((t) => t.coins)).toEqual([["SOL", "USDC"], undefined]);
+      const [call] = resolve.mock.calls[0] as unknown as [{ treasuries: { coins: string[] | null }[] }];
+      expect(call.treasuries.map((t) => t.coins)).toEqual([["SOL", "USDC"], null]);
     });
   });
 });

@@ -159,9 +159,9 @@ describe("createBot (grammY with a fake Telegram API)", () => {
       expect(sent?.payload).toMatchObject({ text: "Which treasury?", reply_parameters: { message_id: 10 } });
       const keyboard = (sent?.payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard;
       expect(keyboard.map((row) => row.map((b) => b.text))).toEqual([["Studio treasury"], ["Ops Squad"]]);
-      expect(keyboard[1][0].callback_data).toBe(`tc:${second.id}`);
+      expect(keyboard[1][0].callback_data).toMatch(/^tc:[0-9a-f-]{36}:1$/);
 
-      // Telegram sends the tap with the message the buttons answer.
+      // The tap carries no copy of the question: it is read back from the database.
       ambiguous = false;
       calls.length = 0;
       await bot.handleUpdate({
@@ -171,7 +171,7 @@ describe("createBot (grammY with a fake Telegram API)", () => {
           chat_instance: "x",
           from: admin,
           data: keyboard[1][0].callback_data,
-          message: { message_id: 901, date: 0, chat: supergroup, reply_to_message: { message_id: 10, date: 0, chat: supergroup, from: admin, ...question } },
+          message: { message_id: 901, date: 0, chat: supergroup },
         },
       } as never);
       await Promise.all(work.splice(0));

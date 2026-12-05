@@ -14,7 +14,8 @@ import {
   alreadyLinkedManyLine,
   followsManyLine,
 } from "@/features/telegram/domain/copy";
-import { PROPOSAL_FOOTER, proposalText, treasuryChoiceData } from "@/features/telegram/domain/pending-action";
+import { PROPOSAL_FOOTER, proposalText } from "@/features/telegram/domain/pending-action";
+import { CHOICE_TTL_MS, MORE_LABEL } from "@/features/telegram/domain/treasury-choice";
 import type { IncomingMessage } from "@/features/telegram/domain/telegram-message";
 
 import { ADMIN, BOT, HOOK_TIMEOUT_MS, MEMBER, T0, WALLET, fakeApi, mention, proposes, says, stableRuleAction, tap, testDatabase } from "./fakes";
@@ -30,7 +31,7 @@ describe("a group that follows several treasuries (real repositories, fake Teleg
   let api: ReturnType<typeof fakeApi>;
   let ask: ReturnType<typeof vi.fn<AskThresh>>;
   let record: ReturnType<typeof vi.fn<RecordActivity>>;
-  let treasuryOfPost: ReturnType<typeof vi.fn<(messageId: number, ids: readonly string[]) => Promise<string | null>>>;
+  let treasuryOfPost: ReturnType<typeof vi.fn<(chatId: number, messageId: number, ids: readonly string[]) => Promise<string | null>>>;
   let work: Promise<void>[];
   let handle: ReturnType<typeof createMessageHandler>;
   let handleCallback: ReturnType<typeof createCallbackHandler>;
@@ -116,24 +117,17 @@ describe("a group that follows several treasuries (real repositories, fake Teleg
       expect(api.sent).toEqual([{ chatId: CHAT, text: "[Treasury 3dnr…LTzc]\nIt holds 3 coins.", replyToMessageId: 42 }]);
     });
 
-    it("when Thresh can't tell, shows one button per likely treasury, most likely first, and answers nothing yet", async () => {
+    it("when Thresh can't tell, keeps the question and shows one button per likely treasury, most likely first, and answers nothing yet", async () => {
       ask.mockResolvedValueOnce(choose(ops, jito));
       await handle(original());
       await settle();
       expect(api.sent).toEqual([]);
       expect(api.buttons).toEqual([]);
-      expect(api.choices).toEqual([
-        {
-          chatId: CHAT,
-          messageId: expect.any(Number),
-          text: CHOOSE_TREASURY_LINE,
-          replyToMessageId: 42,
-          choices: [
-            { label: "Treasury 3dnr…LTzc", data: treasuryChoiceData(ops) },
-            { label: "Jito Foundation", data: treasuryChoiceData(jito) },
-          ],
-        },
-      ]);
+      const [shown] = api.choices;
+      expect(shown).toMatchObject({ chatId: CHAT, text: CHOOSE_TREASURY_LINE, replyToMessageId: 42 });
+      expect(shown.choices.map((c) => c.label)).toEqual(["Treasury 3dnr…LTzc", "Jito Foundation"]);
+      // Every button's data fits Telegram's 64 bytes.
+      for (const c of shown.choices) expect(Buffer.byteLength(c.data)).toBeLessThanOrEqual(64);
     });
 
     it("two treasuries with the same name get their short address on the buttons", async () => {
@@ -148,7 +142,7 @@ describe("a group that follows several treasuries (real repositories, fake Teleg
       treasuryOfPost.mockResolvedValueOnce(jito);
       await handle(mention("what does this mean?", { replyTo: { fromUserId: BOT.id, messageId: 77, text: "[Jito Foundation]\nA payment went out." } }));
       await settle();
-      expect(treasuryOfPost).toHaveBeenCalledWith(77, [jito, ops]);
+      expect(treasuryOfPost).toHaveBeenCalledWith(CHAT, 77, [jito, ops]);
       expect(ask.mock.calls[0][0]).toMatchObject({ repliedTo: "[Jito Foundation]\nA payment went out.", repliedToTreasuryId: jito });
     });
 
@@ -168,19 +162,22 @@ describe("a group that follows several treasuries (real repositories, fake Teleg
   });
 
   describe("picking a treasury", () => {
-    async function ambiguous(from = ADMIN) {
+    async function ambiguous(over: Partial<IncomingMessage> = {}) {
       ask.mockResolvedValueOnce(choose(ops, jito));
-      await handle(original({ from }));
+      await handle(original(over));
       await settle();
       return api.choices[0];
     }
-    const pick = (treasuryId: string, over: Partial<Parameters<typeof tap>[2]> = {}) =>
-      tap(treasuryChoiceData(treasuryId), ADMIN, { messageId: api.choices[0]?.messageId, request: original(), ...over });
+    /** A tap on the button with this label, on the "Which treasury?" message. */
+    const pick = (label: string, over: Partial<Parameters<typeof tap>[2]> = {}, from = ADMIN) =>
+      tap(api.choices[0].choices.find((c) => c.label === label)?.data ?? "missing", from, { messageId: api.choices[0].messageId, ...over });
+    const JITO = "Jito Foundation";
+    const OPS = "Treasury 3dnr…LTzc";
 
     it("continues the same question for the picked treasury, then Save changes that treasury only", async () => {
       await ambiguous();
       ask.mockImplementationOnce(async (q) => answerFor(proposes(stableRuleAction()), q.treasuries[0].id));
-      await handleCallback(pick(jito));
+      await handleCallback(pick(JITO));
       await settle();
 
       expect(api.edits[0]).toEqual({ chatId: CHAT, messageId: api.choices[0].messageId, text: "Asking about Jito Foundation." });
@@ -198,10 +195,25 @@ describe("a group that follows several treasuries (real repositories, fake Teleg
       expect(record).toHaveBeenCalledWith(expect.objectContaining({ action: "rule_add", treasury: { address: WALLET, network: "devnet" } }));
     });
 
+    it("keeps the context the question was asked in: the bot message it replied to", async () => {
+      await ambiguous({ replyTo: { fromUserId: BOT.id, messageId: 77, text: "Earlier answer about both." } });
+      await handleCallback(pick(OPS));
+      await settle();
+      expect(ask.mock.calls[1][0]).toMatchObject({ text: "keep 30% in stablecoins", repliedTo: "Earlier answer about both.", treasuries: [{ id: ops }] });
+    });
+
+    it("two fast taps give one answer", async () => {
+      await ambiguous();
+      await Promise.all([handleCallback(pick(JITO)), handleCallback(pick(OPS, { id: "second-tap" }))]);
+      await settle();
+      expect(ask).toHaveBeenCalledTimes(2);
+      expect(api.answers.map((a) => a.text)).toContain("Already handled.");
+    });
+
     it("Cancel and a failed Save name their treasury too", async () => {
       await ambiguous();
       ask.mockImplementationOnce(async (q) => answerFor(proposes({ kind: "rename", label: "Ops Squad" }), q.treasuries[0].id));
-      await handleCallback(pick(ops));
+      await handleCallback(pick(OPS));
       await settle();
       await handleCallback(tap(api.buttons[0].cancel, ADMIN, { messageId: api.buttons[0].messageId }));
       expect(api.edits.at(-1)?.text).toBe("[Treasury 3dnr…LTzc]\nCancelled by @maya");
@@ -210,43 +222,95 @@ describe("a group that follows several treasuries (real repositories, fake Teleg
     it("an answer (not a change) after the pick names the treasury", async () => {
       await ambiguous();
       ask.mockImplementationOnce(async (q) => answerFor(says("It holds 3 coins."), q.treasuries[0].id));
-      await handleCallback(pick(ops));
+      await handleCallback(pick(OPS));
       await settle();
       expect(api.sent).toEqual([{ chatId: CHAT, text: "[Treasury 3dnr…LTzc]\nIt holds 3 coins.", replyToMessageId: 42 }]);
     });
 
-    it("the member's own admin status still decides: a non-admin's request is refused after the pick", async () => {
-      await ambiguous(MEMBER);
+    it("anyone may tap, but the original asker's admin status decides: a non-admin's request is refused after the pick", async () => {
+      await ambiguous({ from: MEMBER });
       ask.mockImplementationOnce(async (q) => answerFor(proposes(stableRuleAction()), q.treasuries[0].id));
-      await handleCallback(pick(jito, { request: original({ from: MEMBER }) }));
+      await handleCallback(pick(JITO, {}, ADMIN));
       await settle();
       expect(api.sent.at(-1)?.text).toBe(NOT_ADMIN_LINE);
       expect(api.buttons).toEqual([]);
     });
 
-    it("a tap when the question is gone says so and does nothing", async () => {
+    it("a member who is not an admin may tap, and an admin's question still gets its proposal", async () => {
       await ambiguous();
-      await handleCallback(pick(jito, { request: undefined }));
+      ask.mockImplementationOnce(async (q) => answerFor(proposes(stableRuleAction()), q.treasuries[0].id));
+      await handleCallback(pick(JITO, {}, MEMBER));
+      await settle();
+      expect(api.buttons).toHaveLength(1);
+    });
+
+    it("after 10 minutes the question is gone: it says so and does nothing", async () => {
+      await ambiguous();
+      clock += CHOICE_TTL_MS;
+      await handleCallback(pick(JITO));
       await settle();
       expect(api.answers.at(-1)).toMatchObject({ text: REQUEST_GONE_LINE, alert: true });
       expect(ask).toHaveBeenCalledTimes(1);
     });
 
-    it("a button for a treasury the group no longer follows does nothing", async () => {
+    it("a button whose question is not stored says so too", async () => {
+      await ambiguous();
+      const data = api.choices[0].choices[0].data.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/, "00000000-0000-4000-8000-000000000000");
+      await handleCallback(tap(data, ADMIN, { messageId: api.choices[0].messageId }));
+      expect(api.answers.at(-1)).toMatchObject({ text: REQUEST_GONE_LINE, alert: true });
+    });
+
+    it("a button for a treasury the group no longer follows does nothing, and leaves the other buttons working", async () => {
       await ambiguous();
       await database.telegram.unlink(jito);
-      await handleCallback(pick(jito));
+      await handleCallback(pick(JITO));
       await settle();
       expect(api.answers.at(-1)).toMatchObject({ text: UNLINKED_TAP_LINE, alert: true });
       expect(ask).toHaveBeenCalledTimes(1);
+      await handleCallback(pick(OPS, { id: "again" }));
+      await settle();
+      expect(ask).toHaveBeenCalledTimes(2);
     });
 
     it("a copied button works only in the group it was sent in", async () => {
       await ambiguous();
-      await handleCallback(pick(jito, { chatId: -42 }));
+      await handleCallback(pick(JITO, { chatId: -42 }));
       await settle();
-      expect(api.answers.at(-1)).toMatchObject({ alert: true });
+      expect(api.answers.at(-1)).toMatchObject({ text: REQUEST_GONE_LINE, alert: true });
       expect(ask).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("many likely treasuries", () => {
+    const extra: string[] = [];
+    beforeEach(async () => {
+      extra.length = 0;
+      for (let i = 0; i < 9; i += 1) {
+        const t = await database.treasuries.watch({ address: `${"B".repeat(40)}${i}Zz`, network: "devnet", kind: "wallet", label: `Fund ${i}` });
+        await database.telegram.link({ treasuryId: t.id, chatId: CHAT, chatTitle: "Studio team", now: new Date(T0 + 2000 + i) });
+        extra.push(t.id);
+      }
+    });
+
+    it("shows every likely treasury: eight and a More… button, then the rest on the same message", async () => {
+      const all = [jito, ops, ...extra];
+      ask.mockResolvedValueOnce(choose(...all));
+      await handle(original());
+      await settle();
+      const first = api.choices[0].choices;
+      expect(first).toHaveLength(9);
+      expect(first.slice(0, 8).map((c) => c.label)).toEqual(["Jito Foundation", "Treasury 3dnr…LTzc", "Fund 0", "Fund 1", "Fund 2", "Fund 3", "Fund 4", "Fund 5"]);
+      expect(first[8].label).toBe(MORE_LABEL);
+
+      await handleCallback(tap(first[8].data, ADMIN, { messageId: api.choices[0].messageId }));
+      expect(api.choiceEdits).toHaveLength(1);
+      expect(api.choiceEdits[0]).toMatchObject({ chatId: CHAT, messageId: api.choices[0].messageId, text: CHOOSE_TREASURY_LINE });
+      expect(api.choiceEdits[0].choices.map((c) => c.label)).toEqual(["Fund 6", "Fund 7", "Fund 8"]);
+      // More… picks nothing: the question is still waiting, and a button of the second page works.
+      ask.mockImplementationOnce(async (q) => answerFor(says("ok"), q.treasuries[0].id));
+      await handleCallback(tap(api.choiceEdits[0].choices[2].data, ADMIN, { messageId: api.choices[0].messageId, id: "p2" }));
+      await settle();
+      expect(ask.mock.calls[1][0].treasuries).toEqual([expect.objectContaining({ id: extra[8], label: "Fund 8" })]);
     });
   });
 });

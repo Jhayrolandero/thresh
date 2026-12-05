@@ -22,16 +22,6 @@ export type PendingAction = {
   expiresAt: Date;
 };
 
-/** "tc:" + a treasury's uuid is 39 bytes. The request itself is read back from the message the button is on. */
-export const treasuryChoiceData = (treasuryId: string): string => `tc:${treasuryId}`;
-
-const TREASURY_CHOICE = /^tc:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
-
-/** The treasury a "Which treasury?" button stands for; null for any other data. */
-export function parseTreasuryChoiceData(data: string): string | null {
-  return TREASURY_CHOICE.exec(data)?.[1] ?? null;
-}
-
 export type ActionChoice = "save" | "cancel";
 
 /** Telegram allows 64 bytes of callback data: "ta:" + a uuid + ":s" is 41. */

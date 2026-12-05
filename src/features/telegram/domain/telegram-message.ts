@@ -31,11 +31,6 @@ export type IncomingCallback = {
   messageId: number;
   data: string;
   from: Sender;
-  /**
-   * The message the bot message with the button answers (the member's original question), as Telegram
-   * delivers it with the tap. Absent when that message is gone. The treasury buttons continue it.
-   */
-  request?: IncomingMessage;
 };
 
 export type BotIdentity = { id: number; username: string };

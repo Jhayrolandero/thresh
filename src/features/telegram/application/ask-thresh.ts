@@ -56,8 +56,6 @@ export type HeldCoins = (treasury: Pick<GroupTreasury, "address" | "network">) =
 /** Which of the listed treasuries a message is about (zero-based, most likely first); see resolveGroupTreasury. */
 export type ResolveTreasury = (input: { text: string; repliedTo?: string; treasuries: readonly GroupTreasuryCandidate[]; signal?: AbortSignal }) => Promise<number[]>;
 
-/** Telegram shows this many buttons; a group with more treasuries is asked about the likeliest. */
-export const MAX_TREASURY_CHOICES = 8;
 /** Reading each treasury's coins for the model's list must not hold up the answer. */
 const COINS_TIMEOUT_MS = 4_000;
 
@@ -94,7 +92,7 @@ export function createAskThresh(deps: {
     }
     if (positions.length === 1) return treasuries[positions[0]];
     const likely = positions.length > 0 ? positions : treasuries.map((_, i) => i);
-    return likely.slice(0, MAX_TREASURY_CHOICES).map((i) => treasuries[i]);
+    return likely.map((i) => treasuries[i]);
   }
 
   return async (question, signal) => {
@@ -145,9 +143,13 @@ async function heldOnly(actions: ProposedAction[], treasury: Pick<GroupTreasury,
 /** A rule that could not be used, with the reason (written by the checker, not the model). */
 const notAdded = (text: string, reason: string) => `Not added: "${text}". ${reason}`;
 
-/** The treasury as the model's list shows it; its coins only when they can be read quickly. */
+/**
+ * The treasury as the model's list shows it, with every coin it holds; or marked unknown (null) when the coins
+ * can't be read in time, can't be read at all (devnet has no holdings), or are not wired: then the model may
+ * not settle which treasury by a coin.
+ */
 async function candidateOf(treasury: GroupTreasury, heldCoins: HeldCoins | undefined): Promise<GroupTreasuryCandidate> {
-  const base = { name: treasury.label, address: treasury.address, network: treasury.network };
+  const base = { name: treasury.label, address: treasury.address, network: treasury.network, coins: null };
   if (!heldCoins || treasury.network !== "mainnet") return base;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
