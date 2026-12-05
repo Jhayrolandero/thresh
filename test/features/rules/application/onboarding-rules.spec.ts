@@ -6,6 +6,7 @@ import { allOf, metric } from "@/features/rules/domain/check";
 import { describeCheck } from "@/features/rules/domain/describe";
 
 import { coin, snapshot } from "../domain/snapshot-builder";
+import { ALL_STABLE, JITO_LIKE, NO_HOLDINGS, SMALL } from "../domain/starter-snapshots";
 
 const PYTH_HEAVY = snapshot({
   coins: [
@@ -33,17 +34,30 @@ describe("buildOnboardRules", () => {
     expect(rules.cards.map((c) => [c.text, c.addedBy, c.result?.status])).toEqual([
       ["No single coin above 40% of the treasury", "thresh", "broken"],
       ["Keep at least 30% in stablecoins", "thresh", "broken"],
-      ["Flag payments to new addresses over $2,500", "thresh", "ok"],
-      ["Tell us when a coin drops 15% in a day", "thresh", "ok"],
+      ["Tell us if PYTH drops 10% in a day", "thresh", "ok"],
+      ["Flag payments to new addresses over $500", "thresh", "ok"],
     ]);
   });
 
-  it("the member's own rules come first, and a starter saying the same is dropped", () => {
-    const drop = allOf(metric({ signal: "coin_change", coin: "any", window: "24h", op: ">", threshold: -15 }));
-    const rules = buildOnboardRules(PYTH_HEAVY, [compiled("we care about any coin dropping 15% in a day", drop)]);
+  it.each([
+    ["Jito-like", JITO_LIKE],
+    ["all-stablecoin", ALL_STABLE],
+    ["small", SMALL],
+    ["no holdings", NO_HOLDINGS],
+    ["PYTH-heavy", PYTH_HEAVY],
+  ])("every starter card compiles (%s treasury)", (_name, s) => {
+    const rules = buildOnboardRules(s, []);
     if (rules.status !== "ok") throw new Error("expected ok");
-    expect(rules.cards[0]).toMatchObject({ key: "message-0", addedBy: "you", fromMessage: true, check: drop, families: ["Price"] });
-    expect(rules.cards.map((c) => c.text)).not.toContain("Tell us when a coin drops 15% in a day");
+    expect(rules.cards.length).toBeGreaterThan(0);
+    for (const card of rules.cards) expect(card).toMatchObject({ addedBy: "thresh", check: expect.anything(), reason: null });
+  });
+
+  it("the member's own rules come first, and a starter saying the same is dropped", () => {
+    const cap = allOf(metric({ signal: "coin_share", coin: "any", op: "<=", threshold: 40 }));
+    const rules = buildOnboardRules(PYTH_HEAVY, [compiled("no coin above 40% please", cap)]);
+    if (rules.status !== "ok") throw new Error("expected ok");
+    expect(rules.cards[0]).toMatchObject({ key: "message-0", addedBy: "you", fromMessage: true, check: cap, families: ["Mix"] });
+    expect(rules.cards.map((c) => c.text)).not.toContain("No single coin above 40% of the treasury");
     expect(rules.cards).toHaveLength(4);
   });
 
