@@ -33,6 +33,28 @@ describe("readAiEnv", () => {
     expect(config.roles.fast).toEqual({ providerId: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" });
   });
 
+  it("has no fallback without an OpenRouter key", () => {
+    expect(readAiEnv({}).fallbacks).toEqual({});
+    expect(readAiEnv({ OPENAI_API_KEY: "o" }).fallbacks).toEqual({});
+  });
+
+  it("defaults both roles' fallback to the OpenRouter model once OPENROUTER_API_KEY is set", () => {
+    const { fallbacks } = readAiEnv({ OPENROUTER_API_KEY: "r" });
+    const ref = { providerId: "openrouter", modelId: "deepseek/deepseek-v4.1-flash-1017" };
+    expect(fallbacks).toEqual({ agent: ref, fast: ref });
+  });
+
+  it("reads AI_FALLBACK_* overrides, and an explicit one counts without the OpenRouter key", () => {
+    const withKey = readAiEnv({ OPENROUTER_API_KEY: "r", AI_FALLBACK_FAST: "openrouter:other/model" });
+    expect(withKey.fallbacks.fast).toEqual({ providerId: "openrouter", modelId: "other/model" });
+    const explicitOnly = readAiEnv({ AI_FALLBACK_AGENT: "openai:gpt-6" });
+    expect(explicitOnly.fallbacks).toEqual({ agent: { providerId: "openai", modelId: "gpt-6" } });
+  });
+
+  it("throws naming the env var for a malformed fallback", () => {
+    expect(() => readAiEnv({ AI_FALLBACK_FAST: "no-colon" })).toThrow(/AI_FALLBACK_FAST is malformed/);
+  });
+
   it("reads role overrides", () => {
     const config = readAiEnv({ AI_MODEL_AGENT: "anthropic:claude-x", AI_MODEL_FAST: "openai:gpt-6-mini" });
     expect(config.roles.agent).toEqual({ providerId: "anthropic", modelId: "claude-x" });

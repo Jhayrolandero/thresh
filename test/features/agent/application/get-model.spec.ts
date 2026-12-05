@@ -25,6 +25,37 @@ describe("createModelResolver", () => {
     expect(String((agent as { provider: string }).provider)).toContain("openai");
   });
 
+  it("returns the plain primary model (no wrapper) when there is no fallback", () => {
+    const resolve = createModelResolver(readAiEnv({ AI_PROXY_BASE_URL: FAKE_URL, AI_PROXY_API_KEY: FAKE_KEY }));
+    expect(String((resolve("fast") as { provider: string }).provider)).toContain("cliproxyapi");
+  });
+
+  it("wraps the primary with the OpenRouter fallback when OPENROUTER_API_KEY is set", async () => {
+    const lines: string[] = [];
+    const resolve = createModelResolver(
+      readAiEnv({ AI_PROXY_BASE_URL: FAKE_URL, AI_PROXY_API_KEY: FAKE_KEY, OPENROUTER_API_KEY: FAKE_KEY }),
+      (line) => lines.push(line),
+    );
+    const model = resolve("fast");
+    // Still the primary's identity, so callers and logs see no change.
+    expect(model).toMatchObject({ modelId: "gpt-6-luna" });
+    expect(String((model as { provider: string }).provider)).toContain("cliproxyapi");
+  });
+
+  it("does not wrap when the primary is already the fallback model", () => {
+    const resolve = createModelResolver(
+      readAiEnv({ OPENROUTER_API_KEY: FAKE_KEY, AI_MODEL_FAST: "openrouter:deepseek/deepseek-v4.1-flash-1017" }),
+    );
+    expect(resolve("fast")).toMatchObject({ modelId: "deepseek/deepseek-v4.1-flash-1017" });
+  });
+
+  it("throws naming AI_FALLBACK_* when an explicit fallback provider is not registered", () => {
+    const resolve = createModelResolver(
+      readAiEnv({ AI_PROXY_BASE_URL: FAKE_URL, AI_PROXY_API_KEY: FAKE_KEY, AI_FALLBACK_FAST: "anthropic:claude-x" }),
+    );
+    expect(() => resolve("fast")).toThrow(/AI_FALLBACK_FAST.*"anthropic".*ANTHROPIC_API_KEY/);
+  });
+
   it("throws naming the env var and provider id when the provider is not registered", () => {
     const resolve = createModelResolver(
       readAiEnv({ OPENAI_API_KEY: FAKE_KEY, AI_MODEL_AGENT: "anthropic:claude-x" }),

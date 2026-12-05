@@ -29,4 +29,6 @@ export type RegisteredProviders = Partial<ProviderSettings>;
 export type AiConfig = {
   providers: RegisteredProviders;
   roles: Record<ModelRole, ModelRef>;
+  /** Per role, tried only when the primary fails in a way fallback-policy accepts. */
+  fallbacks: Partial<Record<ModelRole, ModelRef>>;
 };

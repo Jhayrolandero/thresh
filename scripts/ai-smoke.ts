@@ -30,13 +30,15 @@ async function main() {
     console.error("FAIL: the model returned no get_price tool call.");
     process.exit(1);
   }
+  // The model that actually answered (shows OpenRouter after a fallback).
+  console.log(`answered by: ${result.response.modelId}`);
   console.log(`tool call: ${call.toolName} ${JSON.stringify(call.input)}`);
 }
 
 main().catch((error: unknown) => {
   const e = error as { name?: string; statusCode?: number; message?: string };
   // Our own config errors (env var + provider id) are safe to show; SDK errors are not.
-  const ours = /^AI_(MODEL|PROXY)_/.test(e.message ?? "");
+  const ours = /^AI_(MODEL|PROXY|FALLBACK)_/.test(e.message ?? "");
   console.error(
     ours ? `FAIL: ${e.message}` : `FAIL: ${e.name ?? "Error"}${e.statusCode ? ` (status ${e.statusCode})` : ""}`,
   );

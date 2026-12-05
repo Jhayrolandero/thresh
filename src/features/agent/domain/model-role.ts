@@ -16,6 +16,21 @@ export const DEFAULT_ROLE_MODELS: Record<ModelRole, string> = {
   fast: "proxy:gpt-6-luna",
 };
 
+/**
+ * The model a role falls back to when its primary hits a usage limit or is
+ * unreachable. Same "provider:model" format as the primary. Used only when that
+ * provider is registered (the default needs OPENROUTER_API_KEY).
+ */
+export const FALLBACK_ENV_VARS: Record<ModelRole, string> = {
+  agent: "AI_FALLBACK_AGENT",
+  fast: "AI_FALLBACK_FAST",
+};
+
+export const DEFAULT_FALLBACK_MODELS: Record<ModelRole, string> = {
+  agent: "openrouter:deepseek/deepseek-v4.1-flash-1017",
+  fast: "openrouter:deepseek/deepseek-v4.1-flash-1017",
+};
+
 export type ModelRef = { providerId: string; modelId: string };
 
 /**

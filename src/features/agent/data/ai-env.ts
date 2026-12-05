@@ -6,7 +6,9 @@ import {
   type RegisteredProviders,
 } from "../domain/ai-config";
 import {
+  DEFAULT_FALLBACK_MODELS,
   DEFAULT_ROLE_MODELS,
+  FALLBACK_ENV_VARS,
   MODEL_ROLES,
   ROLE_ENV_VARS,
   parseModelRef,
@@ -53,7 +55,23 @@ function readRoles(env: Env): AiConfig["roles"] {
   return Object.fromEntries(entries) as AiConfig["roles"];
 }
 
+/**
+ * An explicit AI_FALLBACK_* always counts (the resolver then insists its provider
+ * is registered). The default counts only when OpenRouter is registered, so with
+ * no OpenRouter key behaviour is exactly as before.
+ */
+function readFallbacks(env: Env, providers: RegisteredProviders): AiConfig["fallbacks"] {
+  const entries = MODEL_ROLES.flatMap((role: ModelRole) => {
+    const envVar = FALLBACK_ENV_VARS[role];
+    const explicit = read(env, envVar);
+    if (!explicit && !providers.openrouter) return [];
+    return [[role, parseModelRef(explicit ?? DEFAULT_FALLBACK_MODELS[role], envVar)] as const];
+  });
+  return Object.fromEntries(entries) as AiConfig["fallbacks"];
+}
+
 /** Reads and validates AI env. Pass a fake env in tests; defaults to process.env. */
 export function readAiEnv(env: Env = process.env): AiConfig {
-  return { providers: readProviders(env), roles: readRoles(env) };
+  const providers = readProviders(env);
+  return { providers, roles: readRoles(env), fallbacks: readFallbacks(env, providers) };
 }
