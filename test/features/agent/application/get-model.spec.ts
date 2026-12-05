@@ -109,12 +109,12 @@ describe("createTargetResolver (what a call uses right now)", () => {
     await expect(targetFor([], { AI_MODEL_AGENT: "openai:gpt-6" })("agent")).rejects.toThrow(/AI_MODEL_AGENT.*"openai".*OPENAI_API_KEY/);
   });
 
-  it("works when the settings table cannot be read (.env decides)", async () => {
+  it("fails the call when the settings were never read: the switch is not silently replaced by .env", async () => {
     const target = createTargetResolver({
       providers,
       envValue: () => "proxy:gpt-6",
-      cache: createModelSettingsCache({ list: async () => { throw new Error("no table"); }, now: Date.now }),
+      cache: createModelSettingsCache({ list: async () => { throw new Error("no table"); }, now: Date.now, firstRetryBackoffMs: 1 }),
     });
-    expect((await target("agent")).ref).toEqual({ providerId: "proxy", modelId: "gpt-6" });
+    await expect(target("agent")).rejects.toThrow("AI model settings unavailable");
   });
 });

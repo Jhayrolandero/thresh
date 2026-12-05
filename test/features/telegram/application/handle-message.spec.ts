@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import type { AskThresh, GroupAnswer } from "@/features/telegram/application/ask-thresh";
 import type { RecordActivity } from "@/features/ops/application/record-activity";
+import { createAnswerProgress } from "@/features/telegram/application/answer-progress";
 import { createMessageHandler } from "@/features/telegram/application/handle-message";
 import {
   ADMIN_CHECK_FAILED_LINE,
@@ -269,6 +270,68 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       await handle(mention("x".repeat(5000)));
       await settle();
       expect(ask.mock.calls[0][0].text).toHaveLength(2000);
+    });
+  });
+
+  describe("progress while a question is answered", () => {
+    let withProgress: ReturnType<typeof createMessageHandler>;
+    beforeEach(async () => {
+      await database.telegram.link({ treasuryId, chatId: CHAT, chatTitle: "Studio team", now: new Date(T0) });
+      withProgress = createMessageHandler({
+        bot: BOT,
+        api,
+        telegram: database.telegram,
+        treasuries: database.treasuries,
+        ask,
+        limiter: createChatLimiter({ now: () => clock }),
+        now: () => clock,
+        background: (w) => work.push(w),
+        progress: createAnswerProgress({ api, now: () => clock, every: () => () => {} }),
+      });
+    });
+
+    it("replies with a placeholder, deletes it, then sends the answer as a new reply", async () => {
+      await withProgress(mention("what do we hold?"));
+      await settle();
+      expect(api.placeholders).toEqual([{ chatId: CHAT, messageId: 900, text: "Thresh is on it…", replyToMessageId: 42 }]);
+      expect(api.deleted).toEqual([{ chatId: CHAT, messageId: 900 }]);
+      expect(api.sent).toEqual([{ chatId: CHAT, text: "It holds 3 coins.", replyToMessageId: 42 }]);
+      expect(api.typing).toEqual([CHAT]);
+    });
+
+    it("shows the agent's current step on the placeholder", async () => {
+      ask.mockImplementation(async (question) => {
+        clock += 2_000;
+        question.onStep?.({ id: "s1", tool: "coin_market", label: "Reading coin prices", status: "running", by: "agent" });
+        return says("BTC is up.");
+      });
+      await withProgress(mention("price of btc?"));
+      await settle();
+      expect(api.edits).toEqual([{ chatId: CHAT, messageId: 900, text: "Reading coin prices…" }]);
+    });
+
+    it("edits the placeholder into the answer when it cannot be deleted", async () => {
+      api.state.deleteFails = true;
+      await withProgress(mention("what do we hold?"));
+      await settle();
+      expect(api.edits).toEqual([{ chatId: CHAT, messageId: 900, text: "It holds 3 coins." }]);
+      expect(api.sent).toEqual([]);
+    });
+
+    it("deletes the placeholder and sends the offline line when the agent fails", async () => {
+      ask.mockRejectedValue(new Error("model down"));
+      await withProgress(mention("what do we hold?"));
+      await settle();
+      expect(api.deleted).toEqual([{ chatId: CHAT, messageId: 900 }]);
+      expect(api.sent).toEqual([{ chatId: CHAT, text: ANSWER_FAILED_LINE, replyToMessageId: 42 }]);
+    });
+
+    it("posts no placeholder for instant replies or messages it ignores", async () => {
+      await withProgress(mention("   "));
+      await withProgress(groupMessage({ text: "lunch at 1?" }));
+      await settle();
+      expect(api.placeholders).toEqual([]);
+      expect(ask).not.toHaveBeenCalled();
     });
   });
 

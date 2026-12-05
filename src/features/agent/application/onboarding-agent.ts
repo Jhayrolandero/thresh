@@ -134,7 +134,7 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
       ({ line: modelLine, calls: modelCalls } = await askModel(input, session, run.signal));
     } catch {
       // Provider down, misconfigured, timed out or aborted: the checks take over.
-      offline = true;
+        offline = true;
     }
 
     const checksMs = Math.min(input.checksTimeoutMs ?? ONBOARDING_CHECKS_TIMEOUT_MS, totalMs - (Date.now() - startedAt));
@@ -220,6 +220,12 @@ const SCOPED_READS: readonly (readonly [ToolName, (s: OnboardingSession) => bool
   ["suggest_rules", (s) => s.canSuggestRules],
 ];
 type ToolName = keyof ReturnType<typeof createOnboardingTools>;
+/**
+ * The answer turn: no tool may be called. toolChoice "none" alone is not enough: some models (DeepSeek through
+ * OpenRouter) call a tool anyway, which the SDK rejects (AI_ToolChoiceViolationError) and the run ends as "offline".
+ * With no active tool there is nothing to call, so the model can only write the answer.
+ */
+const ANSWER_ONLY = { toolChoice: "none", activeTools: [] } as const;
 /** Model calls spent finding and checking an address before the answer. */
 const FORCED_STEPS = 2;
 
@@ -268,14 +274,14 @@ async function askModel(
       if (!session.hasAddresses) {
         if (stepNumber === 0) return { activeTools: [...squadsTools, ...marketTools, ...compileTools] };
         const later = [...(marketTools.length === 0 ? squadsTools : []), ...compileTools];
-        return later.length > 0 ? { activeTools: later } : { toolChoice: "none" };
+        return later.length > 0 ? { activeTools: later } : ANSWER_ONLY;
       }
       // A follow-up about an address from earlier: one optional round of checks (or its rules), then the
       // answer; after list_rules, one optional draft_vote before the answer.
       // A proposing group chat may also compile a rule in its first call, and act on a listed rule in its second.
       if (stepNumber === 0) return { activeTools: [...CHECK_TOOLS, ...listTools, ...renameTools, ...compileTools, ...squadsTools, ...treasuryReads] };
       if (stepNumber === 1 && session.hasListedRules()) return { activeTools: [DRAFT_VOTE_TOOL, ...changeTools] };
-      return { toolChoice: "none" };
+      return ANSWER_ONLY;
     },
     timeout: { totalMs: input.timeoutMs ?? ONBOARDING_TIMEOUT_MS },
     // A dead proxy should fall back in seconds, not after retries.

@@ -71,7 +71,9 @@ export function fakeApi() {
   const choiceEdits: { chatId: number; messageId: number; text: string; choices: { label: string; data: string }[] }[] = [];
   const edits: { chatId: number; messageId: number; text: string; buttons?: readonly UrlButton[] }[] = [];
   const answers: Answered[] = [];
-  const state = { admins: new Set([ADMIN.id, OTHER_ADMIN.id]), adminCheckFails: false, nextMessageId: 900 };
+  const placeholders: { chatId: number; messageId: number; text: string; replyToMessageId: number }[] = [];
+  const deleted: { chatId: number; messageId: number }[] = [];
+  const state = { admins: new Set([ADMIN.id, OTHER_ADMIN.id]), adminCheckFails: false, deleteFails: false, nextMessageId: 900 };
   const api: TelegramApi = {
     async sendMessage(chatId, text, options) {
       sent.push({ chatId, text, replyToMessageId: options?.replyToMessageId });
@@ -102,8 +104,17 @@ export function fakeApi() {
     async sendTyping(chatId) {
       typing.push(chatId);
     },
+    async sendPlaceholder(chatId, text, replyToMessageId) {
+      const messageId = state.nextMessageId++;
+      placeholders.push({ chatId, messageId, text, replyToMessageId });
+      return messageId;
+    },
+    async deleteMessage(chatId, messageId) {
+      if (state.deleteFails) throw new Error("Bad Request: message can't be deleted");
+      deleted.push({ chatId, messageId });
+    },
   };
-  return Object.assign(api, { sent, typing, buttons, choices, choiceEdits, edits, answers, state });
+  return Object.assign(api, { sent, typing, buttons, choices, choiceEdits, edits, answers, placeholders, deleted, state });
 }
 
 export const tap = (data: string, from: Sender = ADMIN, over: Partial<IncomingCallback> = {}): IncomingCallback => ({

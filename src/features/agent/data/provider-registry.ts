@@ -20,7 +20,10 @@ const FACTORIES = {
     createOpenAICompatible({ name: "cliproxyapi", ...settings }),
   openai: (settings) => createOpenAI(settings),
   anthropic: (settings) => createAnthropic(settings),
-  openrouter: (settings) => createOpenRouter(settings),
+  // The AI SDK treats a provider object that does not say "v4" as a v2 one and wraps its (v4) models in a v2-to-v3
+  // adapter that re-wraps the finish reason, so "tool-calls" is never seen and the SDK never runs a tool call.
+  // @openrouter/ai-sdk-provider 3.1.0 builds v4 models but leaves its provider object unmarked.
+  openrouter: (settings) => Object.assign(createOpenRouter(settings), { specificationVersion: "v4" as const }),
 } satisfies ProviderFactories;
 
 /**

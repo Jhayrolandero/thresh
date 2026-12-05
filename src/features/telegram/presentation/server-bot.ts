@@ -18,6 +18,7 @@ import { draftVoteForRule } from "@/features/vote-drafts/application/server-vote
 import { createAskThresh, type HeldCoins } from "../application/ask-thresh";
 import { createCallbackHandler } from "../application/handle-callback";
 import { executeAction } from "../application/execute-action";
+import { createAnswerProgress } from "../application/answer-progress";
 import { createMessageHandler } from "../application/handle-message";
 import { TelegramRepository } from "../data/telegram-repository";
 import { readBotToken, readMiniAppUrl } from "../data/telegram-env";
@@ -54,7 +55,7 @@ export function createServerBot(): Bot {
   const alerts = new AlertRepository(db);
   return createBot(readBotToken(), {
     build: (api, bot) => {
-      const message = createMessageHandler({ bot, api, telegram, treasuries, ask, alerts, limiter, memory, now: Date.now, record: recordActivity });
+      const message = createMessageHandler({ bot, api, telegram, treasuries, ask, alerts, limiter, memory, now: Date.now, record: recordActivity, progress: createAnswerProgress({ api, now: Date.now }) });
       return {
         message,
         callback: createCallbackHandler({

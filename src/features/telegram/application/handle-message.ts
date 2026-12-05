@@ -43,6 +43,7 @@ import {
   type IncomingMessage,
   type Sender,
 } from "../domain/telegram-message";
+import { stepProgressText, type AnswerProgress } from "./answer-progress";
 import { isTreasuryChoice, type AskThresh, type GroupAnswer, type GroupTreasury } from "./ask-thresh";
 import { groupTreasuries } from "./group-treasuries";
 
@@ -62,6 +63,9 @@ export type TelegramApi = {
   /** Whether the user is the group's creator or one of its administrators. Throws when Telegram can't say. */
   isAdmin(chatId: number, userId: number): Promise<boolean>;
   sendTyping(chatId: number): Promise<void>;
+  /** A plain-text reply that will be deleted or edited later; the sent message's id. */
+  sendPlaceholder(chatId: number, text: string, replyToMessageId: number): Promise<number>;
+  deleteMessage(chatId: number, messageId: number): Promise<void>;
 };
 
 export type MessageHandlerDeps = {
@@ -76,6 +80,8 @@ export type MessageHandlerDeps = {
   /** What Thresh remembers of its own conversation in each chat (recent questions and answers), passed to the agent as chat history; absent: every question stands alone. */
   memory?: ChatMemory;
   now: () => number;
+  /** The "Thresh is on it…" message and typing while a question is answered; absent: only one "typing" at the start. */
+  progress?: AnswerProgress;
   /** Notes a group link in the activity log (ops feature); absent: nothing is recorded. */
   record?: RecordActivity;
   /**
@@ -207,8 +213,12 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
 
     background(
       (async () => {
+        const target = { chatId: message.chatId, messageId: message.messageId };
+        const progress = deps.progress;
+        const stopTyping = progress ? progress.typing(message.chatId) : () => {};
         try {
-          await deps.api.sendTyping(message.chatId).catch(() => {});
+          if (progress) await progress.start(target);
+          else await deps.api.sendTyping(message.chatId).catch(() => {});
           const botReply = message.replyTo?.fromUserId === deps.bot.id ? message.replyTo : undefined;
           const outcome = await deps.ask({
             text,
@@ -216,23 +226,36 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
             history: deps.memory?.recall(message.chatId),
             repliedTo: botReply?.text,
             repliedToTreasuryId: await alertTreasury(message.chatId, botReply?.messageId, scope),
+            onStep: progress ? (step) => progress.show(target, stepProgressText(step)) : undefined,
           });
-          if (isTreasuryChoice(outcome)) return await choose(message, text, botReply, scope, outcome.choose);
+          if (isTreasuryChoice(outcome)) {
+            await progress?.dismiss(target);
+            return await choose(message, text, botReply, scope, outcome.choose);
+          }
           const treasury = scope.length === 1 ? scope[0] : scope.find((t) => t.id === outcome.treasuryId);
           if (!treasury) throw new Error("the answer is for a treasury outside the question");
           // A group with one treasury sees nothing added; with several, every answer names its treasury.
           const heading = group.length > 1 ? treasuryHeading(treasuryLabel(treasury)) : null;
           let shown: string | null;
-          if (outcome.changeRequested || outcome.actions.length > 0) shown = await change(message, treasury, outcome, heading);
-          else {
-            shown = headed(heading, outcome.text);
-            await reply(message, shown);
+          if (outcome.changeRequested || outcome.actions.length > 0) {
+            // Proposals come with buttons (or a refusal): the placeholder goes first.
+            await progress?.dismiss(target);
+            shown = await change(message, treasury, outcome, heading);
+          } else {
+            const text = headed(heading, outcome.text);
+            shown = text;
+            if (progress) await progress.deliver(target, text, () => reply(message, text));
+            else await reply(message, text);
           }
           // Only an answered question is remembered, as the group saw it (for a proposal, the proposal's own text).
           if (shown !== null) deps.memory?.remember(message.chatId, { question: text, answer: shown });
         } catch {
-          await reply(message, ANSWER_FAILED_LINE).catch(() => {});
+          const send = () => reply(message, ANSWER_FAILED_LINE);
+          await (progress ? progress.deliver(target, ANSWER_FAILED_LINE, send) : send()).catch(() => {});
         } finally {
+          stopTyping();
+          // Whatever happened above, no placeholder is left behind (a no-op once it was cleared).
+          await progress?.dismiss(target).catch(() => {});
           deps.limiter.finish(message.chatId);
         }
       })(),

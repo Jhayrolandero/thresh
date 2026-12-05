@@ -120,6 +120,8 @@ function fakeTelegram() {
     answerCallback: async (_id, text, options) => void answers.push({ text, alert: options?.alert }),
     isAdmin: async (_chat, userId) => admins.has(userId),
     sendTyping: async () => {},
+    sendPlaceholder: async () => 0,
+    deleteMessage: async () => {},
   };
   return { api, buttons, choices, sent, edits, answers };
 }

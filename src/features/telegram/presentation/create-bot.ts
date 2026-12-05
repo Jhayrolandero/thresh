@@ -89,6 +89,16 @@ function toApi(api: Context["api"]): TelegramApi {
     async sendTyping(chatId) {
       await api.sendChatAction(chatId, "typing");
     },
+    async sendPlaceholder(chatId, text, replyToMessageId) {
+      const sent = await api.sendMessage(chatId, text, {
+        reply_parameters: { message_id: replyToMessageId, allow_sending_without_reply: true },
+        link_preview_options: { is_disabled: true },
+      });
+      return sent.message_id;
+    },
+    async deleteMessage(chatId, messageId) {
+      await api.deleteMessage(chatId, messageId);
+    },
   };
 }
 
