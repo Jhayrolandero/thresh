@@ -16,6 +16,7 @@ import { needsHistory } from "../domain/check";
 import { compileRule, type CompileResult } from "./compile-rule";
 import { createTokenResolver } from "./resolve-swap-token";
 import { buildOnboardRules, type OnboardRules } from "./onboarding-rules";
+import { pickStarterRules } from "./pick-starter-rules";
 import { ruleSnapshotFrom } from "./rule-snapshot";
 import { checkTreasuryRules, getTreasuryRules, type SnapshotLoader, type TreasuryRules } from "./treasury-rules";
 
@@ -68,11 +69,11 @@ export async function brokenRuleCount(treasury: WatchedTreasury): Promise<number
   return checked.rows.filter((r) => r.result?.status === "broken").length;
 }
 
-/** The rule cards after a watchable result: starter rules and the member's own, checked on the treasury's data. */
+/** The rule cards after a watchable result: the member's own, and starter rules the model picks from those fitted to the treasury, checked on its data. */
 export async function suggestRules(target: Target, proposals: readonly CompileResult[]): Promise<OnboardRules> {
   const sources = getCachedSources(target.address, target.network);
   const history = proposals.some((p) => p.status === "compiled" && needsHistory(p.check));
-  const build = ruleSnapshotFrom(sources, { needsHistory: history }).then((snapshot) => buildOnboardRules(snapshot, proposals));
+  const build = ruleSnapshotFrom(sources, { needsHistory: history }).then(async (snapshot) => buildOnboardRules(snapshot, proposals, await pickStarterRules({ snapshot, model: () => getModel("fast") })));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<OnboardRules>((resolve) => {
     timer = setTimeout(() => resolve({ status: "unavailable", reason: "Reading the holdings for rule ideas took too long." }), SUGGEST_TIMEOUT_MS);
