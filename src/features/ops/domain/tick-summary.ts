@@ -1,9 +1,13 @@
-import type { TickSummary } from "@/features/watch/application/run-watch-tick";
+/** What a "Check now" reports (the watch loop's tick summary has this shape, and more). */
+export type TickSummaryInput = {
+  durationMs: number;
+  treasuries: { status: string; alerts: number; posted: number }[];
+};
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** What a "Check now" did, in one line: how many treasuries, how long, what it made, and what went wrong. */
-export function tickSummaryText(summary: TickSummary): string {
+export function tickSummaryText(summary: TickSummaryInput): string {
   const results = summary.treasuries;
   if (results.length === 0) return "No treasury to check.";
   const seconds = Math.max(1, Math.round(summary.durationMs / 1000));

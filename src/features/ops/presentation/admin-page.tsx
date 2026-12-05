@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
 
-import { parseActivityFilter } from "../domain/activity";
+import { parseAdminQuery } from "../domain/admin-query";
 import { requireAdmin } from "../application/server-admin";
 import { ActivitySection } from "./activity-section";
 import { AlertsSection } from "./alerts-section";
@@ -15,13 +15,6 @@ import { UsersSection } from "./users-section";
 import { WatchSection } from "./watch-section";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
-
-const first = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
-
-function parsePage(raw: string | undefined): number {
-  const page = Number(raw);
-  return Number.isInteger(page) && page >= 1 && page <= 10_000 ? page : 1;
-}
 
 function PageHeader() {
   return (
@@ -45,18 +38,16 @@ function PageHeader() {
 async function AdminContent({ searchParams }: { searchParams: SearchParams }) {
   await connection();
   await requireAdmin();
-  const params = await searchParams;
-  const filter = parseActivityFilter(first(params.activity));
-  const page = parsePage(first(params.page));
+  const query = parseAdminQuery(await searchParams);
   return (
     <>
       <PageHeader />
       <div className="flex flex-col gap-9 px-7 pt-7 pb-10">
         <Suspense fallback={<SectionSkeleton title="Users" />}>
-          <UsersSection />
+          <UsersSection query={query} />
         </Suspense>
         <Suspense fallback={<SectionSkeleton title="Recent activity" />}>
-          <ActivitySection filter={filter} page={page} />
+          <ActivitySection query={query} />
         </Suspense>
         <Suspense fallback={<SectionSkeleton title="Watch loop" />}>
           <WatchSection />

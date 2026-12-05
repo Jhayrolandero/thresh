@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, isNotNull, lte, sql } from "drizzle-orm";
+import { and, count, desc, eq, ilike, inArray, isNotNull, lte, sql } from "drizzle-orm";
 
 import {
   activityEvents,
@@ -19,8 +19,6 @@ import { ACTIVITY_FILTERS, ACTIVITY_PAGE_SIZE, EDIT_ACTIONS, LAST_ACTIONS_PER_US
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_MS = 7 * DAY_MS;
-/** The Users table lists this many wallets, most recently seen first. */
-export const USER_LIST_LIMIT = 200;
 /** Each of the lists under a section's counts. */
 const SHORT_LIST_LIMIT = 10;
 const LONG_LIST_LIMIT = 200;
@@ -47,6 +45,7 @@ export type UserRow = {
   telegramGroups: number;
   lastActions: EventRow[];
 };
+export type UsersPage = { rows: UserRow[]; /** How many wallets match the search (not just this page). */ matching: number };
 export type ActivityPage = { rows: EventRow[]; hasMore: boolean };
 export type WatchLoopRow = {
   treasuryId: string;
@@ -64,6 +63,8 @@ export type RetryCandidateRow = { status: TelegramStatus; createdAt: Date; linke
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const inList = (values: readonly string[]) => sql.join(values.map((v) => sql`${v}`), sql`, `);
+/** The search is text to find, not a pattern: % and _ (and the escape character) match themselves. */
+const escapeLike = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
 const num = (column: ReturnType<typeof sql>) => column.mapWith(Number);
 
 /** The operator page's reads: grouped counts and short lists, one statement each (no query per row). */
@@ -82,10 +83,21 @@ export class OpsRepository {
     return { total: users.total, active24h: users.active24h, newThisWeek: users.newThisWeek, treasuriesWatched: watched.n };
   }
 
-  /** The most recently seen wallets with their counts and last actions: four statements in all, however many wallets. */
-  async listUsers(): Promise<UserRow[]> {
-    const users = await this.db.select().from(appUsers).orderBy(desc(appUsers.lastSeenAt)).limit(USER_LIST_LIMIT);
-    if (users.length === 0) return [];
+  /**
+   * One page of the wallets that match the search (a piece of the address, any case; none: everyone),
+   * most recently seen first, with their counts and last actions: five statements in all, however many wallets.
+   */
+  async listUsers({ search, page, pageSize }: { search: string; page: number; pageSize: number }): Promise<UsersPage> {
+    const match = search ? ilike(appUsers.wallet, `%${escapeLike(search)}%`) : undefined;
+    const [{ matching }] = await this.db.select({ matching: count() }).from(appUsers).where(match);
+    const users = await this.db
+      .select()
+      .from(appUsers)
+      .where(match)
+      .orderBy(desc(appUsers.lastSeenAt), appUsers.wallet)
+      .limit(pageSize)
+      .offset((page - 1) * pageSize);
+    if (users.length === 0) return { rows: [], matching };
     const wallets = users.map((u) => u.wallet);
 
     const totals = await this.db
@@ -109,7 +121,7 @@ export class OpsRepository {
     const latestOf = new Map(latestEdits.map((e) => [e.wallet, { label: e.label, address: e.address }]));
 
     const lastActions = await this.lastActionsOf(wallets);
-    return users.map((u) => ({
+    const rows = users.map((u) => ({
       wallet: u.wallet,
       firstSeenAt: u.firstSeenAt,
       lastSeenAt: u.lastSeenAt,
@@ -119,6 +131,7 @@ export class OpsRepository {
       telegramGroups: totalsOf.get(u.wallet)?.groups ?? 0,
       lastActions: lastActions.get(u.wallet) ?? [],
     }));
+    return { rows, matching };
   }
 
   /** The latest few actions of each wallet, newest first, in one windowed statement. */

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ActivityRepository } from "@/features/ops/data/activity-repository";
 import { OpsRepository } from "@/features/ops/data/ops-repository";
 import { ACTIVITY_PAGE_SIZE } from "@/features/ops/domain/activity";
+import { USERS_PAGE_SIZE } from "@/features/ops/domain/admin-query";
 import type { TelegramStatus } from "@/features/watch/domain/alert";
 import { WatchStateRepository } from "@/features/watch/data/watch-state-repository";
 import * as schema from "@/features/treasury/data/db/schema";
@@ -45,6 +46,23 @@ describe("OpsRepository and ActivityRepository (in-process Postgres, real migrat
   }, HOOK_TIMEOUT_MS);
 
   describe("recording", () => {
+    it("a batch is one write: all its events, and the wallet's last seen moves once", async () => {
+      await activity.insert({ action: "login", wallet: MAYA }, ago(60));
+      await activity.insert(
+        [
+          { action: "watch", wallet: MAYA, treasury: { id: pyth } },
+          { action: "rule_add", wallet: MAYA, treasury: { id: pyth }, detail: "Keep 30% in stables" },
+          { action: "rule_add", wallet: MAYA, treasury: { id: pyth }, detail: "Max 40% in one coin" },
+        ],
+        ago(5),
+      );
+      expect((await db.select().from(activityEvents)).map((e) => e.action).sort()).toEqual(["login", "rule_add", "rule_add", "watch"]);
+      const [user] = await db.select().from(appUsers);
+      expect(user.loginCount).toBe(1);
+      expect(user.lastSeenAt).toEqual(ago(5));
+      await expect(activity.insert([], ago(1))).resolves.toBeUndefined();
+    });
+
     it("a login makes the user and each later login counts one more and moves last seen", async () => {
       await activity.insert({ action: "login", wallet: MAYA }, ago(60));
       await activity.insert({ action: "login", wallet: MAYA }, ago(5));
@@ -95,7 +113,9 @@ describe("OpsRepository and ActivityRepository (in-process Postgres, real migrat
       await activity.insert({ action: "watch", wallet: MAYA, treasury: { id: jito } }, ago(60));
       await activity.insert({ action: "login", wallet: SAM }, ago(10));
 
-      const [first, second] = await ops.listUsers();
+      const everyone = await ops.listUsers({ search: "", page: 1, pageSize: USERS_PAGE_SIZE });
+      expect(everyone.matching).toBe(2);
+      const [first, second] = everyone.rows;
       expect(first.wallet).toBe(SAM);
       expect(first).toMatchObject({ loginCount: 1, rulesAdded: 0, telegramGroups: 0, treasuriesEdited: { count: 0, latest: null } });
       expect(second).toMatchObject({ wallet: MAYA, rulesAdded: 2, telegramGroups: 1 });
@@ -103,6 +123,45 @@ describe("OpsRepository and ActivityRepository (in-process Postgres, real migrat
       expect(second.treasuriesEdited.latest?.address).toBe(JITO);
       expect(second.lastActions.map((a) => a.action)).toEqual(["watch", "telegram_link", "rename", "rule_add", "rule_add"]); // 5 of 6, newest first
       expect(second.lastActions[2].treasury?.address).toBe(JITO);
+    });
+  });
+
+  describe("users: search and pages are done in SQL", () => {
+    const wallet = (n: number) => `W${String(n).padStart(3, "0")}${"k".repeat(38)}`;
+
+    it("finds a wallet that is beyond the first page, in any case, by a piece of its address", async () => {
+      const total = USERS_PAGE_SIZE + 20;
+      // wallet(0) is the oldest seen, so it is on the last page of the unfiltered list
+      for (let i = 0; i < total; i += 1) await activity.insert({ action: "login", wallet: wallet(i) }, new Date(NOW - (total - i) * 60_000));
+
+      const firstPage = await ops.listUsers({ search: "", page: 1, pageSize: USERS_PAGE_SIZE });
+      expect(firstPage.rows).toHaveLength(USERS_PAGE_SIZE);
+      expect(firstPage.matching).toBe(total);
+      expect(firstPage.rows.map((u) => u.wallet)).not.toContain(wallet(0));
+
+      const found = await ops.listUsers({ search: "w000", page: 1, pageSize: USERS_PAGE_SIZE });
+      expect(found.matching).toBe(1);
+      expect(found.rows.map((u) => u.wallet)).toEqual([wallet(0)]);
+      expect(found.rows[0].lastActions.map((a) => a.action)).toEqual(["login"]);
+    });
+
+    it("pages the matches newest seen first, and the tiles still count everyone", async () => {
+      const total = USERS_PAGE_SIZE + 20;
+      for (let i = 0; i < total; i += 1) await activity.insert({ action: "login", wallet: wallet(i) }, new Date(NOW - (total - i) * 60_000));
+      const second = await ops.listUsers({ search: "", page: 2, pageSize: USERS_PAGE_SIZE });
+      expect(second.rows).toHaveLength(20);
+      expect(second.rows[0].wallet).toBe(wallet(19));
+      expect((await ops.listUsers({ search: "", page: 3, pageSize: USERS_PAGE_SIZE })).rows).toEqual([]);
+      expect((await ops.userTiles(NOW)).total).toBe(total);
+      expect((await ops.listUsers({ search: "kkkk", page: 1, pageSize: 10 })).matching).toBe(total);
+    });
+
+    it("takes the search as text: % and _ match themselves, nothing else", async () => {
+      await activity.insert({ action: "login", wallet: MAYA }, ago(1));
+      await activity.insert({ action: "login", wallet: SAM }, ago(2));
+      for (const search of ["%", "_", "\\", "H4kP%", "%v9Xe"]) {
+        expect(await ops.listUsers({ search, page: 1, pageSize: USERS_PAGE_SIZE })).toEqual({ rows: [], matching: 0 });
+      }
     });
   });
 

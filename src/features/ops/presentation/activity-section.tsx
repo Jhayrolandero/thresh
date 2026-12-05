@@ -3,22 +3,16 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 
 import { loadActivity, type ActivityData } from "../application/admin-data";
-import { ACTIVITY_FILTERS, type ActivityFilterId } from "../domain/activity";
+import { ACTIVITY_FILTERS } from "../domain/activity";
+import { adminHref, type AdminQuery } from "../domain/admin-query";
 import { SectionShell, Unreadable, ROW_BUTTON } from "./parts";
 
 const TITLE = "Recent activity";
 const DESCRIPTION = "Newest first.";
 
-const hrefOf = (filter: ActivityFilterId, page: number) => {
-  const query = new URLSearchParams();
-  if (filter !== "all") query.set("activity", filter);
-  if (page > 1) query.set("page", String(page));
-  const text = query.toString();
-  return `/admin${text ? `?${text}` : ""}`;
-};
-
 /** The feed with its All / Logins / Rules / Votes / Telegram filters; the filter and page live in the URL, so a view can be shared. */
-export async function ActivitySection({ filter, page }: { filter: ActivityFilterId; page: number }) {
+export async function ActivitySection({ query }: { query: AdminQuery }) {
+  const { activity: filter, page } = query;
   let data: ActivityData;
   try {
     data = await loadActivity(filter, page);
@@ -32,7 +26,7 @@ export async function ActivitySection({ filter, page }: { filter: ActivityFilter
           key={f.id}
           role="tab"
           aria-selected={f.id === filter}
-          href={hrefOf(f.id, 1)}
+          href={adminHref(query, { activity: f.id, page: 1 })}
           scroll={false}
           className={cn("inline-flex h-8 items-center px-3.5 text-[13px] transition-colors hover:bg-raise hover:text-foreground", f.id === filter ? "bg-raise text-foreground" : "text-muted-foreground")}
         >
@@ -62,13 +56,13 @@ export async function ActivitySection({ filter, page }: { filter: ActivityFilter
       {(page > 1 || data.hasMore) && (
         <nav aria-label="Activity pages" className="flex items-center justify-end gap-2">
           {page > 1 && (
-            <Link href={hrefOf(filter, page - 1)} scroll={false} className={ROW_BUTTON}>
+            <Link href={adminHref(query, { page: page - 1 })} scroll={false} className={ROW_BUTTON}>
               Newer
             </Link>
           )}
           <span className="font-mono text-xs text-dim">Page {page}</span>
           {data.hasMore && (
-            <Link href={hrefOf(filter, page + 1)} scroll={false} className={ROW_BUTTON}>
+            <Link href={adminHref(query, { page: page + 1 })} scroll={false} className={ROW_BUTTON}>
               Older
             </Link>
           )}

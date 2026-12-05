@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
   checkEditRights: vi.fn(),
   readServerSession: vi.fn(),
   resolveWatchOwner: vi.fn(),
-  recordActivity: vi.fn(),
+  recordAfterResponse: vi.fn(),
   startWatching: vi.fn(),
   addRule: vi.fn(),
   setRuleEnabled: vi.fn(),
@@ -21,7 +21,7 @@ vi.mock("@/features/auth/application/server-auth", () => ({
   readServerSession: mocks.readServerSession,
   resolveWatchOwner: mocks.resolveWatchOwner,
 }));
-vi.mock("@/features/ops/application/server-activity", () => ({ recordActivity: mocks.recordActivity }));
+vi.mock("@/features/ops/application/server-activity", () => ({ recordAfterResponse: mocks.recordAfterResponse }));
 vi.mock("@/features/rules/application/manage-rules", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/rules/application/manage-rules")>()),
   startWatching: mocks.startWatching,
@@ -34,7 +34,7 @@ vi.mock("@/features/treasury/application/server-treasuries", () => ({ renameServ
 vi.mock("@/features/vote-drafts/application/server-vote-drafts", () => ({ draftVoteForRule: mocks.draftVoteForRule }));
 vi.mock("@/features/telegram/application/server-telegram", () => ({ issueServerLinkCode: mocks.issueServerLinkCode, unlinkServerTreasury: mocks.unlinkServerTreasury }));
 
-import { createActivityRecorder } from "@/features/ops/application/record-activity";
+import { createActivityRecorder, createAfterResponseRecorder } from "@/features/ops/application/record-activity";
 import { addRuleAction, deleteRuleAction, setRuleEnabledAction, startWatchingAction } from "@/features/rules/presentation/actions";
 import { issueLinkCodeAction, unlinkTelegramAction } from "@/features/telegram/presentation/actions";
 import { renameTreasuryAction } from "@/features/treasury/presentation/rename-action";
@@ -53,7 +53,7 @@ beforeEach(() => {
   mocks.checkEditRights.mockResolvedValue({ ok: true, wallet: WALLET });
   mocks.readServerSession.mockResolvedValue({ wallet: WALLET, walletName: null, expiresAt: Date.now() + 60_000 });
   mocks.resolveWatchOwner.mockResolvedValue({ kind: "squads_vault", multisigAddress: null });
-  mocks.recordActivity.mockResolvedValue(undefined);
+  mocks.recordAfterResponse.mockReturnValue(undefined);
   mocks.startWatching.mockResolvedValue({ treasury: {}, added: [{ text: "Keep 20% in stables" }, { text: "Max 40% in one coin" }] });
   mocks.addRule.mockResolvedValue(RULE);
   mocks.setRuleEnabled.mockResolvedValue(RULE);
@@ -65,10 +65,11 @@ beforeEach(() => {
 });
 
 describe("web actions note what they did, with the session wallet", () => {
-  it("Start watching: one watch event and one rule_add per rule that was saved", async () => {
+  it("Start watching: one batch with the watch event and one rule_add per rule that was saved", async () => {
     const result = await startWatchingAction({ ...target, kind: "squads_vault", multisigAddress: null, rules: [] });
     expect(result.ok).toBe(true);
-    expect(mocks.recordActivity.mock.calls.map(([e]) => e)).toMatchObject([
+    expect(mocks.recordAfterResponse).toHaveBeenCalledTimes(1); // one write for the watch and its rules
+    expect(mocks.recordAfterResponse.mock.calls[0][0]).toMatchObject([
       { action: "watch", wallet: WALLET, treasury: onTreasury },
       { action: "rule_add", wallet: WALLET, treasury: onTreasury, detail: "Keep 20% in stables" },
       { action: "rule_add", wallet: WALLET, treasury: onTreasury, detail: "Max 40% in one coin" },
@@ -78,7 +79,7 @@ describe("web actions note what they did, with the session wallet", () => {
   it("Start watching logged out (watching is open to anyone) names nobody and records nothing", async () => {
     mocks.readServerSession.mockResolvedValue(null);
     expect((await startWatchingAction({ ...target, kind: "squads_vault", multisigAddress: null, rules: [] })).ok).toBe(true);
-    expect(mocks.recordActivity).not.toHaveBeenCalled();
+    expect(mocks.recordAfterResponse).not.toHaveBeenCalled();
   });
 
   it("Add a rule, Pause, Resume, Delete", async () => {
@@ -86,38 +87,38 @@ describe("web actions note what they did, with the session wallet", () => {
     await setRuleEnabledAction({ ...target, id: RULE_ID, enabled: false });
     await setRuleEnabledAction({ ...target, id: RULE_ID, enabled: true });
     await deleteRuleAction({ ...target, id: RULE_ID });
-    expect(mocks.recordActivity.mock.calls.map(([e]) => [e.action, e.wallet, e.detail ?? null])).toEqual([
+    expect(mocks.recordAfterResponse.mock.calls.map(([e]) => [e.action, e.wallet, e.detail ?? null])).toEqual([
       ["rule_add", WALLET, RULE.text],
       ["rule_pause", WALLET, RULE.text],
       ["rule_resume", WALLET, RULE.text],
       ["rule_delete", WALLET, null],
     ]);
-    expect(mocks.recordActivity.mock.calls.every(([e]) => e.treasury === undefined ? false : e.treasury.address === VAULT)).toBe(true);
+    expect(mocks.recordAfterResponse.mock.calls.every(([e]) => e.treasury === undefined ? false : e.treasury.address === VAULT)).toBe(true);
   });
 
   it("Rename notes the new name", async () => {
     await renameTreasuryAction({ ...target, label: "Pyth ops" });
-    expect(mocks.recordActivity).toHaveBeenCalledWith({ action: "rename", wallet: WALLET, treasury: onTreasury, detail: "Pyth ops" });
+    expect(mocks.recordAfterResponse).toHaveBeenCalledWith({ action: "rename", wallet: WALLET, treasury: onTreasury, detail: "Pyth ops" });
   });
 
   it("Draft a vote notes only a vote that was drafted", async () => {
     await draftVoteAction({ ...target, ruleId: RULE_ID });
-    expect(mocks.recordActivity).toHaveBeenCalledWith({ action: "vote_draft", wallet: WALLET, treasury: onTreasury });
-    mocks.recordActivity.mockClear();
+    expect(mocks.recordAfterResponse).toHaveBeenCalledWith({ action: "vote_draft", wallet: WALLET, treasury: onTreasury });
+    mocks.recordAfterResponse.mockClear();
     mocks.draftVoteForRule.mockResolvedValueOnce({ status: "already_open", draft: {} });
     await draftVoteAction({ ...target, ruleId: RULE_ID });
     mocks.draftVoteForRule.mockResolvedValueOnce({ status: "refused", reason: "not broken" });
     await draftVoteAction({ ...target, ruleId: RULE_ID });
-    expect(mocks.recordActivity).not.toHaveBeenCalled();
+    expect(mocks.recordAfterResponse).not.toHaveBeenCalled();
   });
 
   it("Unlink notes the session wallet, and only when a group was really unlinked", async () => {
     await unlinkTelegramAction(target);
-    expect(mocks.recordActivity).toHaveBeenCalledWith({ action: "telegram_unlink", wallet: WALLET, treasury: onTreasury });
-    mocks.recordActivity.mockClear();
+    expect(mocks.recordAfterResponse).toHaveBeenCalledWith({ action: "telegram_unlink", wallet: WALLET, treasury: onTreasury });
+    mocks.recordAfterResponse.mockClear();
     mocks.unlinkServerTreasury.mockResolvedValueOnce(false);
     await unlinkTelegramAction(target);
-    expect(mocks.recordActivity).not.toHaveBeenCalled();
+    expect(mocks.recordAfterResponse).not.toHaveBeenCalled();
   });
 
   it("the link code is issued for the session wallet, so the bot can name it when the group links", async () => {
@@ -138,19 +139,47 @@ describe("a change that is refused or failed is not noted", () => {
     mocks.renameServerTreasury.mockRejectedValue(new Error("db down"));
     await addRuleAction({ ...target, text: RULE.text, check: {} });
     await renameTreasuryAction({ ...target, label: "x" });
-    expect(mocks.recordActivity).not.toHaveBeenCalled();
+    expect(mocks.recordAfterResponse).not.toHaveBeenCalled();
   });
 });
 
-describe("a failing activity log never fails the action", () => {
-  it("with the real recorder over a store that throws, the actions still succeed", async () => {
+describe("the activity log never fails or delays the action", () => {
+  /** The real scheduling (after the response) over a given store, with after() collecting the queued writes. */
+  function useStore(write: () => Promise<void>) {
+    const insert = vi.fn(write);
     const log = vi.fn();
-    mocks.recordActivity.mockImplementation(createActivityRecorder({ store: { insert: async () => Promise.reject(new Error("postgres://user:hunter2@host")) }, now: Date.now, log }));
+    const queued: (() => Promise<void>)[] = [];
+    const record = createActivityRecorder({ store: { insert }, now: Date.now, log, timeoutMs: 20 });
+    mocks.recordAfterResponse.mockImplementation(createAfterResponseRecorder({ record, after: (work) => void queued.push(work) }));
+    return { log, queued, insert };
+  }
+
+  it("with a store that throws, the actions still succeed and nothing leaks into the log", async () => {
+    const { log, queued } = useStore(() => Promise.reject(new Error("postgres://user:hunter2@host")));
     expect(await addRuleAction({ ...target, text: RULE.text, check: {} })).toEqual({ ok: true, data: null });
     expect(await renameTreasuryAction({ ...target, label: "Pyth ops" })).toEqual({ ok: true, label: "Pyth ops" });
     expect(await draftVoteAction({ ...target, ruleId: RULE_ID })).toMatchObject({ ok: true });
     expect(await unlinkTelegramAction(target)).toEqual({ ok: true, data: null });
+    await Promise.all(queued.map((work) => work()));
     expect(log).toHaveBeenCalledTimes(4);
     expect(log.mock.calls.join(" ")).not.toContain("hunter2");
+  });
+
+  it("with a database that hangs, the result comes back at once: the write waits for after() and is cut off at its deadline", async () => {
+    const { log, queued, insert } = useStore(() => new Promise<void>(() => undefined));
+    const started = Date.now();
+    const results = [
+      await startWatchingAction({ ...target, kind: "squads_vault", multisigAddress: null, rules: [] }),
+      await addRuleAction({ ...target, text: RULE.text, check: {} }),
+      await renameTreasuryAction({ ...target, label: "Pyth ops" }),
+    ];
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(queued).toHaveLength(3); // scheduled, not yet run
+    expect(insert).not.toHaveBeenCalled(); // the database was not touched before the response
+    expect(log).not.toHaveBeenCalled();
+    await Promise.all(queued.map((work) => work())); // what after() does once the response is sent
+    expect(insert).toHaveBeenCalledTimes(3);
+    expect(log).toHaveBeenCalledTimes(3); // each gave up at its own deadline
   });
 });

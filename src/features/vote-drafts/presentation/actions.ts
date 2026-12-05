@@ -3,7 +3,7 @@
 import { z } from "zod";
 
 import { checkEditRights } from "@/features/auth/application/server-auth";
-import { recordActivity } from "@/features/ops/application/server-activity";
+import { recordAfterResponse } from "@/features/ops/application/server-activity";
 import type { ActionResult } from "@/features/rules/presentation/actions";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
@@ -29,6 +29,6 @@ export async function draftVoteAction(raw: unknown): Promise<ActionResult<DraftO
     return { ok: false, error: "Couldn't draft the vote. Try again in a moment." };
   }
   // A refused draft, or one that was already open, made nothing new.
-  if (outcome.status === "drafted") await recordActivity({ action: "vote_draft", wallet: allowed.wallet, treasury: parsed.data });
+  if (outcome.status === "drafted") recordAfterResponse({ action: "vote_draft", wallet: allowed.wallet, treasury: parsed.data });
   return { ok: true, data: outcome };
 }

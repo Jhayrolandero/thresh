@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { watchHref } from "@/features/agent/domain/onboarding";
 import { checkEditRights, readServerSession, resolveWatchOwner } from "@/features/auth/application/server-auth";
-import { recordActivity } from "@/features/ops/application/server-activity";
+import { recordAfterResponse } from "@/features/ops/application/server-activity";
 import { MAX_DETAIL } from "@/features/ops/domain/activity";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
@@ -63,8 +63,11 @@ export async function startWatchingAction(input: unknown): Promise<ActionResult<
   // Watching is open to anyone: only a logged-in wallet is a person the log can name.
   const wallet = (await readServerSession())?.wallet ?? null;
   if (wallet) {
-    await recordActivity({ action: "watch", wallet, treasury: parsed.data });
-    for (const rule of added) await recordActivity({ action: "rule_add", wallet, treasury: parsed.data, detail: rule.text.slice(0, MAX_DETAIL) });
+    // One write for the watch and its rules, after the response.
+    recordAfterResponse([
+      { action: "watch", wallet, treasury: parsed.data },
+      ...added.map((rule) => ({ action: "rule_add" as const, wallet, treasury: parsed.data, detail: rule.text.slice(0, MAX_DETAIL) })),
+    ]);
   }
   return { ok: true, data: { href: watchHref(parsed.data) } };
 }
@@ -95,7 +98,7 @@ export async function addRuleAction(input: unknown): Promise<ActionResult<null>>
     return failure(error, SAVE_FAILED);
   }
   refreshPages();
-  await recordActivity({ action: "rule_add", wallet: allowed.wallet, treasury: parsed.data, detail: added.text.slice(0, MAX_DETAIL) });
+  recordAfterResponse({ action: "rule_add", wallet: allowed.wallet, treasury: parsed.data, detail: added.text.slice(0, MAX_DETAIL) });
   return { ok: true, data: null };
 }
 
@@ -111,7 +114,7 @@ export async function setRuleEnabledAction(input: unknown): Promise<ActionResult
     return failure(error, SAVE_FAILED);
   }
   refreshPages();
-  await recordActivity({ action: parsed.data.enabled ? "rule_resume" : "rule_pause", wallet: allowed.wallet, treasury: parsed.data, detail: changed.text.slice(0, MAX_DETAIL) });
+  recordAfterResponse({ action: parsed.data.enabled ? "rule_resume" : "rule_pause", wallet: allowed.wallet, treasury: parsed.data, detail: changed.text.slice(0, MAX_DETAIL) });
   return { ok: true, data: null };
 }
 
@@ -126,6 +129,6 @@ export async function deleteRuleAction(input: unknown): Promise<ActionResult<nul
     return failure(error, SAVE_FAILED);
   }
   refreshPages();
-  await recordActivity({ action: "rule_delete", wallet: allowed.wallet, treasury: parsed.data });
+  recordAfterResponse({ action: "rule_delete", wallet: allowed.wallet, treasury: parsed.data });
   return { ok: true, data: null };
 }

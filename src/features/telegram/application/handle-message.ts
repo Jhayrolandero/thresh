@@ -3,7 +3,7 @@ import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-re
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
-import { recordSafely, type RecordActivity } from "@/features/ops/application/record-activity";
+import { recordInBackground, type RecordActivity } from "@/features/ops/application/record-activity";
 
 import type { TelegramRepository } from "../data/telegram-repository";
 import type { ChatLimiter } from "../domain/chat-limiter";
@@ -105,7 +105,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
       return reply(message, LINK_FAILED_LINE);
     }
     // The wallet that asked for the code on the web, and the Telegram user who sent it to the group.
-    await recordSafely(deps.record, { action: "telegram_link", wallet: redeemed?.issuedByWallet ?? null, telegramUserId: message.from?.id ?? null, treasury: { id: treasury.id } });
+    recordInBackground(deps.record, { action: "telegram_link", wallet: redeemed?.issuedByWallet ?? null, telegramUserId: message.from?.id ?? null, treasury: { id: treasury.id } });
     return reply(message, linkedLine(labelOf(treasury)));
   }
 

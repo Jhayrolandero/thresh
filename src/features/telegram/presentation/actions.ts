@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { checkEditRights } from "@/features/auth/application/server-auth";
-import { recordActivity } from "@/features/ops/application/server-activity";
+import { recordAfterResponse } from "@/features/ops/application/server-activity";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 
@@ -44,7 +44,7 @@ export async function unlinkTelegramAction(input: unknown): Promise<ActionResult
     return { ok: false, error: FAILED };
   }
   // Only a group that was really unlinked is an event.
-  if (removed) await recordActivity({ action: "telegram_unlink", wallet: allowed.wallet, treasury: parsed.data });
+  if (removed) recordAfterResponse({ action: "telegram_unlink", wallet: allowed.wallet, treasury: parsed.data });
   revalidatePath("/t/[address]/alerts", "page");
   return { ok: true, data: null };
 }

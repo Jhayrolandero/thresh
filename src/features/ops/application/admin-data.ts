@@ -11,9 +11,9 @@ import { readProposerAddress } from "@/features/vote-drafts/data/draft-env";
 import { watchIntervalMs, watchIntervalPhrase } from "@/features/watch/domain/watch-interval";
 
 import type { ActivityFilterId } from "../domain/activity";
+import { USERS_PAGE_SIZE } from "../domain/admin-query";
 import { solAmount } from "../domain/format";
 import { describeSetup } from "../domain/setup-vars";
-import { USER_LIST_LIMIT } from "../data/ops-repository";
 import {
   alertCountsView,
   draftView,
@@ -37,12 +37,19 @@ import { opsRepository } from "./server-ops";
  * while the rest load. Each reads the clock once; a number that can't be read throws, it is never filled in.
  */
 
-export type UsersData = { tiles: { total: number; active24h: number; newThisWeek: number; treasuriesWatched: number }; users: UserView[]; shown: number };
-export async function loadUsers(): Promise<UsersData> {
+/** The tiles count everyone; the table is one page of the wallets that match the search. */
+export type UsersData = {
+  tiles: { total: number; active24h: number; newThisWeek: number; treasuriesWatched: number };
+  users: UserView[];
+  /** How many wallets match the search, over all pages. */
+  matching: number;
+  pageSize: number;
+};
+export async function loadUsers(search: string, page: number): Promise<UsersData> {
   const now = Date.now();
   const ops = opsRepository();
-  const [tiles, users] = await Promise.all([ops.userTiles(now), ops.listUsers()]);
-  return { tiles, users: users.map((u) => userView(u, now)), shown: Math.min(tiles.total, USER_LIST_LIMIT) };
+  const [tiles, found] = await Promise.all([ops.userTiles(now), ops.listUsers({ search, page, pageSize: USERS_PAGE_SIZE })]);
+  return { tiles, users: found.rows.map((u) => userView(u, now)), matching: found.matching, pageSize: USERS_PAGE_SIZE };
 }
 
 export type ActivityData = { rows: EventView[]; hasMore: boolean };

@@ -137,6 +137,22 @@ async function asOperator(browser: Browser, wallet: string, member: Keypair, pag
   console.log("ok  users: the row opens to its last actions, with the login");
   await shot(page, "1-admin-top");
 
+  // Search runs on the server: a piece of the address (any case) in the form, then one that matches nobody.
+  const search = page.getByRole("search", { name: "Search users" });
+  const piece = wallet.slice(4, 12).toLowerCase();
+  await search.getByRole("searchbox").fill(piece);
+  await search.getByRole("button", { name: "Search" }).click();
+  await page.waitForURL((url) => url.searchParams.get("user") === piece, { timeout: PAGE_TIMEOUT_MS });
+  await page.locator(`[data-user-row="${wallet}"]`).waitFor({ timeout: PAGE_TIMEOUT_MS });
+  console.log("ok  users: a search by a piece of the wallet finds it (server-side, in the address)");
+  await search.getByRole("searchbox").fill("0OIl0OIl");
+  await search.getByRole("button", { name: "Search" }).click();
+  await page.waitForURL((url) => url.searchParams.get("user") === "0OIl0OIl", { timeout: PAGE_TIMEOUT_MS });
+  await page.getByText("No wallet matches that search.").waitFor({ timeout: PAGE_TIMEOUT_MS });
+  console.log("ok  users: a search that matches nobody says so");
+  await page.goto(new URL("/admin", baseUrl).href, { waitUntil: "networkidle", timeout: PAGE_TIMEOUT_MS });
+  await page.locator(`[data-user-row="${wallet}"]`).waitFor({ timeout: PAGE_TIMEOUT_MS });
+
   const feed = await page.locator("[data-activity-feed]").innerText();
   if (!feed.includes("logged in") || !feed.includes(shortenAddress(wallet))) fail("activity: the feed has no login by this wallet");
   console.log("ok  activity: the feed lists the login");

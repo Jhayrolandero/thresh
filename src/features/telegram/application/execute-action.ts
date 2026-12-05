@@ -1,5 +1,5 @@
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
-import { recordSafely, type RecordActivity } from "@/features/ops/application/record-activity";
+import { recordInBackground, type RecordActivity } from "@/features/ops/application/record-activity";
 import { MAX_DETAIL, type ActivityInput } from "@/features/ops/domain/activity";
 import { addRule, deleteRule, RuleInputError, setRuleEnabled, type ManageDeps, type TreasuryTarget } from "@/features/rules/application/manage-rules";
 import { LabelInputError, renameTreasury } from "@/features/treasury/application/rename-treasury";
@@ -41,8 +41,8 @@ export async function executeAction(deps: ExecuteDeps, target: TreasuryTarget, a
     if (error instanceof DraftTransactionError) throw new ActionFailedError(`drafting failed on ${target.network}: ${error.message}`);
     throw new ActionFailedError(action.kind === "draft_vote" ? "drafting failed (network or database). Check Squads before asking again." : "something went wrong (network or database). Nothing was changed.");
   }
-  // After the change is made and outside the try: a log that fails never turns a saved change into a failure.
-  if (done.event) await recordSafely(deps.record, { ...done.event, telegramUserId: by ?? null, treasury: target });
+  // After the change is made and outside the try: a log that fails or hangs never turns a saved change into a failure or a wait.
+  if (done.event) recordInBackground(deps.record, { ...done.event, telegramUserId: by ?? null, treasury: target });
   return done.line;
 }
 

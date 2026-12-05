@@ -1,33 +1,19 @@
 "use client";
 
 import { Fragment, useState } from "react";
-import { ChevronDownIcon, ChevronRightIcon, SearchIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
 import type { UserView } from "../application/admin-views";
 import { EmptyRow, MONO_LABEL, Num, TableCard, Td, Th } from "./parts";
 
-/** The searchable Users table: a row opens to that wallet's last actions (already loaded with the page, never fetched by the browser). */
-export function UsersTable({ users }: { users: UserView[] }) {
-  const [query, setQuery] = useState("");
+/** One page of the Users table: a row opens to that wallet's last actions (already loaded with the page, never fetched by the browser). */
+export function UsersTable({ users, searching }: { users: UserView[]; searching: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
-  const needle = query.trim().toLowerCase();
-  const shown = needle ? users.filter((u) => u.wallet.toLowerCase().includes(needle)) : users;
 
   return (
-    <div className="flex flex-col gap-3" data-admin-users="">
-      <label className="flex h-9 w-full max-w-80 items-center gap-2.5 border border-border bg-card px-2.5 text-dim">
-        <SearchIcon className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden />
-        <span className="sr-only">Search a wallet</span>
-        <input
-          type="text"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search a wallet"
-          className="h-[34px] min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none"
-        />
-      </label>
+    <div data-admin-users="">
       <TableCard caption="Users by wallet" minWidth={900}>
         <thead>
           <tr>
@@ -41,8 +27,8 @@ export function UsersTable({ users }: { users: UserView[] }) {
           </tr>
         </thead>
         <tbody>
-          {shown.length === 0 && <EmptyRow columns={7}>{users.length === 0 ? "No one has logged in yet." : "No wallet matches that search."}</EmptyRow>}
-          {shown.map((user) => {
+          {users.length === 0 && <EmptyRow columns={7}>{searching ? "No wallet matches that search." : "No one has logged in yet."}</EmptyRow>}
+          {users.map((user) => {
             const expanded = open === user.wallet;
             const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
             return (
