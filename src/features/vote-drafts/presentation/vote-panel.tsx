@@ -5,12 +5,13 @@ import { useRouter } from "next/navigation";
 import { ExternalLinkIcon } from "lucide-react";
 
 import { ConnectWalletButton } from "@/features/auth/presentation/connect-wallet-button";
+import { OpenInWallet } from "@/features/auth/presentation/open-in-wallet";
 import { sessionVersion, useSessionVersion } from "@/features/auth/presentation/session-signal";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import { cn } from "@/lib/utils";
 
 import type { PreparedVote, SubmittedVote } from "../application/vote-on-draft";
-import { isOpen } from "../domain/vote-draft";
+import { isOpen, votePagePath } from "../domain/vote-draft";
 import { LOGGED_OUT_LINE, VOTE_ACTIONS, type VoteAction } from "../domain/vote-rights";
 import { syncPanel } from "./panel-sync";
 import { SignVoteError, prepareWallets, signVoteTransaction } from "./sign-vote";
@@ -31,8 +32,10 @@ type Step = { kind: "idle" } | { kind: "review"; prepared: PreparedVote } | { ki
  * many); each action is built and simulated on the server with no key, shown,
  * then signed by the logged-in wallet in the browser and sent by the server
  * only if it is that same vote. Logged out it asks for a member wallet.
+ * `walletBrowse` (the vote page): on a phone with no wallet, offer to reopen
+ * the vote in Phantom's or Solflare's browser.
  */
-export function VotePanel({ draftId, initial, className }: { draftId: string; initial?: VotePanelState; className?: string }) {
+export function VotePanel({ draftId, initial, walletBrowse = false, className }: { draftId: string; initial?: VotePanelState; walletBrowse?: boolean; className?: string }) {
   const router = useRouter();
   const [state, setState] = useState<VotePanelState | null>(initial ?? null);
   const [error, setError] = useState<string | null>(null);
@@ -184,6 +187,14 @@ export function VotePanel({ draftId, initial, className }: { draftId: string; in
             </ul>
           )}
         </>
+      )}
+
+      {walletBrowse && (
+        <OpenInWallet
+          path={votePagePath(vote.vault, vote.network, vote.draftId)}
+          lead="No wallet in this browser. Open this vote in your wallet's browser to log in and sign:"
+          orLead="Or open this vote in your wallet's browser to log in and sign:"
+        />
       )}
 
       {(step.kind === "review" || step.kind === "signing") && <Review prepared={step.prepared} signing={step.kind === "signing"} busy={busy} onSign={() => sign(step.prepared)} onCancel={() => setStep({ kind: "idle" })} />}

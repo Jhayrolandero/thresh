@@ -1,6 +1,6 @@
 # Brief: Treasury Steward (placeholder name)
 
-Size: light · Stage 1 · Status: approved by the user on 2026-12-04 ("looks good let's build"), with the open items below still to confirm · Last edit 2026-12-05 (voting from Telegram and the web)
+Size: light · Stage 1 · Status: approved by the user on 2026-12-04 ("looks good let's build"), with the open items below still to confirm · Last edit 2026-12-05 (voting from Telegram and the web; phones open the vote in a wallet's browser)
 
 Source tags: **user** = you decided it (date) · **hackathon** = the Long Tail listing · **our choice** = agreed in the sketch rounds · **to confirm** = my suggestion, not approved yet.
 
@@ -64,6 +64,11 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 - "Open in Squads" is on mainnet only. It opens the Squad's transactions list on app.squads.so, which has no devnet view (orchestrator, 2026-12-05; **to confirm**).
 - "Vote" is a link button only when APP_BASE_URL is a public http(s) address, because Telegram can't open localhost or private addresses. The text link always stays, so a missing setting never stops an alert (orchestrator, 2026-12-05; **to confirm**).
 - With TELEGRAM_MINIAPP_URL set (a t.me/<bot>/<app> Mini App made in BotFather, its URL `<APP_BASE_URL>/vote`), "Vote" opens t.me/<bot>/<app>?startapp=<draftId>. /vote reads the start parameter and goes on to that vote's page (user, 2026-12-05; the /vote entry: orchestrator, 2026-12-05, **to confirm**).
+- Phones: on a phone browser with no wallet of its own (iOS Safari, Telegram's in-app browser, Android when the Mobile Wallet Adapter finds no wallet app), the vote page shows "Open in Phantom" and "Open in Solflare" in its vote panel (the proposal cards don't; their Connect wallet dialog does). They reopen the same vote page inside that wallet's in-app browser, where its wallet logs in with Sign In With Solana and signs as on desktop (user, 2026-12-05).
+- The Connect wallet dialog shows the same two links on a phone with no wallet, so logging in from a phone works too (user, 2026-12-05).
+- Desktop is unchanged, and on Android the Mobile Wallet Adapter stays listed first where it registers (user, 2026-12-05). The links show when the device is a phone or tablet (iPadOS counts) and the only wallet found is the Mobile Wallet Adapter or none (implementation choice, 2026-12-05; **to confirm**).
+- The links are the wallets' documented browse deep links, with the page URL and `ref` URL-encoded: Phantom `https://phantom.com/ul/browse/<url>?ref=<origin>` (Phantom docs, Deeplinks > Other methods > Browse; its current docs use phantom.com, not phantom.app) and Solflare `https://solflare.com/ul/v1/browse/<url>?ref=<origin>` (Solflare docs, Deeplinks > Other Methods > Browse; both mark url and ref required). `ref` is APP_BASE_URL's origin, or the page's own origin when APP_BASE_URL is unset (user, 2026-12-05).
+- Telegram's "Vote" button stays a plain link: it lands on the vote page, which offers the wallet links (user, 2026-12-05).
 
 ## Rules
 - Starter kinds: coin share cap, dollar share floor, payment to a new address over an amount, payment above an amount, coin drop over X% in 24h (our choice; **to confirm** the first set).

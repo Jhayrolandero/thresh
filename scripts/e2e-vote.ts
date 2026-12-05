@@ -26,7 +26,7 @@ import * as multisig from "@sqds/multisig";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, sendAndConfirmTransaction } from "@solana/web3.js";
 import { config } from "dotenv";
 import { drizzle } from "drizzle-orm/neon-http";
-import { chromium, type Page } from "playwright-core";
+import { chromium, devices, type Browser, type Page } from "playwright-core";
 
 import { RuleRepository } from "@/features/rules/data/rule-repository";
 import { allOf, metric } from "@/features/rules/domain/check";
@@ -42,6 +42,7 @@ import { createDraftSender, createSquadsReader, proposerKeypair } from "@/featur
 import { readVoteState } from "@/features/vote-drafts/data/vote-chain";
 import { explorerAddressUrl, explorerTxUrl } from "@/features/vote-drafts/domain/vote-draft";
 import { LOGGED_OUT_LINE } from "@/features/vote-drafts/domain/vote-rights";
+import { browseRefOrigin, walletBrowseLinks } from "@/features/auth/domain/wallet-browse";
 
 import { TEST_WALLET_NAME, installTestWallet, logInAs, loadKeypair } from "./e2e-wallet";
 
@@ -188,7 +189,11 @@ async function main() {
     if (!(await outPage.locator("[data-vote-logged-out]").innerText()).includes(LOGGED_OUT_LINE)) fail("logged out: the panel does not ask for a member wallet");
     console.log(`[2 logged out] the vote page says "${LOGGED_OUT_LINE}"`);
     await shot(outPage, "1-vote-page-logged-out");
+    if ((await outPage.locator("[data-wallet-browse]").count()) > 0) fail("desktop: the page offers the wallet browser links");
     await visitor.close();
+
+    // 2b. An iPhone with no wallet: the vote page and the login dialog offer "Open in Phantom" and "Open in Solflare".
+    await phoneWithoutWallet(browser, baseUrl, votePath);
 
     // 3. Logged in as the member: the Rules card shows the panel.
     const context = await browser.newContext({ viewport: { width: 1360, height: 1000 } });
@@ -236,6 +241,58 @@ async function main() {
     await browser.close();
     if (!keep) console.log(`cleanup: test treasury ${(await cleanup()) ? "removed" : "was not saved"}`);
   }
+}
+
+/**
+ * iPhone Safari (Playwright's iPhone 15 profile: user agent, touch, viewport), logged out, no wallet.
+ * The vote panel and the Connect wallet dialog must link to Phantom's and Solflare's browse deep
+ * links for this vote page, ref'd by APP_BASE_URL's origin or the page's. The hrefs are drawn onto
+ * the screenshots so they can be checked by eye.
+ */
+async function phoneWithoutWallet(browser: Browser, baseUrl: string, votePath: string) {
+  const phone = await browser.newContext({ ...devices["iPhone 15"] });
+  const page = await phone.newPage();
+  const pageUrl = new URL(votePath, baseUrl).href;
+  const expected = walletBrowseLinks(pageUrl, browseRefOrigin(process.env.APP_BASE_URL, new URL(baseUrl).origin));
+  await page.goto(pageUrl, { timeout: PAGE_TIMEOUT_MS });
+  const panel = page.locator("[data-vote-page] [data-vote-panel]");
+  const check = async (scope: ReturnType<Page["locator"]>, where: string) => {
+    await scope.locator("[data-wallet-browse=phantom]").waitFor({ timeout: PAGE_TIMEOUT_MS });
+    for (const link of expected) {
+      const anchor = scope.locator(`[data-wallet-browse=${link.wallet}]`);
+      const [href, text] = [await anchor.getAttribute("href"), (await anchor.innerText()).trim()];
+      if (href !== link.href || text !== link.label) fail(`iPhone ${where}: ${link.wallet} is "${text}" -> ${href}, expected "${link.label}" -> ${link.href}`);
+      console.log(`[2b iPhone ${where}] ${text}: ${href}`);
+    }
+  };
+  const drawHrefs = (scope: string) =>
+    page.evaluate((selector) => {
+      const box = document.createElement("pre");
+      box.setAttribute("data-e2e-hrefs", "");
+      box.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99;margin:0;padding:8px;font:10px/1.35 monospace;white-space:pre-wrap;word-break:break-all;background:#000c;color:#9f9;";
+      box.textContent = [...document.querySelectorAll<HTMLAnchorElement>(`${selector} [data-wallet-browse]`)].map((a) => `${a.innerText.trim()} -> ${a.href}`).join("\n");
+      document.body.append(box);
+    }, scope);
+  const removeHrefs = () => page.evaluate(() => document.querySelectorAll("[data-e2e-hrefs]").forEach((el) => el.remove()));
+
+  await check(panel, "vote page");
+  await panel.locator("[data-open-in-wallet]").scrollIntoViewIfNeeded();
+  await drawHrefs("[data-vote-page] [data-vote-panel]");
+  await shot(page, "1b-iphone-vote-page-open-in-wallet");
+  await removeHrefs();
+
+  await page.locator("header").getByRole("button", { name: "Connect wallet", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await check(dialog, "login dialog");
+  await drawHrefs("[role=dialog]");
+  await shot(page, "1c-iphone-login-dialog-open-in-wallet");
+
+  // The proposal cards keep only the dialog's links: the panel offers them on the vote page.
+  await page.goto(new URL(votePath.replace(/votes\/[^?]+/, "rules"), baseUrl).href, { timeout: PAGE_TIMEOUT_MS });
+  await page.locator("[data-proposal-card] [data-vote-panel] [data-vote-logged-out]").waitFor({ timeout: PAGE_TIMEOUT_MS });
+  if ((await page.locator("[data-proposal-card] [data-wallet-browse]").count()) > 0) fail("iPhone Rules card: the card panel offers the wallet browser links");
+  console.log("[2b iPhone Rules card] no wallet links in the card panel (the dialog has them)");
+  await phone.close();
 }
 
 /**

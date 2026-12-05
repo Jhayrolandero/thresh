@@ -73,7 +73,7 @@ export async function VoteRoute({ params }: { params: Promise<{ address: string;
             Jupiter quote {vote.swap.quotedAt}: {STALE_QUOTE_LINE}.
           </p>
         )}
-        <VotePanel draftId={vote.draftId} initial={{ vote, walletName: session?.walletName ?? null }} />
+        <VotePanel draftId={vote.draftId} initial={{ vote, walletName: session?.walletName ?? null }} walletBrowse />
         <p className="text-[12.5px] text-dim">Members vote here with their own wallet, or in Squads. Thresh can&apos;t approve or execute it.</p>
       </div>
     </section>
