@@ -45,23 +45,36 @@ describe("createModelSettingsCache", () => {
     expect(await cache.row("fast")).toBeNull();
   });
 
-  it("a failing read (no table, no database) reads as no rows, never throws, and is retried after the short wait", async () => {
+  it("a failing first read throws (never .env), after one retry, and is tried again after the short wait", async () => {
     const list = vi.fn(async (): Promise<ModelSettingsRow[]> => {
       throw new Error("relation does not exist");
     });
     const { cache, advance } = setup(list);
-    expect(await cache.row("agent")).toBeNull();
-    await cache.row("agent");
-    expect(list).toHaveBeenCalledTimes(1);
+    await expect(cache.row("agent")).rejects.toThrow("AI model settings unavailable");
+    expect(list).toHaveBeenCalledTimes(2);
+    await expect(cache.row("agent")).rejects.toThrow("AI model settings unavailable");
+    expect(list).toHaveBeenCalledTimes(2);
     advance(5_001);
-    await cache.row("agent");
+    await expect(cache.row("agent")).rejects.toThrow("AI model settings unavailable");
+    expect(list).toHaveBeenCalledTimes(4);
+  });
+
+  it("a first read that fails once and then works is retried and used", async () => {
+    const list = vi.fn<() => Promise<ModelSettingsRow[]>>().mockRejectedValueOnce(new Error("Failed query")).mockResolvedValue([row()]);
+    const { cache } = setup(list);
+    expect(await cache.row("agent")).toMatchObject({ provider: "openrouter" });
     expect(list).toHaveBeenCalledTimes(2);
   });
 
-  it("a read that throws before returning a promise is also soft", async () => {
+  it("a first read that throws before returning a promise also fails the call", async () => {
     const { cache } = setup(vi.fn(() => {
       throw new Error("DATABASE_URL is not set");
     }));
+    await expect(cache.row("agent")).rejects.toThrow("AI model settings unavailable");
+  });
+
+  it("an empty table read successfully means no override", async () => {
+    const { cache } = setup(vi.fn(async () => []));
     expect(await cache.row("agent")).toBeNull();
   });
 
@@ -84,11 +97,29 @@ describe("createModelSettingsCache", () => {
 });
 
 describe("createModelSettingsCache under a slow or failing database", () => {
-  it("a read that never answers still lets row() resolve within the read timeout (cold start: no override)", async () => {
-    const cache = createModelSettingsCache({ list: () => new Promise<ModelSettingsRow[]>(() => {}), now: Date.now, readTimeoutMs: 20 });
+  it("a first read that never answers fails the call within its timeouts (cold start: no .env guess)", async () => {
+    const cache = createModelSettingsCache({ list: () => new Promise<ModelSettingsRow[]>(() => {}), now: Date.now, firstReadTimeoutMs: 20, firstRetryBackoffMs: 5 });
     const started = Date.now();
-    expect(await cache.row("agent")).toBeNull();
+    await expect(cache.row("agent")).rejects.toThrow("AI model settings unavailable");
     expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it("a slow first read (longer than the usual cap) still succeeds", async () => {
+    const list = vi.fn(() => new Promise<ModelSettingsRow[]>((resolve) => setTimeout(() => resolve([row()]), 60)));
+    const cache = createModelSettingsCache({ list, now: Date.now, readTimeoutMs: 20, firstReadTimeoutMs: 200 });
+    expect(await cache.row("agent")).toMatchObject({ provider: "openrouter" });
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("after a successful read, the usual cap applies and the rows stay on a slow read", async () => {
+    let now = 0;
+    let slow = false;
+    const list = vi.fn(() => (slow ? new Promise<ModelSettingsRow[]>((resolve) => setTimeout(() => resolve([]), 200)) : Promise.resolve([row()])));
+    const cache = createModelSettingsCache({ list, now: () => now, ttlMs: 10, readTimeoutMs: 20, firstReadTimeoutMs: 500 });
+    await cache.row("agent");
+    now += 11;
+    slow = true;
+    expect(await cache.row("agent")).toMatchObject({ provider: "openrouter" });
   });
 
   it("keeps the saved override when a later read fails, and when a later read times out", async () => {

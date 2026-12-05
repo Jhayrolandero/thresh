@@ -48,6 +48,8 @@ describe("runOnboarding scoped to a group's treasury", () => {
     expect(model.doStreamCalls[0].toolChoice).toEqual({ type: "auto" });
     expect(model.doStreamCalls[0].tools?.map((t) => t.name).sort()).toEqual(["get_holdings", "inspect_solana_account", "squads_activity"]);
     expect(model.doStreamCalls[1].toolChoice).toEqual({ type: "none" });
+    // The answer turn offers no tool at all: a model that ignores toolChoice "none" has nothing to call.
+    expect(model.doStreamCalls[1].tools ?? []).toEqual([]);
   });
 
   it("puts the treasury in the instructions and the member's words only in messages", async () => {

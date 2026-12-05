@@ -697,6 +697,8 @@ async function groupTurn(c: GroupCase): Promise<GroupSeen & { reply: string }> {
     answerCallback: async () => {},
     isAdmin: async (_chat, userId) => userId === GROUP_ADMIN.id,
     sendTyping: async () => {},
+    sendPlaceholder: async () => 0,
+    deleteMessage: async () => {},
   };
   const modelCalls: (number | undefined)[] = [];
   const ask = createAskThresh({

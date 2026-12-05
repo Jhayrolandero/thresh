@@ -29,6 +29,10 @@ export const NOT_LINKED_LINE = "This group isn't linked to a treasury yet. Open 
 export const EMPTY_QUESTION_LINE = "Ask me about the treasury, for example what it holds.";
 export const BUSY_LINE = "Still working on the last question. One moment.";
 export const HOURLY_LINE = "That's 20 questions this hour for this group. Try again a little later.";
+/** The reply posted while a question is being answered; it is deleted when the answer arrives. */
+export const PLACEHOLDER_LINE = "Thresh is on it…";
+/** What the placeholder is edited to when it cannot be deleted and the answer comes as buttons below it. */
+export const PLACEHOLDER_DONE_LINE = "Done, here it is:";
 export const ANSWER_FAILED_LINE = "Thresh hit an error. Try again in a moment.";
 export const NOT_ADMIN_LINE = "Only group admins can change Thresh's rules.";
 export const ADMIN_CHECK_FAILED_LINE = "I couldn't check who's an admin just now, so I changed nothing. Try again in a moment.";

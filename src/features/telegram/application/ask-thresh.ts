@@ -1,6 +1,7 @@
 import type { OnboardingRun, RunOnboardingInput } from "@/features/agent/application/onboarding-agent";
 import { resolveGroupTreasury, type GroupTreasuryCandidate } from "@/features/agent/application/resolve-group-treasury";
 import type { ChatTurn } from "@/features/agent/domain/chat-history";
+import type { OnboardStep } from "@/features/agent/domain/onboarding";
 import { CHAT_EMPTY_LINE } from "@/features/agent/domain/onboarding-copy";
 import { usedCoinGecko } from "@/features/agent/domain/onboarding";
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
@@ -21,6 +22,8 @@ export type GroupQuestion = {
   repliedTo?: string;
   /** The treasury of the alert the member replied to (looked up, so exact): it settles which treasury, no model call. */
   repliedToTreasuryId?: string;
+  /** Called as the agent starts and finishes each tool call, for a progress message. */
+  onStep?: (step: OnboardStep) => void;
 };
 
 /**
@@ -111,6 +114,7 @@ export function createAskThresh(deps: {
       history,
       treasury,
       propose: true,
+      onStep: question.onStep,
       abortSignal: signal,
     });
     const answer = run.result?.summary ?? run.undecidedLine ?? run.reply ?? CHAT_EMPTY_LINE;
