@@ -27,3 +27,6 @@ yarn-error.log*
 
 # vercel
 .vercel
+/.swc
+# Workflow SDK (withWorkflow) generated routes
+/src/app/.well-known/workflow

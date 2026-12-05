@@ -1,10 +1,12 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, index, integer, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, boolean, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 
 import { MODEL_ROLES } from "@/features/agent/domain/model-role";
 import { MESSAGE_ROLES, MESSAGE_STATUSES } from "@/features/agent/domain/side-chat";
 import { ACTIVITY_ACTIONS } from "@/features/ops/domain/activity";
 import { RULE_AUTHORS } from "@/features/rules/domain/rule";
+import type { AnswerJob } from "@/features/telegram/domain/answer-job";
+import { CLEARED_OUTCOMES } from "@/features/telegram/domain/answer-progress-state";
 import { ACTION_STATUSES } from "@/features/telegram/domain/pending-action";
 import { CHOICE_STATUSES } from "@/features/telegram/domain/treasury-choice";
 import { ALERT_KINDS, TELEGRAM_STATUSES } from "@/features/watch/domain/alert";
@@ -102,8 +104,86 @@ export const telegramActions = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    /**
+     * Set when a workflow step proposed it ("<step id>:<n>"): a retried step finds the row it made and does not
+     * send the buttons twice. Null for proposals from the polling bot.
+     */
+    requestKey: text("request_key"),
   },
-  (t) => [index("telegram_actions_treasury_id_idx").on(t.treasuryId)],
+  (t) => [index("telegram_actions_treasury_id_idx").on(t.treasuryId), unique("telegram_actions_request_key_unique").on(t.requestKey)],
+);
+
+/**
+ * One member question the bot took on, and the chat's queue (telegram feature), shared by every instance and
+ * workflow step:
+ * - question_key ("<chat id>:<update id>") is unique, so Telegram sending the same update twice is taken once;
+ * - running_since is set when it is the question's turn; at most one running unfinished row per chat (partial
+ *   unique index), so a chat is answered one question at a time; the others wait, in seq (arrival) order;
+ * - dispatched_at: a workflow run was started for it (or the running one took it over: handed_from is that
+ *   question's key); owner: the step that claimed it, so two runs never answer the same question;
+ * - job: the question as the run needs it (its text and the asker's name), cleared when it finishes;
+ * - lost_at: its run died while answering and the lease passed; job is kept until the member is told (once);
+ * - rows received in the last hour count toward the chat's 20 an hour (brief).
+ * Admission is one INSERT (the Neon HTTP driver has no transactions); see data/chat-question-repository.
+ */
+export const telegramQuestions = pgTable(
+  "telegram_questions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity().notNull(),
+    chatId: bigint("chat_id", { mode: "number" }).notNull(),
+    questionKey: text("question_key").notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+    runningSince: timestamp("running_since", { withTimezone: true }),
+    dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
+    handedFrom: text("handed_from"),
+    owner: text("owner"),
+    job: jsonb("job").$type<AnswerJob>(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    lostAt: timestamp("lost_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("telegram_questions_question_key_unique").on(t.questionKey),
+    uniqueIndex("telegram_questions_one_running_idx").on(t.chatId).where(sql`${t.runningSince} is not null and ${t.finishedAt} is null`),
+    index("telegram_questions_chat_received_idx").on(t.chatId, t.receivedAt),
+    index("telegram_questions_chat_seq_idx").on(t.chatId, t.seq),
+  ],
+);
+
+/**
+ * What Thresh remembers of its conversation in a group (telegram feature): members' questions to it and what
+ * the group was shown, the last 10 within 24 hours (brief, "Memory of the chat"). The id orders the turns.
+ */
+export const telegramChatTurns = pgTable(
+  "telegram_chat_turns",
+  {
+    id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    chatId: bigint("chat_id", { mode: "number" }).notNull(),
+    role: text("role", { enum: ["user", "assistant"] }).notNull(),
+    text: text("text").notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("telegram_chat_turns_chat_id_idx").on(t.chatId, t.id), index("telegram_chat_turns_at_idx").on(t.at)],
+);
+
+/**
+ * The "Thresh is on it…" message of one question (telegram feature), so each workflow step finds what the
+ * steps before it did: the placeholder's id, the last progress text and when it was edited, and whether the
+ * placeholder was cleared and the answer delivered. Keyed by the member's message (chat id + message id).
+ */
+export const telegramAnswerProgress = pgTable(
+  "telegram_answer_progress",
+  {
+    chatId: bigint("chat_id", { mode: "number" }).notNull(),
+    messageId: bigint("message_id", { mode: "number" }).notNull(),
+    placeholderId: bigint("placeholder_id", { mode: "number" }),
+    lastText: text("last_text").notNull(),
+    lastEditAt: timestamp("last_edit_at", { withTimezone: true }).notNull(),
+    cleared: text("cleared", { enum: CLEARED_OUTCOMES }),
+    delivered: boolean("delivered").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.chatId, t.messageId] }), index("telegram_answer_progress_created_at_idx").on(t.createdAt)],
 );
 
 /**

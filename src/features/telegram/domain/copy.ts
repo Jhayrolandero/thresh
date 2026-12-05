@@ -27,7 +27,10 @@ export const PRIVATE_CHAT_LINE =
   "I work inside Telegram groups. Open your treasury's Alerts tab, press \"Add to a Telegram group\" and pick your group. Or add me to a group yourself and send /link with the code from that tab.";
 export const NOT_LINKED_LINE = "This group isn't linked to a treasury yet. Open your treasury's Alerts tab to get a link code.";
 export const EMPTY_QUESTION_LINE = "Ask me about the treasury, for example what it holds.";
-export const BUSY_LINE = "Still working on the last question. One moment.";
+/** A question that waits its turn behind the one being answered (user, 2026-12-05: queue, don't drop). */
+export const QUEUED_LINE = "Queued. Thresh will get to this right after the current question.";
+/** A question whose run died mid-answer, closed when its lease passed: never answered twice, so the member is asked to ask again (review, 2026-12-05). */
+export const LOST_LINE = "Thresh lost track of this question. Please ask again.";
 export const HOURLY_LINE = "That's 20 questions this hour for this group. Try again a little later.";
 /** The reply posted while a question is being answered; it is deleted when the answer arrives. */
 export const PLACEHOLDER_LINE = "Thresh is on it…";

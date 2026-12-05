@@ -66,3 +66,5 @@ export const savedText = (by: string, detail: string): string => `Saved by ${by}
 export const cancelledText = (by: string): string => `Cancelled by ${by}`;
 export const EXPIRED_TEXT = "Expired. Nothing was changed. Ask again if you still want it.";
 export const failedText = (reason: string): string => `Couldn't save: ${reason}`;
+/** Save's run died mid-way: whether the change went through is not known (a vote may have been sent). */
+export const UNCONFIRMED_TEXT = "Outcome unconfirmed: Thresh lost track of this change. Check Squads before trying again.";

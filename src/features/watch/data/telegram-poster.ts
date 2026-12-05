@@ -1,7 +1,8 @@
-import { Api } from "grammy";
+import type { Api } from "grammy";
 
 import { TelegramRepository } from "@/features/telegram/data/telegram-repository";
-import { readBotToken } from "@/features/telegram/data/telegram-env";
+import { createBotApi } from "@/features/telegram/data/telegram-api";
+import { readSendingBotToken, readTelegramApiRoot } from "@/features/telegram/data/telegram-env";
 import { urlKeyboard, type UrlButton } from "@/features/telegram/domain/vote-buttons";
 
 export type TelegramPoster = {
@@ -13,12 +14,22 @@ export type TelegramPoster = {
   post(chatId: number, text: string, buttons?: readonly UrlButton[]): Promise<number>;
 };
 
+type Env = Record<string, string | undefined>;
+
+/**
+ * The client alerts are posted with: the production bot only on Vercel's production deployment, the dev bot
+ * everywhere else (readSendingBotToken), so a preview never posts to real groups as the production bot.
+ */
+export function alertBotApi(env: Env = process.env): Api {
+  return createBotApi(readSendingBotToken(env), readTelegramApiRoot(env));
+}
+
 /**
  * Posts alerts with grammY's Api, the same library as the bot. Plain text (no
  * parse mode, so nothing needs escaping) and no link preview. The token is read
  * when a post is made, and never put in an error.
  */
-export function createTelegramPoster(telegram: Pick<TelegramRepository, "findByTreasury" | "listByChat">, makeApi: () => Pick<Api, "sendMessage"> = () => new Api(readBotToken())): TelegramPoster {
+export function createTelegramPoster(telegram: Pick<TelegramRepository, "findByTreasury" | "listByChat">, makeApi: () => Pick<Api, "sendMessage"> = () => alertBotApi()): TelegramPoster {
   return {
     async groupOf(treasuryId) {
       return (await telegram.findByTreasury(treasuryId))?.chatId ?? null;

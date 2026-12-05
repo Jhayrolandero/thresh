@@ -88,6 +88,16 @@ export class TelegramRepository {
     return toAction(row) as PendingAction;
   }
 
+  /**
+   * Stores a proposed change once per request key (a workflow step id plus the proposal's position): a
+   * retried step gets back the row its first attempt made, messageId and all, and does not send it again.
+   */
+  async createActionOnce(input: { treasuryId: string; chatId: number; requestedBy: number; action: ProposedAction; expiresAt: Date; requestKey: string }): Promise<PendingAction> {
+    const [row] = await this.db.insert(telegramActions).values(input).onConflictDoNothing({ target: telegramActions.requestKey }).returning();
+    const stored = row ?? (await this.db.select().from(telegramActions).where(eq(telegramActions.requestKey, input.requestKey)))[0];
+    return toAction(stored) as PendingAction;
+  }
+
   /** Remembers the bot message the buttons are on. */
   async setActionMessage(id: string, messageId: number): Promise<void> {
     await this.db.update(telegramActions).set({ messageId }).where(eq(telegramActions.id, id));

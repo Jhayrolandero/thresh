@@ -50,7 +50,7 @@ Slug: treasury-steward · Parent issue: none yet · Size: light · Stage: 2
 - ~~No connect wallet: paste a treasury address to watch.~~ Replaced: Connect Wallet + Sign In With Solana (user, 2026-12-04, wallet-login brief). Watching stays open to anyone (user, 2026-12-05).
 - Telegram bot: alerts + chat in a linked group; votes stay in Squads.
 - MVP: watch a treasury, explain payments out, price moves + news, rule breaks + draft fix. Not in MVP: learning monthly spending, watching big holders.
-- Local only for now.
+- ~~Local only for now.~~ Deploying on Vercel (Hobby) for the live link: the Telegram bot runs on a webhook + Vercel Workflow, its state in Neon (user, 2026-12-05). Details: docs/telegram-durable-bot.md.
 
 ## Design picks (user, 2026-12-04)
 - High fidelity boards are the design source: HF Log in, HF Main page, HF Agent sets itself up, HF Dashboard (A2 Bento + rules + timeline), HF Alerts + Telegram banner (banner only).
@@ -77,6 +77,6 @@ Slug: treasury-steward · Parent issue: none yet · Size: light · Stage: 2
 - Conflicts with current plan (to confirm): "local only" vs the required live link; CLIProxyAPI can't serve a deployed app; the repo is private and must be public at submission.
 
 ## Ship plan (user, 2026-12-04)
-- Build locally now; deploy on Vercel before Dec 15 for the required live link. Deployed app uses a normal AI API key through the adapter; Telegram webhook and a Vercel cron for the watch loop at deploy time.
+- Build locally now; deploy on Vercel before Dec 15 for the required live link. Deployed app uses a normal AI API key through the adapter; Telegram webhook ~~and a Vercel cron for the watch loop~~ at deploy time. The plan is Hobby, where Vercel Cron runs at most once a day (Vercel docs, Cron Jobs "Usage and pricing"), so cron-job.org calls /api/cron/watch every minute instead (user, 2026-12-05). Setup: docs/deploy-cron.md.
 - Demo story (3 min): paste a real treasury → agent reads it and suggests rules; dashboard with real numbers; a real payment out from an active public treasury (Pyth ops) explained in the app and Telegram; a rule break → devnet Squads vote drafted; a member asks the bot in Telegram and gets an answer with CoinGecko news.
 - Note: CoinGecko onchain data is mainnet only, so payment explanations use a real mainnet treasury; the Squads vote runs on devnet.

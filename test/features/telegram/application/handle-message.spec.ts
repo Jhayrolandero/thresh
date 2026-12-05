@@ -8,13 +8,13 @@ import {
   ADMIN_CHECK_FAILED_LINE,
   ANSWER_FAILED_LINE,
   BAD_CODE_LINE,
-  BUSY_LINE,
   EMPTY_QUESTION_LINE,
   HOURLY_LINE,
   NOT_ADMIN_LINE,
   NOT_LINKED_LINE,
   NO_CODE_LINE,
   PRIVATE_CHAT_LINE,
+  QUEUED_LINE,
 } from "@/features/telegram/domain/copy";
 import { createChatLimiter } from "@/features/telegram/domain/chat-limiter";
 
@@ -225,18 +225,28 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       expect(api.sent.map((s) => s.text)).toEqual(["done"]);
     });
 
-    it("one question at a time per chat: a second mention gets the busy line, then the first still answers", async () => {
+    it("one question at a time per chat: later mentions wait their turn and are answered in arrival order", async () => {
       let finish: (answer: GroupAnswer) => void = () => {};
       ask.mockReturnValueOnce(new Promise<GroupAnswer>((resolve) => (finish = resolve)));
+      ask.mockResolvedValueOnce(says("second answer"));
+      ask.mockResolvedValueOnce(says("third answer"));
       await handle(mention("first"));
       await handle(mention("second", { messageId: 43 }));
-      expect(api.sent).toEqual([{ chatId: CHAT, text: BUSY_LINE, replyToMessageId: 43 }]);
+      await handle(mention("third", { messageId: 44 }));
+      expect(api.sent).toEqual([
+        { chatId: CHAT, text: QUEUED_LINE, replyToMessageId: 43 },
+        { chatId: CHAT, text: QUEUED_LINE, replyToMessageId: 44 },
+      ]);
+      expect(ask).toHaveBeenCalledTimes(1);
       finish(says("first answer"));
       await settle();
-      expect(api.sent.map((s) => s.text)).toEqual([BUSY_LINE, "first answer"]);
-      await handle(mention("third"));
-      await settle();
-      expect(ask).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(api.sent).toHaveLength(5));
+      expect(api.sent.slice(2)).toEqual([
+        { chatId: CHAT, text: "first answer", replyToMessageId: 42 },
+        { chatId: CHAT, text: "second answer", replyToMessageId: 43 },
+        { chatId: CHAT, text: "third answer", replyToMessageId: 44 },
+      ]);
+      expect(ask.mock.calls.map((c) => c[0].text)).toEqual(["first", "second", "third"]);
     });
 
     it("20 an hour per chat, then the hourly line", async () => {

@@ -20,6 +20,8 @@ export type IncomingMessage = {
   from?: Sender;
   /** The message this one answers, when it is a reply. */
   replyTo?: { fromUserId?: number; messageId?: number; text?: string };
+  /** Telegram's id of the update that carried it: the same update sent twice has the same id (dedup). */
+  updateId?: number;
 };
 
 /** A tap on one of the bot's inline buttons. */
@@ -31,6 +33,8 @@ export type IncomingCallback = {
   messageId: number;
   data: string;
   from: Sender;
+  /** Telegram's id of the update that carried the tap (dedup of a question it continues). */
+  updateId?: number;
 };
 
 export type BotIdentity = { id: number; username: string };
