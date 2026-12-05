@@ -5,7 +5,7 @@ import type { RuleSnapshot, SnapshotCoin, SnapshotHoldings } from "./snapshot";
 
 export type StarterRule = { text: string; check: Check };
 
-/** One rule of the pool the starter rules are chosen from. The id is stable (it names the rule, never a coin), so a picker can refer to it. */
+/** One rule of the fitted pool: the fallback and fill-in for the rules the model writes. The id is stable (it names the rule, never a coin). */
 export type StarterCandidate = StarterRule & { id: string; family: Family };
 
 const MAX_RULES = 4;
@@ -145,8 +145,8 @@ export function starterCandidates(snapshot: RuleSnapshot): StarterCandidate[] {
  * Up to four starter rules fitted to the treasury: a pool of candidates whose
  * coins and limits come from its own holdings (top coin, stablecoin share,
  * total value), one per family where it can, filled up from the rest.
- * Deterministic: the same snapshot gives the same rules (the fallback when a
- * picker varies them). With no holdings, the three rules that need none.
+ * Deterministic: the same snapshot gives the same rules (the fallback when the
+ * model's own rules can't be written). With no holdings, the three rules that need none.
  */
 export function starterRules(snapshot: RuleSnapshot): StarterRule[] {
   if (!hasHoldings(snapshot)) return FALLBACK.map((r) => ({ ...r }));
