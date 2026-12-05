@@ -19,3 +19,18 @@ export async function clearLeaseAction(raw: unknown): Promise<AdminActionResult>
 export async function retryPostAction(raw: unknown): Promise<AdminActionResult> {
   return serverAdminActions().retryPost(raw);
 }
+
+/** "Save" on an AI model role: {role, provider, model}. Operators only. */
+export async function saveAiModelAction(raw: unknown): Promise<AdminActionResult> {
+  return serverAdminActions().saveAiModel(raw);
+}
+
+/** "Reset to .env" on an AI model role: {role}. Operators only. */
+export async function resetAiModelAction(raw: unknown): Promise<AdminActionResult> {
+  return serverAdminActions().resetAiModel(raw);
+}
+
+/** "Test": a tiny call to {provider, model} before saving. Operators only. */
+export async function testAiModelAction(raw: unknown): Promise<AdminActionResult> {
+  return serverAdminActions().testAiModel(raw);
+}

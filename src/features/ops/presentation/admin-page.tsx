@@ -3,6 +3,7 @@ import { connection } from "next/server";
 
 import { parseAdminQuery } from "../domain/admin-query";
 import { requireAdmin } from "../application/server-admin";
+import { AiModelsSection } from "./ai-models-section";
 import { ActivitySection } from "./activity-section";
 import { AlertsSection } from "./alerts-section";
 import { DraftsSection } from "./drafts-section";
@@ -66,6 +67,9 @@ async function AdminContent({ searchParams }: { searchParams: SearchParams }) {
         </Suspense>
         <Suspense fallback={<SectionSkeleton title="CoinGecko key" />}>
           <KeySection />
+        </Suspense>
+        <Suspense fallback={<SectionSkeleton title="AI models" />}>
+          <AiModelsSection />
         </Suspense>
         <SetupSection />
       </div>

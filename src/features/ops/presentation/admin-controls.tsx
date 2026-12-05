@@ -12,7 +12,7 @@ import { CTA_BUTTON, ROW_BUTTON } from "./parts";
 const FAILED = "That didn't work. Try again in a moment.";
 
 /** One admin button's life: idle, pending, then the server's answer in words. */
-function useRunner() {
+export function useRunner() {
   const [pending, startTransition] = useTransition();
   const [result, setResult] = useState<AdminActionResult | null>(null);
   const run = (action: () => Promise<AdminActionResult>) => {
@@ -24,7 +24,7 @@ function useRunner() {
   return { pending, result, run };
 }
 
-function Result({ result, className }: { result: AdminActionResult | null; className?: string }) {
+export function Result({ result, className }: { result: AdminActionResult | null; className?: string }) {
   if (!result) return null;
   return (
     <span role={result.ok ? "status" : "alert"} data-admin-result={result.ok ? "ok" : "error"} className={cn("text-[12.5px]", result.ok ? "text-muted-foreground" : "text-accent-text", className)}>
