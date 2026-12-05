@@ -1,5 +1,6 @@
 import { AGENT_NAME } from "../domain/onboarding";
 import { DEVNET_MARKET_LABEL, EMPTY_ACCOUNT_LINE, RULE_NOTED_LINE, THRESH_WALLET_LINE } from "../domain/onboarding-copy";
+import { ACTION_LINES, PAGE_LABELS, type ChatAction, type PageFocus } from "../domain/side-chat";
 
 /**
  * Fixed instructions, in three modes so each call reads only what it needs: a
@@ -92,8 +93,19 @@ Today you can look up a Solana address (wallet, Squads multisig, token mint, pro
 There is no address to check, and you have no tools for addresses. Answer general questions (treasuries, multisigs, Squads, what "2 of 3" means, what you can do) from general knowledge, with no numbers about specific accounts, and no prices or market moves of your own (only a tool's result may give those). If they ask about an account or a balance, ask them to paste the address. Greetings: greet back and say what you can do. ${ANY_TOPIC_LINE} ${CHAT_RULE_LINE}`,
 };
 
-export function onboardingInstructions(mode: PromptMode, options: { votes?: boolean; rename?: boolean; squads?: boolean; market?: boolean; rules?: boolean; scoped?: ScopedReads } = {}): string {
+/**
+ * The side chat on a treasury's page. The page, not the user, supplied the address: it is the treasury they
+ * are looking at, so "this treasury" means it. Nothing but a vote's proposal card appears under an answer.
+ */
+function pageLine(page: PageFocus): string {
+  return `You are in the side chat on the ${PAGE_LABELS[page.page]} page of the treasury at address ${page.address} (${page.network}); the user's first message names it. "This treasury", "here" and "our rules" mean it: use that address with your tools and answer from their results. This page shows no rule cards and no Watch button, so ignore any instruction above to tick rules below or to start watching; rules are managed on the Rules tab.`;
+}
+
+export function onboardingInstructions(mode: PromptMode, options: { votes?: boolean; rename?: boolean; squads?: boolean; market?: boolean; rules?: boolean; scoped?: ScopedReads; page?: PageFocus; action?: ChatAction } = {}): string {
   const extras = [
+    options.page ? pageLine(options.page) : null,
+    // A fixed line per action, never the user's words.
+    options.action ? ACTION_LINES[options.action] : null,
     mode !== "address" && options.market ? MARKET_LINE : null,
     mode === "follow_up" && (options.market || options.rules) ? followUpReads(options) : null,
     mode === "follow_up" && options.votes ? VOTE_LINE : null,

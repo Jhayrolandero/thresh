@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { KIND_LINES, summarizeResult } from "@/features/agent/domain/onboarding-copy";
-import { describeActivity } from "@/features/agent/domain/step-text";
+import { describeActivity, describeCompile, describeFailure, describeRuleTarget, describeRules, describeVote, STEP_LABELS } from "@/features/agent/domain/step-text";
 import type { SquadsActivity } from "@/features/treasury/domain/solana-account";
 
 const activity = (over: Partial<SquadsActivity>): SquadsActivity => ({
@@ -40,5 +40,31 @@ describe("summarizeResult", () => {
 
   it("never says an empty address lives on devnet", () => {
     expect(summarizeResult({ kind: "empty_account", network: "devnet" })).toBe(KIND_LINES.empty_account);
+  });
+});
+
+describe("the rule and vote rows", () => {
+  it("every tool has a label, and a failed row says what could not be done", () => {
+    for (const tool of ["compile_rule", "list_rules", "draft_vote"] as const) expect(STEP_LABELS[tool].length).toBeGreaterThan(0);
+    expect(describeFailure("compile_rule", "failed")).toBe("couldn't read the rule");
+    expect(describeFailure("list_rules", "failed")).toBe("couldn't read the rules");
+    expect(describeFailure("draft_vote", "failed")).toBe("couldn't draft the vote");
+    expect(describeFailure("draft_vote", "timed_out")).toBe("ran out of time");
+  });
+
+  it("shortens a rule to one line", () => {
+    expect(describeRuleTarget("  No coin\n above 40%  ")).toBe("No coin above 40%");
+    expect(describeRuleTarget("x".repeat(50))).toHaveLength(36);
+  });
+
+  it("says what became of a rule, how many rules there are and what a vote came to", () => {
+    expect(describeCompile("compiled")).toBe("ready to add");
+    expect(describeCompile("unsupported")).toBe("can't be checked yet");
+    expect(describeRules([])).toBe("no rules");
+    expect(describeRules([{ status: "broken" }, { status: "ok" }, { status: "broken" }])).toBe("3 rules · 2 broken");
+    expect(describeRules([{ status: "ok" }])).toBe("1 rule · 0 broken");
+    expect(describeVote({ status: "refused" })).toBe("not drafted");
+    expect(describeVote({ status: "drafted", draft: { transactionIndex: 7 } })).toBe("vote #7");
+    expect(describeVote({ status: "already_open", draft: { transactionIndex: 7 } })).toBe("vote #7 · already open");
   });
 });

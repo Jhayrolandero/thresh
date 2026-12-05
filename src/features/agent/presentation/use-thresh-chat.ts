@@ -6,8 +6,20 @@ import { useRouter } from "next/navigation";
 
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
+import type { Mention } from "../domain/side-chat";
+
 import { toRequestMessages, type ChatTurnState } from "./chat-turn";
 import { ONBOARD_API_PATH, type OnboardUIMessage } from "./onboard-message";
+
+/** Where the conversation is posted and what is sent beside it; the home page uses the defaults. */
+export type ThreshChatOptions = {
+  /** The route that answers; the home chat's by default. */
+  api?: string;
+  /** Sent with every message (the side chat: which treasury and page). Read at send time, so it can change between sends. */
+  body?: Record<string, unknown>;
+  /** Turns already on screen (a saved thread). */
+  initialTurns?: ChatTurnState[];
+};
 
 /**
  * The conversation with Thresh. Every send posts the whole conversation (AI
@@ -15,34 +27,47 @@ import { ONBOARD_API_PATH, type OnboardUIMessage } from "./onboard-message";
  * (readUIMessageStream): step rows as tools run, the answer as it is written,
  * then the outcome. A turn that is still running blocks the next send.
  */
-export function useThreshChat() {
+export function useThreshChat({ api = ONBOARD_API_PATH, body, initialTurns = [] }: ThreshChatOptions = {}) {
   const router = useRouter();
-  const [turns, setTurns] = useState<ChatTurnState[]>([]);
+  const [turns, setTurns] = useState<ChatTurnState[]>(initialTurns);
   const controller = useRef<AbortController | null>(null);
   const counter = useRef(0);
+  const bodyRef = useRef(body);
+  useEffect(() => {
+    bodyRef.current = body;
+  });
 
   useEffect(() => () => controller.current?.abort(), []);
 
   const running = turns.at(-1)?.phase === "running";
 
-  /** Runs one turn after `base`, the turns that stay. `network`: a Squad card's network, sent beside the text. */
-  const run = useCallback(async (text: string, base: ChatTurnState[], network?: SolanaNetwork) => {
+  /**
+   * Runs one turn after `base`, the turns that stay. `network`: a Squad card's network, sent beside the text.
+   * `retry`: the same question again, so a route that keeps the conversation can replace the failed try.
+   */
+  const run = useCallback(async (text: string, base: ChatTurnState[], network?: SolanaNetwork, again: { retry?: boolean; regenerate?: string } = {}, mentions: Mention[] = []) => {
     controller.current?.abort();
     const current = new AbortController();
     controller.current = current;
     const id = `turn-${(counter.current += 1)}`;
     const patch = (change: Partial<ChatTurnState>) => setTurns((all) => all.map((t) => (t.id === id ? { ...t, ...change } : t)));
-    setTurns([...base, { id, text, ...(network ? { network } : {}), steps: [], streamed: "", outcome: null, rules: null, phase: "running", startedAt: Date.now(), finishedAt: null }]);
+    setTurns([...base, { id, text, ...(network ? { network } : {}), ...(mentions.length > 0 ? { mentions } : {}), steps: [], streamed: "", outcome: null, rules: null, phase: "running", startedAt: Date.now(), finishedAt: null }]);
 
     try {
-      const transport = new DefaultChatTransport<OnboardUIMessage>({ api: ONBOARD_API_PATH });
+      const transport = new DefaultChatTransport<OnboardUIMessage>({ api });
       const stream = await transport.sendMessages({
         trigger: "submit-message",
         chatId: "thresh",
         messageId: undefined,
         abortSignal: current.signal,
         messages: toRequestMessages(base, text),
-        ...(network ? { body: { network } } : {}),
+        body: {
+          ...bodyRef.current,
+          ...(network ? { network } : {}),
+          ...(mentions.length > 0 ? { mentions: mentions.map(({ kind, label, ref }) => ({ kind, label, ref })) } : {}),
+          ...(again.retry ? { retry: true } : {}),
+          ...(again.regenerate ? { regenerate: again.regenerate } : {}),
+        },
       });
       let answered = false;
       let renamed = false;
@@ -55,12 +80,17 @@ export function useThreshChat() {
         const votesPart = message.parts.find((part) => part.type === "data-votes");
         const squadsPart = message.parts.find((part) => part.type === "data-squads");
         const accessPart = message.parts.find((part) => part.type === "data-access");
+        const compiledPart = message.parts.find((part) => part.type === "data-compiled");
+        const savedPart = message.parts.find((part) => part.type === "data-saved");
         renamed ||= message.parts.some((part) => part.type === "data-renamed");
         patch({
           rules: rulesPart?.type === "data-rules" ? rulesPart.data : null,
           votes: votesPart?.type === "data-votes" ? votesPart.data : undefined,
           squads: squadsPart?.type === "data-squads" ? squadsPart.data : undefined,
           access: accessPart?.type === "data-access" ? accessPart.data : undefined,
+          compiled: compiledPart?.type === "data-compiled" ? compiledPart.data : undefined,
+          questionId: savedPart?.type === "data-saved" ? savedPart.data.questionId : undefined,
+          unsaved: message.parts.some((part) => part.type === "data-unsaved") || undefined,
           steps: message.parts.flatMap((part) => (part.type === "data-step" ? [part.data] : [])),
           streamed: message.parts.findLast((part) => part.type === "text")?.text ?? "",
           outcome,
@@ -74,12 +104,12 @@ export function useThreshChat() {
       if (current.signal.aborted) return;
       patch({ phase: "error", finishedAt: Date.now() });
     }
-  }, [router]);
+  }, [api, router]);
 
   const send = useCallback(
-    (text: string, network?: SolanaNetwork) => {
+    (text: string, network?: SolanaNetwork, mentions?: Mention[]) => {
       if (!text.trim() || running) return;
-      void run(text, turns, network);
+      void run(text, turns, network, {}, mentions);
     },
     [run, running, turns],
   );
@@ -88,10 +118,20 @@ export function useThreshChat() {
   const retry = useCallback(() => {
     const last = turns.at(-1);
     if (!last || last.phase === "running") return;
-    void run(last.text, turns.slice(0, -1), last.network);
+    void run(last.text, turns.slice(0, -1), last.network, { retry: true }, last.mentions);
   }, [run, turns]);
 
-  return { turns, running, send, retry };
+  /**
+   * Asks the last message again after a good answer, in place of it: the saved question's id goes with it (when there is one),
+   * so the server leaves the old answer out of what the model sees and removes it once the new one is saved.
+   */
+  const regenerate = useCallback(() => {
+    const last = turns.at(-1);
+    if (!last || last.phase === "running") return;
+    void run(last.text, turns.slice(0, -1), last.network, { regenerate: last.questionId }, last.mentions);
+  }, [run, turns]);
+
+  return { turns, running, send, retry, regenerate };
 }
 
 /** Ticks while a turn runs so its card can show elapsed time. */

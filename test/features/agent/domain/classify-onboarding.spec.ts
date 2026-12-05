@@ -66,3 +66,36 @@ describe("classifyOnboarding", () => {
     expect(classifyOnboarding(evidence)).toMatchObject({ kind: "token_mint", address: B });
   });
 });
+
+describe("pinned networks (per address)", () => {
+  it("a pinned address is decided on its network alone, with no fallback to mainnet", () => {
+    const evidence = { candidates: candidates(A), inspections: [seen(A, "devnet", "wallet")], pinnedNetworks: new Map([[A, "devnet" as const]]) };
+    expect(classifyOnboarding(evidence)).toMatchObject({ kind: "wallet", address: A, network: "devnet" });
+  });
+
+  it("a pinned address keeps its pin next to an unpinned one: each is decided its own way", () => {
+    // A is pinned to devnet (nothing read on mainnet); B is unpinned and read mainnet first.
+    const evidence = {
+      candidates: candidates(A, B),
+      inspections: [seen(A, "devnet", "wallet"), seen(B, "mainnet", "token_mint")],
+      pinnedNetworks: new Map([[A, "devnet" as const]]),
+    };
+    expect(classifyOnboarding(evidence)).toMatchObject({ kind: "wallet", address: A, network: "devnet" });
+  });
+
+  it("the unpinned address next to a pinned one still needs both networks to be called empty", () => {
+    const evidence = {
+      candidates: candidates(B, A),
+      inspections: [seen(A, "devnet", "token_mint"), seen(B, "mainnet", "empty_account")],
+      pinnedNetworks: new Map([[A, "devnet" as const]]),
+    };
+    expect(classifyOnboarding(evidence)).toBeNull();
+    expect(undecidedReason(evidence)).toBe("devnet_unreachable");
+  });
+
+  it("a pinned address whose network could not be read is undecided, with no devnet_unreachable claim", () => {
+    const evidence = { candidates: candidates(A), inspections: [], pinnedNetworks: new Map([[A, "devnet" as const]]) };
+    expect(classifyOnboarding(evidence)).toBeNull();
+    expect(undecidedReason(evidence)).toBe("unreachable");
+  });
+});

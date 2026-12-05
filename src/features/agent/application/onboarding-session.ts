@@ -40,11 +40,15 @@ import {
   describeCandidates,
   describeFailure,
   describeHoldings,
+  describeCompile,
   describeInspection,
   describeMemberSquads,
   describeRuleStatus,
   describeSuggestions,
   describeTransfers,
+  describeRuleTarget,
+  describeRules,
+  describeVote,
 } from "../domain/step-text";
 
 /** Squads votes from chat (vote-drafts feature): rules at an address, and a draft for one of them. */
@@ -170,14 +174,42 @@ export function createOnboardingSession(
     network?: SolanaNetwork;
     /** A group chat's treasury: rule_status reads only its rules, and market answers are labelled when it is on devnet. */
     scope?: GroupScope;
+    /**
+     * The treasury the chat sits on (the side chat on a treasury page): its address counts as one the
+     * user wrote and is read on its page's network only. The page chose it, not a message, so a
+     * message can't change it; the latest message's own addresses still decide what a turn checks.
+     */
+    focus?: { address: string; network: SolanaNetwork };
   } = {},
 ) {
   const now = deps.now ?? Date.now;
   let squadsRun: Promise<SquadsOutcome> | null = null;
   const candidates = extractCandidates(texts.latest);
-  /** Only the latest message's addresses can be pinned. */
+  const focus = options.focus;
+  /** The network a Squad card was picked on: only the latest message's addresses can be pinned by it. */
   const pinnedNetwork = candidates.length > 0 ? options.network : undefined;
   const allowed = new Set([...candidates, ...(texts.earlier ?? []).flatMap(extractCandidates)].map((c) => c.address));
+  if (focus) allowed.add(focus.address);
+  /**
+   * The network an address is read on alone (no fallback to the other), or undefined when mainnet-then-devnet applies.
+   * A card's network wins for the latest message's addresses; otherwise the page's own address stays on the page's
+   * network, whether the model looks it up or the user pastes it.
+   */
+  const pinFor = (address: string): SolanaNetwork | undefined => {
+    // A group's own treasury is on the network we store for it: never the same address on the other one.
+    if (options.scope?.address === address) return options.scope.network;
+    if (pinnedNetwork !== undefined && candidates.some((c) => c.address === address)) return pinnedNetwork;
+    return focus?.address === address ? focus.network : undefined;
+  };
+  /** The pins of the addresses the kind is decided for, one per address: a pinned address and an unpinned one in the same message each keep their own rule. */
+  const decidedPins = (): Map<string, SolanaNetwork> => {
+    const pins = new Map<string, SolanaNetwork>();
+    for (const { address } of subjects()) {
+      const pin = pinFor(address);
+      if (pin !== undefined) pins.set(address, pin);
+    }
+    return pins;
+  };
   const own: ReadonlySet<string> = deps.threshWallets ?? new Set();
   const renamed: ChatRename[] = [];
   const rows = new Map<string, OnboardStep>();
@@ -190,6 +222,8 @@ export function createOnboardingSession(
   const key = (network: SolanaNetwork, address: string) => `${network}:${address}`;
   const proposals: CompileResult[] = [];
   let compiling = 0;
+  /** compile_rule rows are one per call: their ids count the calls. */
+  let compileCalls = 0;
   /** Rules list_rules returned this turn, by id: the only ids draft_vote accepts. */
   const listedRules = new Map<string, ChatRule>();
   const votes: ChatVote[] = [];
@@ -275,12 +309,10 @@ export function createOnboardingSession(
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be inspected." };
     attempted.add(address);
     if (own.has(address)) return { refused: THRESH_WALLET_LINE };
-    // A group's own treasury is on the network we store for it: never the same address on the other one.
-    const scoped = options.scope !== undefined && options.scope.address === address ? options.scope.network : undefined;
-    const pinned = scoped !== undefined || (pinnedNetwork !== undefined && candidates.some((c) => c.address === address));
-    const first = await inspectOn(address, scoped ?? (pinned ? pinnedNetwork : network) ?? network, by);
+    const pin = pinFor(address);
+    const first = await inspectOn(address, pin ?? network, by);
     let found = first;
-    if (!pinned && network === "mainnet" && first.kind === "empty_account") {
+    if (pin === undefined && network === "mainnet" && first.kind === "empty_account") {
       const devnet = await inspectOn(address, "devnet", by);
       if (devnet.kind !== "empty_account") found = devnet;
     }
@@ -394,8 +426,15 @@ export function createOnboardingSession(
     if (compiling + proposals.length >= MAX_PROPOSALS) return { refused: `At most ${MAX_PROPOSALS} rules per message.` };
     compiling += 1;
     try {
-      const swapTo = await untilStopped(resolveAction(input, deps.resolveToken), signal);
-      const result = interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, chooseNumbers: true, heldCoins: null, swapTo });
+      // One row per call (a message may hold several rules): the rule's words, then what became of them.
+      const result = await track(
+        { id: `compile_rule:${compileCalls++}`, tool: "compile_rule", target: describeRuleTarget(input.text), by: "agent" },
+        async () => {
+          const swapTo = await resolveAction(input, deps.resolveToken);
+          return interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, chooseNumbers: true, heldCoins: null, swapTo });
+        },
+        (compiled) => describeCompile(compiled.status),
+      );
       proposals.push(result);
       if (proposing && result.status === "compiled") {
         const recorded = propose({ kind: "add_rule", text: result.text, check: result.check, preview: result.preview, note: result.note });
@@ -415,10 +454,22 @@ export function createOnboardingSession(
     if (!deps.votes) return { refused: "Votes can't be drafted here." };
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be looked up." };
     if (notThisGroups(address)) return THIS_GROUP_ONLY;
-    const listed = await untilStopped(deps.votes.listRules(address), signal);
-    // A group's rules are those of its own treasury, not of the same address on the other network.
-    const rules = proposing ? listed.filter((r) => r.treasury.address === proposing.address && r.treasury.network === proposing.network) : listed;
-    for (const rule of rules) listedRules.set(rule.id, rule);
+    const votesDep = deps.votes;
+    const rules = await track(
+      { id: `list_rules:${address}`, tool: "list_rules", target: shortenAddress(address), by: "agent" },
+      async () => {
+        const listed = await votesDep.listRules(address);
+        // A group's rules are those of its own treasury, not of the same address on the other network.
+        const own = proposing
+          ? listed.filter((r) => r.treasury.address === proposing.address && r.treasury.network === proposing.network)
+          : focus?.address === address
+            ? listed.filter((r) => r.treasury.network === focus.network)
+            : listed;
+        for (const rule of own) listedRules.set(rule.id, rule);
+        return own;
+      },
+      describeRules,
+    );
     if (rules.length === 0) return { skipped: "No watched treasury at this address has rules. Rules are added on the treasury's page." };
     return { rules: rules.map((r) => ({ id: r.id, text: r.text, status: r.status, now: r.now, network: r.treasury.network })) };
   }
@@ -435,8 +486,15 @@ export function createOnboardingSession(
     if (proposing) return proposeVote(rule);
     if (votes.length > 0) return { refused: "One vote per message." };
     let outcome: DraftOutcome;
+    const votesDep = deps.votes;
     try {
-      outcome = await deps.votes.draft(rule.treasury, ruleId);
+      // Not cut short by the run's deadline (see above), so its row has a signal of its own.
+      outcome = await track(
+        { id: `draft_vote:${ruleId}`, tool: "draft_vote", target: describeRuleTarget(rule.text), by: "agent" },
+        () => votesDep.draft(rule.treasury, ruleId),
+        describeVote,
+        new AbortController().signal,
+      );
     } catch (error) {
       if (error instanceof EditRefusedError) return { status: "refused", reason: error.message };
       return { error: error instanceof DraftTransactionError ? `Drafting failed on ${rule.treasury.network}: ${error.message}` : "Drafting failed (network or database). Do not say a vote exists." };
@@ -796,8 +854,8 @@ export function createOnboardingSession(
     votes: (): ChatVote[] => [...votes],
     /** The rules compiled from this message, in the order the model sent them. */
     proposals: (): CompileResult[] => [...proposals],
-    classify: (): Classification | null => classifyOnboarding({ candidates: subjects(), inspections: [...inspections.values()], own, pinnedNetwork }),
-    undecidedReason: (): UndecidedReason => undecidedReason({ candidates: subjects(), inspections: [...inspections.values()], own, pinnedNetwork }),
+    classify: (): Classification | null => classifyOnboarding({ candidates: subjects(), inspections: [...inspections.values()], own, pinnedNetworks: decidedPins() }),
+    undecidedReason: (): UndecidedReason => undecidedReason({ candidates: subjects(), inspections: [...inspections.values()], own, pinnedNetworks: decidedPins() }),
     steps: (): OnboardStep[] => [...rows.values()],
   };
 }

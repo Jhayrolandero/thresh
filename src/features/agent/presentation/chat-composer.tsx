@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, type KeyboardEvent, type RefObject } from "react";
+import { useLayoutEffect, type KeyboardEvent, type RefObject, type SyntheticEvent } from "react";
 import { ArrowUpIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -99,11 +99,13 @@ export function ChatComposer({
   );
 }
 
-function GrowingTextarea({
+/** The text area both composers use: fits its height to the text, up to MAX_HEIGHT_PX. */
+export function GrowingTextarea({
   textareaRef,
   value,
   onChange,
   onKeyDown,
+  onSelect,
   placeholder,
   autoFocus,
   rows,
@@ -115,6 +117,8 @@ function GrowingTextarea({
   value: string;
   onChange: (value: string) => void;
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+  /** The caret or selection moved (the side chat's menus follow the caret). */
+  onSelect?: (event: SyntheticEvent<HTMLTextAreaElement>) => void;
   placeholder: string;
   autoFocus?: boolean;
 }) {
@@ -138,6 +142,7 @@ function GrowingTextarea({
       autoFocus={autoFocus}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={onKeyDown}
+      onSelect={onSelect}
       className={cn("block w-full resize-none bg-transparent leading-normal text-foreground outline-none placeholder:text-dim", rows === 3 && "min-h-[84px]", className)}
     />
   );
