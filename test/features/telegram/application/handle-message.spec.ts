@@ -104,6 +104,13 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       expect(await database.telegram.findByChat(CHAT)).toBeNull();
     });
 
+    it("a used code in the group it already linked says so, not that it didn't work", async () => {
+      await newCode();
+      await handle(groupMessage({ text: "/link 7GK2-4821" }));
+      await handle(groupMessage({ text: "/link 7GK2-4821" }));
+      expect(api.sent[1].text).toBe("This group is already linked to Studio treasury. Mention me to ask anything.");
+    });
+
     it("/link with no code says how to use it", async () => {
       await handle(groupMessage({ text: "/link" }));
       expect(api.sent[0].text).toBe(NO_CODE_LINE);

@@ -9,6 +9,7 @@ import {
   ADMIN_CHECK_FAILED_LINE,
   ANSWER_FAILED_LINE,
   BAD_CODE_LINE,
+  alreadyLinkedLine,
   BUSY_LINE,
   EMPTY_QUESTION_LINE,
   HOURLY_LINE,
@@ -82,7 +83,13 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
     if (!code) return reply(message, codeText ? BAD_CODE_LINE : NO_CODE_LINE);
     const treasuryId = await deps.telegram.redeemCode(code, new Date(deps.now()));
     const treasury = treasuryId ? await deps.treasuries.getById(treasuryId) : null;
-    if (!treasury) return reply(message, BAD_CODE_LINE);
+    if (!treasury) {
+      // A used code in a group that is already linked (e.g. the "Add to group" start
+      // link already redeemed it): say so instead of "that code didn't work".
+      const existing = await deps.telegram.findByChat(message.chatId);
+      const linkedTo = existing ? await deps.treasuries.getById(existing.treasuryId) : null;
+      return reply(message, linkedTo ? alreadyLinkedLine(labelOf(linkedTo)) : BAD_CODE_LINE);
+    }
     try {
       await deps.telegram.link({
         treasuryId: treasury.id,
