@@ -5,6 +5,8 @@ import { PlusIcon } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+import { readAdminWallet } from "@/features/ops/application/server-admin";
+
 import { readServerSession } from "../application/server-auth";
 import { AccountMenu } from "./account-menu";
 import { ConnectWalletButton } from "./connect-wallet-button";
@@ -17,9 +19,10 @@ export async function AccountSlot() {
   await connection();
   const session = await readServerSession();
   if (!session) return <ConnectWalletButton />;
+  const admin = (await readAdminWallet()) !== null;
   return (
     <div className="flex items-center gap-6">
-      <AccountMenu wallet={session.wallet} />
+      <AccountMenu wallet={session.wallet} admin={admin} />
       <Link href="/" className={cn(buttonVariants({ variant: "secondary" }), "h-8 gap-1.5 px-3 text-[13px]")}>
         <PlusIcon className="size-3.5" strokeWidth={1.75} />
         New treasury

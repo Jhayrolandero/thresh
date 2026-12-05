@@ -1,4 +1,6 @@
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
+import { recordSafely, type RecordActivity } from "@/features/ops/application/record-activity";
+import { MAX_DETAIL, type ActivityInput } from "@/features/ops/domain/activity";
 import { addRule, deleteRule, RuleInputError, setRuleEnabled, type ManageDeps, type TreasuryTarget } from "@/features/rules/application/manage-rules";
 import { LabelInputError, renameTreasury } from "@/features/treasury/application/rename-treasury";
 import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
@@ -18,37 +20,51 @@ export type ExecuteDeps = {
   treasuries: Pick<TreasuryRepository, "setLabel">;
   /** The vote-drafts feature's own entry point: it re-checks that the rule is broken now. */
   draftVote: (target: TreasuryTarget, ruleId: string) => Promise<DraftOutcome>;
+  /** Notes each change in the activity log (ops feature); absent: nothing is recorded. */
+  record?: RecordActivity;
 };
 
-/** Makes one confirmed change on the group's treasury, the same way the web does. Returns the line to show; throws ActionFailedError with a reason that is safe to show. */
-export async function executeAction(deps: ExecuteDeps, target: TreasuryTarget, action: ProposedAction): Promise<string> {
+type Done = { line: string; /** What to log; null when nothing new was made (a vote that was already open). */ event: Pick<ActivityInput, "action" | "detail"> | null };
+const detailOf = (text: string): string => text.slice(0, MAX_DETAIL);
+
+/**
+ * Makes one confirmed change on the group's treasury, the same way the web does, and logs it as done by
+ * the Telegram user who tapped Save. Returns the line to show; throws ActionFailedError with a reason that is safe to show.
+ */
+export async function executeAction(deps: ExecuteDeps, target: TreasuryTarget, action: ProposedAction, by?: number): Promise<string> {
+  let done: Done;
   try {
-    return await run(deps, target, action);
+    done = await run(deps, target, action);
   } catch (error) {
     if (error instanceof ActionFailedError) throw error;
     if (error instanceof RuleInputError || error instanceof LabelInputError) throw new ActionFailedError(error.message);
     if (error instanceof DraftTransactionError) throw new ActionFailedError(`drafting failed on ${target.network}: ${error.message}`);
     throw new ActionFailedError(action.kind === "draft_vote" ? "drafting failed (network or database). Check Squads before asking again." : "something went wrong (network or database). Nothing was changed.");
   }
+  // After the change is made and outside the try: a log that fails never turns a saved change into a failure.
+  if (done.event) await recordSafely(deps.record, { ...done.event, telegramUserId: by ?? null, treasury: target });
+  return done.line;
 }
 
-async function run(deps: ExecuteDeps, target: TreasuryTarget, action: ProposedAction): Promise<string> {
+async function run(deps: ExecuteDeps, target: TreasuryTarget, action: ProposedAction): Promise<Done> {
   switch (action.kind) {
     case "add_rule":
       // addRule checks the check and its numbers again: the stored JSON is not trusted.
       await addRule(deps.manage, target, { text: action.text, check: action.check, addedBy: "you" });
-      return `Added: "${action.text}"`;
+      return { line: `Added: "${action.text}"`, event: { action: "rule_add", detail: detailOf(action.text) } };
     case "set_rule_enabled":
       await setRuleEnabled(deps.manage, target, action.ruleId, action.enabled);
-      return `${action.enabled ? "Resumed" : "Paused"}: "${action.ruleText}"`;
+      return { line: `${action.enabled ? "Resumed" : "Paused"}: "${action.ruleText}"`, event: { action: action.enabled ? "rule_resume" : "rule_pause", detail: detailOf(action.ruleText) } };
     case "delete_rule":
       await deleteRule(deps.manage, target, action.ruleId);
-      return `Deleted: "${action.ruleText}"`;
+      return { line: `Deleted: "${action.ruleText}"`, event: { action: "rule_delete", detail: detailOf(action.ruleText) } };
     case "rename":
       await renameTreasury({ treasuries: deps.treasuries }, target, action.label);
-      return `Treasury renamed to "${action.label}"`;
-    case "draft_vote":
-      return voteLine(await deps.draftVote(target, action.ruleId), target);
+      return { line: `Treasury renamed to "${action.label}"`, event: { action: "rename", detail: detailOf(action.label) } };
+    case "draft_vote": {
+      const outcome = await deps.draftVote(target, action.ruleId);
+      return { line: voteLine(outcome, target), event: outcome.status === "drafted" ? { action: "vote_draft", detail: detailOf(action.ruleText) } : null };
+    }
   }
 }
 

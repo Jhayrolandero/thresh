@@ -5,6 +5,7 @@ import type { CompileResult } from "@/features/rules/application/compile-rule";
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
 import { createTokenResolver } from "@/features/rules/application/resolve-swap-token";
 import { suggestRules } from "@/features/rules/application/server-rules";
+import { recordActivity } from "@/features/ops/application/server-activity";
 import { renameServerTreasuriesAt } from "@/features/treasury/application/server-treasuries";
 import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/server-client";
 import { readServerHoldings } from "@/features/treasury/data/coingecko/server-holdings";
@@ -147,14 +148,23 @@ export function createServerOnboardingDeps(wallet: string | null = null): Onboar
         const check = await checkEditRightsFor(wallet, treasury, treasury);
         if (!check.ok) throw new EditRefusedError(check.error);
       }
-      return renameServerTreasuriesAt(address, label);
+      const outcome = await renameServerTreasuriesAt(address, label);
+      if (outcome.status === "renamed") {
+        for (const treasury of watched.filter((t) => outcome.networks.includes(t.network))) {
+          await recordActivity({ action: "rename", wallet, treasury, detail: outcome.label });
+        }
+      }
+      return outcome;
     },
     votes: {
       listRules: listRulesAt,
       draft: async (treasury, ruleId) => {
         const check = await checkEditRightsFor(wallet, treasury);
         if (!check.ok) throw new EditRefusedError(check.error);
-        return draftVoteForRule(treasury, ruleId);
+        const outcome = await draftVoteForRule(treasury, ruleId);
+        // A refused draft, or one that was already open, made nothing new.
+        if (outcome.status === "drafted") await recordActivity({ action: "vote_draft", wallet, treasury });
+        return outcome;
       },
     },
     resolveToken: createTokenResolver(createServerCoinGeckoClient()),

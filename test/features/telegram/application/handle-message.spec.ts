@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AskThresh, GroupAnswer } from "@/features/telegram/application/ask-thresh";
+import type { RecordActivity } from "@/features/ops/application/record-activity";
 import { createMessageHandler } from "@/features/telegram/application/handle-message";
 import {
   ADMIN_CHECK_FAILED_LINE,
@@ -28,6 +29,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
   let clock = T0;
   let api: ReturnType<typeof fakeApi>;
   let ask: ReturnType<typeof vi.fn<AskThresh>>;
+  let record: ReturnType<typeof vi.fn<RecordActivity>>;
   let work: Promise<void>[];
   let handle: ReturnType<typeof createMessageHandler>;
 
@@ -43,6 +45,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
     api = fakeApi();
     ask = vi.fn<AskThresh>(async () => says("It holds 3 coins."));
     work = [];
+    record = vi.fn<RecordActivity>(async () => undefined);
     handle = createMessageHandler({
       bot: BOT,
       api,
@@ -51,6 +54,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       ask,
       limiter: createChatLimiter({ now: () => clock }),
       now: () => clock,
+      record,
       background: (w) => work.push(w),
     });
   }, HOOK_TIMEOUT_MS);
@@ -69,6 +73,31 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
           text: "Linked to Studio treasury. I'll post payments out, big price moves and broken rules here. Mention me to ask anything. I can't move money.",
         },
       ]);
+    });
+
+    it("notes the link in the activity log: the wallet that asked for the code on the web, the Telegram user who sent it, the treasury", async () => {
+      const WALLET_OF_ASKER = "H4kPmaya111111111111111111111111111111v9Xe";
+      await database.telegram.issueCode({ treasuryId, code: "WLT2-1111", expiresAt: new Date(clock + 10 * 60_000), issuedByWallet: WALLET_OF_ASKER });
+      await handle(groupMessage({ text: "/link WLT2-1111" }));
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledWith({ action: "telegram_link", wallet: WALLET_OF_ASKER, telegramUserId: ADMIN.id, treasury: { id: treasuryId } });
+    });
+
+    it("a code made by a script has no wallet to name, and a code that fails is not logged", async () => {
+      await newCode();
+      await handle(groupMessage({ text: "/link 7GK2-4821" }));
+      expect(record).toHaveBeenCalledWith(expect.objectContaining({ action: "telegram_link", wallet: null }));
+      record.mockClear();
+      await handle(groupMessage({ text: "/link ZZZZ-0000" }));
+      await handle(groupMessage({ text: "/link" }));
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it("still links and answers when the activity log fails", async () => {
+      record.mockRejectedValue(new Error("db down"));
+      await newCode();
+      await handle(groupMessage({ text: "/link 7GK2-4821" }));
+      expect(api.sent[0].text).toMatch(/^Linked to Studio treasury\./);
     });
 
     it("/start <code> (what Add to a Telegram group sends) links too, with or without @bot", async () => {
@@ -137,7 +166,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       await handle(groupMessage({ chatKind: "private", chatId: 5, text: "/start 7GK2-4821" }));
       await handle(groupMessage({ chatKind: "private", chatId: 5, text: "hi" }));
       expect(api.sent.map((s) => s.text)).toEqual([PRIVATE_CHAT_LINE, PRIVATE_CHAT_LINE]);
-      expect(await database.telegram.redeemCode("7GK2-4821", new Date(clock))).toBe(treasuryId);
+      expect(await database.telegram.redeemCode("7GK2-4821", new Date(clock))).toMatchObject({ treasuryId });
     });
 
     it("a channel is ignored", async () => {

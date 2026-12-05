@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 
 import { z } from "zod";
 
+import { recordActivity } from "@/features/ops/application/server-activity";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 
 import { finishLogin, startLogin, type LoginDeps } from "../application/wallet-login";
@@ -27,6 +28,8 @@ const verifyBody = z.object({
 export type AuthRouteDeps = {
   loginDeps: () => LoginDeps;
   secret: () => string | null;
+  /** Called with the wallet after a good signature (the ops feature counts the login). Must not throw. */
+  onLogin?: (wallet: string) => Promise<void>;
 };
 
 const serverDeps: AuthRouteDeps = {
@@ -37,6 +40,7 @@ const serverDeps: AuthRouteDeps = {
     now: Date.now,
   }),
   secret: readSessionSecret,
+  onLogin: (wallet) => recordActivity({ action: "login", wallet }),
 };
 
 /** The domain the message names: the host the page talks to (no scheme). */
@@ -122,6 +126,7 @@ export function createAuthHandlers(deps: AuthRouteDeps) {
         const outcome = await finishLogin(deps.loginDeps(), { nonce, address, signature: Buffer.from(signature, "base64"), walletName });
         if (!outcome.ok) return json({ error: outcome.error }, 401, [clearNonce]);
         const { session } = outcome;
+        await deps.onLogin?.(session.wallet);
         return json({ wallet: session.wallet, walletName: session.walletName }, 200, [sessionCookie(sealSession(session, secret), SESSION_TTL_SECONDS), clearNonce]);
       } catch {
         return json({ error: FAILED }, 500, [clearNonce]);

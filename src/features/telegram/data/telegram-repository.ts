@@ -8,6 +8,8 @@ import type { TreasuryDb } from "@/features/treasury/data/db/treasury-repository
 import type { PendingAction } from "../domain/pending-action";
 import type { TelegramLink } from "../domain/telegram-link";
 
+export type RedeemedCode = { treasuryId: string; issuedByWallet: string | null };
+
 /** Thrown by issueCode when the random code is already taken: the caller draws another. */
 export class LinkCodeTakenError extends Error {}
 
@@ -28,7 +30,7 @@ export class TelegramRepository {
    * telegram:check next to the page's): issuing only sweeps the treasury's
    * used and expired ones, so the table does not grow with every page load.
    */
-  async issueCode(input: { treasuryId: string; code: string; expiresAt: Date; now?: Date }): Promise<void> {
+  async issueCode(input: { treasuryId: string; code: string; expiresAt: Date; now?: Date; issuedByWallet?: string | null }): Promise<void> {
     const { now = new Date(), ...row } = input;
     await this.db
       .delete(linkCodes)
@@ -42,17 +44,17 @@ export class TelegramRepository {
   }
 
   /**
-   * Uses a code once: the treasury it was for, or null when it is unknown,
-   * used or expired. One statement, so two groups sending the same code
-   * cannot both win.
+   * Uses a code once: the treasury it was for and the wallet that asked for it (null for a code made
+   * by a script), or null when it is unknown, used or expired. One statement, so two groups
+   * sending the same code cannot both win.
    */
-  async redeemCode(code: string, now: Date): Promise<string | null> {
+  async redeemCode(code: string, now: Date): Promise<RedeemedCode | null> {
     const [row] = await this.db
       .update(linkCodes)
       .set({ usedAt: now })
       .where(and(eq(linkCodes.code, code), isNull(linkCodes.usedAt), gt(linkCodes.expiresAt, now)))
-      .returning({ treasuryId: linkCodes.treasuryId });
-    return row?.treasuryId ?? null;
+      .returning({ treasuryId: linkCodes.treasuryId, issuedByWallet: linkCodes.issuedByWallet });
+    return row ?? null;
   }
 
   /** Links a treasury to a group, replacing the group it had. */

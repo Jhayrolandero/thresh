@@ -1,5 +1,7 @@
 import { Suspense } from "react";
 
+import { AdminSidebarEntry } from "@/features/ops/presentation/admin-sidebar-entry";
+
 import { SidebarHeading, WatchedTreasuries, WatchedTreasuriesSkeleton } from "./watched-treasuries";
 
 /** The 256px treasuries list; the status bar's Sidebar toggle shows and hides it. */
@@ -15,6 +17,9 @@ export function AppSidebar() {
         }
       >
         <WatchedTreasuries />
+      </Suspense>
+      <Suspense fallback={null}>
+        <AdminSidebarEntry />
       </Suspense>
     </nav>
   );

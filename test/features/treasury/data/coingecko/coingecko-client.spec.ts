@@ -447,3 +447,17 @@ describe("swap-token lookups (recorded 2026-12-04)", () => {
     expect(await client.getSolanaTokenByMint("W6G1dJmVNb7VhS3i9LdsQXzAtoviowTsGDZhzMnS4h3")).toBeNull();
   });
 });
+
+describe("getKeyInfo", () => {
+  it("maps the recorded GET /key answer", async () => {
+    const { client, calls } = clientServing(fixture("key-check"));
+    expect(await client.getKeyInfo()).toEqual({ plan: "Other", ratePerMinute: 500, monthlyCredit: 500000, callsThisMonth: 4 });
+    expect(calls[0].url.pathname).toBe("/api/v3/key");
+    expect(calls[0].headers["x-cg-pro-api-key"]).toBe(TEST_KEY);
+  });
+
+  it("an answer without the usage fields is a shape error, not made-up numbers", async () => {
+    const { client } = clientServing({ plan: "Other" });
+    await expect(client.getKeyInfo()).rejects.toBeInstanceOf(CoinGeckoShapeError);
+  });
+});

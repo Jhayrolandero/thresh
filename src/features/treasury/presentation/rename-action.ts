@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { checkEditRights } from "@/features/auth/application/server-auth";
+import { recordActivity } from "@/features/ops/application/server-activity";
 
 import { LabelInputError } from "../application/rename-treasury";
 import { renameServerTreasury } from "../application/server-treasuries";
@@ -28,6 +29,7 @@ export async function renameTreasuryAction(raw: unknown): Promise<RenameResult> 
     const label = await renameServerTreasury(parsed.data, parsed.data.label);
     // The sidebar and the header read labels from the database per request.
     revalidatePath("/", "layout");
+    await recordActivity({ action: "rename", wallet: allowed.wallet, treasury: parsed.data, detail: label });
     return { ok: true, label };
   } catch (error) {
     // Driver errors can carry hosts: only our own input errors are shown.

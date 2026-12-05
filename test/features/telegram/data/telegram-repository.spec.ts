@@ -41,30 +41,35 @@ describe("TelegramRepository (in-process Postgres, real migration files)", () =>
   describe("link codes", () => {
     it("a code works once, for its treasury", async () => {
       await repo.issueCode({ treasuryId: pyth, code: "7GK2-4821", expiresAt: at(10) });
-      expect(await repo.redeemCode("7GK2-4821", at(1))).toBe(pyth);
+      expect(await repo.redeemCode("7GK2-4821", at(1))).toMatchObject({ treasuryId: pyth });
       expect(await repo.redeemCode("7GK2-4821", at(2))).toBeNull();
+    });
+
+    it("a code made on the web keeps the wallet that asked for it, and redeeming returns it", async () => {
+      await repo.issueCode({ treasuryId: pyth, code: "WALL-0001", expiresAt: at(10), issuedByWallet: WALLET });
+      expect(await repo.redeemCode("WALL-0001", at(1))).toEqual({ treasuryId: pyth, issuedByWallet: WALLET });
     });
 
     it("an expired or unknown code does not work, and expiry is checked at the moment given", async () => {
       await repo.issueCode({ treasuryId: pyth, code: "7GK2-4821", expiresAt: at(10) });
       expect(await repo.redeemCode("7GK2-4821", at(10))).toBeNull(); // 10:00 exactly is already over
       expect(await repo.redeemCode("ZZZZ-0000", at(1))).toBeNull();
-      expect(await repo.redeemCode("7GK2-4821", at(9))).toBe(pyth); // the failed tries used nothing
+      expect(await repo.redeemCode("7GK2-4821", at(9))).toMatchObject({ treasuryId: pyth }); // the failed tries used nothing
     });
 
     it("two groups sending the same code: one wins", async () => {
       await repo.issueCode({ treasuryId: pyth, code: "7GK2-4821", expiresAt: at(10) });
       const results = await Promise.all([repo.redeemCode("7GK2-4821", at(1)), repo.redeemCode("7GK2-4821", at(1))]);
-      expect(results.filter((r) => r === pyth)).toHaveLength(1);
+      expect(results.filter((r) => r?.treasuryId === pyth)).toHaveLength(1);
     });
 
     it("live codes live side by side: a second tab or telegram:check does not kill the first", async () => {
       await repo.issueCode({ treasuryId: pyth, code: "AAAA-1111", expiresAt: at(10), now: at(0) });
       await repo.issueCode({ treasuryId: pyth, code: "CCCC-3333", expiresAt: at(11), now: at(1) });
       await repo.issueCode({ treasuryId: other, code: "BBBB-2222", expiresAt: at(10), now: at(1) });
-      expect(await repo.redeemCode("AAAA-1111", at(2))).toBe(pyth);
-      expect(await repo.redeemCode("CCCC-3333", at(2))).toBe(pyth);
-      expect(await repo.redeemCode("BBBB-2222", at(2))).toBe(other);
+      expect(await repo.redeemCode("AAAA-1111", at(2))).toMatchObject({ treasuryId: pyth });
+      expect(await repo.redeemCode("CCCC-3333", at(2))).toMatchObject({ treasuryId: pyth });
+      expect(await repo.redeemCode("BBBB-2222", at(2))).toMatchObject({ treasuryId: other });
     });
 
     it("issuing sweeps the treasury's used and expired codes, and only its own", async () => {

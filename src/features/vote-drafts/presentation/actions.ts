@@ -3,6 +3,7 @@
 import { z } from "zod";
 
 import { checkEditRights } from "@/features/auth/application/server-auth";
+import { recordActivity } from "@/features/ops/application/server-activity";
 import type { ActionResult } from "@/features/rules/presentation/actions";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
@@ -19,11 +20,15 @@ export async function draftVoteAction(raw: unknown): Promise<ActionResult<DraftO
   if (!parsed.success) return { ok: false, error: "That rule is not valid." };
   const allowed = await checkEditRights(parsed.data);
   if (!allowed.ok) return allowed;
+  let outcome: DraftOutcome;
   try {
-    return { ok: true, data: await draftVoteForRule(parsed.data, parsed.data.ruleId) };
+    outcome = await draftVoteForRule(parsed.data, parsed.data.ruleId);
   } catch (error) {
     // Program errors are safe to show; anything else (RPC or driver errors can carry hosts or keys) is not.
     if (error instanceof DraftTransactionError) return { ok: false, error: `Couldn't draft the vote on ${parsed.data.network}: ${error.message}` };
     return { ok: false, error: "Couldn't draft the vote. Try again in a moment." };
   }
+  // A refused draft, or one that was already open, made nothing new.
+  if (outcome.status === "drafted") await recordActivity({ action: "vote_draft", wallet: allowed.wallet, treasury: parsed.data });
+  return { ok: true, data: outcome };
 }

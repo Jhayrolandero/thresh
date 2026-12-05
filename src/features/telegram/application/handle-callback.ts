@@ -21,8 +21,8 @@ export type CallbackHandlerDeps = {
   api: TelegramApi;
   telegram: Pick<TelegramRepository, "findByChat" | "getAction" | "claimAction" | "finishAction" | "expireAction">;
   treasuries: Pick<TreasuryRepository, "getById">;
-  /** Makes the confirmed change; throws ActionFailedError with a reason safe to show. */
-  execute: (target: TreasuryTarget, action: PendingAction["action"]) => Promise<string>;
+  /** Makes the confirmed change (done by the Telegram user who tapped Save); throws ActionFailedError with a reason safe to show. */
+  execute: (target: TreasuryTarget, action: PendingAction["action"], by: number) => Promise<string>;
   now: () => number;
   /** Where Save's work runs (see MessageHandlerDeps.background): a vote can take a while, the tap is answered first. */
   background?: (work: Promise<void>) => void;
@@ -70,7 +70,7 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     try {
       const treasury = await deps.treasuries.getById(action.treasuryId);
       if (!treasury) throw new ActionFailedError("this treasury isn't watched any more.");
-      detail = await deps.execute({ address: treasury.address, network: treasury.network }, action.action);
+      detail = await deps.execute({ address: treasury.address, network: treasury.network }, action.action, callback.from.id);
     } catch (error) {
       await deps.telegram.finishAction(action.id, "failed", new Date(deps.now())).catch(() => {});
       const reason = error instanceof ActionFailedError ? error.message : "something went wrong. Nothing was confirmed.";

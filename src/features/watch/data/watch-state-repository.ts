@@ -21,8 +21,7 @@ export type WatchStateStore = {
    */
   claim(treasuryId: string, owner: string, now: Date, ttlMs: number): Promise<boolean>;
   /** Gives the lease back, if `owner` still holds it. */
-  release(treasuryId: string, owner: string): Promise<void>;
-  /** A tick that went well: the new baseline, the time, and no error. */
+  release(treasuryId: string, owner: string): Promise<void>;  /** A tick that went well: the new baseline, the time, and no error. */
   save(state: Omit<WatchState, "lastError">): Promise<void>;
   /** A tick that failed: only the error is kept (the baseline stays as it was). */
   saveError(treasuryId: string, message: string): Promise<void>;
@@ -55,6 +54,17 @@ export class WatchStateRepository implements WatchStateStore {
 
   async release(treasuryId: string, owner: string): Promise<void> {
     await this.db.update(watchState).set({ leaseUntil: null, leaseOwner: null }).where(and(eq(watchState.treasuryId, treasuryId), eq(watchState.leaseOwner, owner)));
+  }
+
+  /** Clears a lease whose time has run out (a tick that died); false when there is none, or a live tick still holds it. The tick itself never calls this: only the operator page. */
+  async clearStaleLease(treasuryId: string, now: Date): Promise<boolean> {
+    // One conditional statement: a tick that takes the lease between a look and this write is never undone.
+    const cleared = await this.db
+      .update(watchState)
+      .set({ leaseUntil: null, leaseOwner: null })
+      .where(and(eq(watchState.treasuryId, treasuryId), lt(watchState.leaseUntil, now)))
+      .returning({ id: watchState.treasuryId });
+    return cleared.length > 0;
   }
 
   async save(state: Omit<WatchState, "lastError">): Promise<void> {
@@ -96,8 +106,7 @@ export function memoryWatchStateStore(): WatchStateStore & { rows: Map<string, W
     },
     async release(id, owner) {
       if (leases.get(id)?.owner === owner) leases.delete(id);
-    },
-    async save(state) {
+    },    async save(state) {
       rows.set(state.treasuryId, { ...state, lastError: null });
     },
     async saveError(id, message) {

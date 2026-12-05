@@ -24,7 +24,7 @@ describe("link codes and link state (real repositories)", () => {
     const issued = await issueLinkCode(deps(sequence([FIRST, FIRST])), target);
     expect(issued).toMatchObject({ issuedAt: T0, expiresAt: T0 + LINK_CODE_TTL_MS });
     expect(issued?.code).toMatch(/^[A-Z0-9]{4}-\d{4}$/);
-    expect(await database.telegram.redeemCode(issued?.code ?? "", new Date(T0 + 1000))).toBe(treasury.id);
+    expect(await database.telegram.redeemCode(issued?.code ?? "", new Date(T0 + 1000))).toEqual({ treasuryId: treasury.id, issuedByWallet: null });
   });
 
   it("an unwatched treasury gets no code", async () => {

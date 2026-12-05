@@ -47,14 +47,20 @@ export function readProposerSecret(network: SolanaNetwork = "devnet", env: Env =
 export function readProposerAddresses(env: Env = process.env): Set<string> {
   const addresses = new Set<string>();
   for (const network of SOLANA_NETWORKS) {
-    try {
-      const secret = readProposerSecret(network, env);
-      if (secret) addresses.add(new PublicKey(secret.slice(32)).toBase58());
-    } catch {
-      continue;
-    }
+    const address = readProposerAddress(network, env);
+    if (address) addresses.add(address);
   }
   return addresses;
+}
+
+/** The public address of one network's proposer key; null when the secret is missing or malformed (no error leaves, as above). */
+export function readProposerAddress(network: SolanaNetwork, env: Env = process.env): string | null {
+  try {
+    const secret = readProposerSecret(network, env);
+    return secret ? new PublicKey(secret.slice(32)).toBase58() : null;
+  } catch {
+    return null;
+  }
 }
 
 /** DEMO_SQUADS_MULTISIG: the devnet demo multisig the draft-check drafts on. */
