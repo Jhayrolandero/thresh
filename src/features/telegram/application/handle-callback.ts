@@ -20,7 +20,8 @@ import {
 import { EXPIRED_TEXT, cancelledText, failedText, parseCallbackData, savedText, type PendingAction } from "../domain/pending-action";
 import { senderLabel, type IncomingCallback } from "../domain/telegram-message";
 import { choicePage, parseMoreData, parsePickData, type TreasuryChoiceRequest } from "../domain/treasury-choice";
-import { ActionFailedError } from "./execute-action";
+import { ActionFailedError, type ActionReply } from "./execute-action";
+import type { UrlButton } from "../domain/vote-buttons";
 import { groupTreasuries } from "./group-treasuries";
 import type { TelegramApi } from "./handle-message";
 import { CHOOSE_TREASURY_LINE } from "../domain/copy";
@@ -29,8 +30,8 @@ export type CallbackHandlerDeps = {
   api: TelegramApi;
   telegram: Pick<TelegramRepository, "listByChat" | "getChoice" | "claimChoice" | "getAction" | "claimAction" | "finishAction" | "expireAction">;
   treasuries: Pick<TreasuryRepository, "getById">;
-  /** Makes the confirmed change (done by the Telegram user who tapped Save); throws ActionFailedError with a reason safe to show. */
-  execute: (target: TreasuryTarget, action: PendingAction["action"], by: number) => Promise<string>;
+  /** Makes the confirmed change (done by the Telegram user who tapped Save): the line to show and its link buttons; throws ActionFailedError with a reason safe to show. */
+  execute: (target: TreasuryTarget, action: PendingAction["action"], by: number) => Promise<ActionReply>;
   /** Continues a member's kept question for the treasury a "Which treasury?" button picked (the message handler's resume). */
   resume?: (choice: TreasuryChoiceRequest, treasuryId: string) => Promise<void>;
   now: () => number;
@@ -49,7 +50,7 @@ export type CallbackHandlerDeps = {
 export function createCallbackHandler(deps: CallbackHandlerDeps) {
   const background = deps.background ?? ((work: Promise<void>) => void work);
   const answer = (id: string, text?: string, alert = false) => deps.api.answerCallback(id, text, { alert }).catch(() => {});
-  const edit = (chatId: number, messageId: number, text: string) => deps.api.editMessage(chatId, messageId, text).catch(() => {});
+  const edit = (chatId: number, messageId: number, text: string, buttons?: readonly UrlButton[]) => deps.api.editMessage(chatId, messageId, text, buttons).catch(() => {});
 
   async function isAdmin(callback: IncomingCallback): Promise<boolean | "unknown"> {
     try {
@@ -91,7 +92,7 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
 
   async function finish(action: PendingAction, callback: IncomingCallback) {
     const messageId = action.messageId ?? callback.messageId;
-    let detail: string;
+    let detail: ActionReply;
     const heading = await headingOf(action.chatId, action.treasuryId);
     try {
       const treasury = await deps.treasuries.getById(action.treasuryId);
@@ -104,7 +105,7 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     }
     // The change is made: whatever happens to the bookkeeping, the group must not be told it failed.
     await deps.telegram.finishAction(action.id, "saved", new Date(deps.now())).catch(() => {});
-    await edit(action.chatId, messageId, headed(heading, savedText(senderLabel(callback.from), detail)));
+    await edit(action.chatId, messageId, headed(heading, savedText(senderLabel(callback.from), detail.line)), detail.buttons);
   }
 
   /**

@@ -32,8 +32,19 @@ function withTail(ruleText: string, now: string, tail: string, maxBytes: number)
   return `${draftMemo(ruleText, now, Math.max(0, maxBytes - bytes(tail)))}${tail}`;
 }
 
-/** Whether a memo Thresh wrote carries a swap (read back from chain, where only the memo says what the vote does). */
-export const isSwapMemo = (memo: string) => / Sells .+ \(Jupiter quote [^)]+\)\.$/.test(memo);
+/** A swap memo's tail, as swapMemo writes it: ". Sells <sell> for ~<receive> (Jupiter quote <time>)." */
+const SWAP_TAIL = / Sells (.+) for ~(.+) \(Jupiter quote ([^)]+)\)\.$/;
+
+export type SwapWords = { sell: string; receive: string; quotedAt: string };
+
+/** The swap a memo Thresh wrote describes (read back from chain, where only the memo says what the vote does); null when none. */
+export function swapFromMemo(memo: string | null): SwapWords | null {
+  const match = memo ? SWAP_TAIL.exec(memo) : null;
+  return match ? { sell: match[1], receive: match[2], quotedAt: match[3] } : null;
+}
+
+/** Whether a memo Thresh wrote carries a swap. */
+export const isSwapMemo = (memo: string) => swapFromMemo(memo) !== null;
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 

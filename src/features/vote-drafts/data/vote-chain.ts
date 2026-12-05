@@ -1,0 +1,149 @@
+import * as multisig from "@sqds/multisig";
+import {
+  AddressLookupTableAccount,
+  ComputeBudgetProgram,
+  PublicKey,
+  SystemProgram,
+  TransactionMessage,
+  VersionedTransaction,
+  type Connection,
+  type TransactionInstruction,
+} from "@solana/web3.js";
+
+import { SQUADS_V4_PROGRAM_ID, decodeSquadsMultisigState, type DecodedMultisigState } from "@/features/treasury/data/solana/squads";
+
+import { PROPOSAL_STATUSES, type ProposalStatus } from "../domain/vote-draft";
+import type { ProposalVotes, VaultEffect, VoteAction } from "../domain/vote-rights";
+import { EXECUTE_COMPUTE_UNITS, MEMO_PROGRAM_ID, messageKeys, proposalAddress, type LookupTable } from "./squads-chain";
+
+/**
+ * Approve, reject and execute transactions for a Squads vote, built for the
+ * member who signs them (the member is the fee payer). Nothing here holds or
+ * reads a key: the member's own wallet signs in the browser.
+ */
+
+/** What reading and building need from a connection (tests pass a fake). */
+export type VoteConnection = Pick<Connection, "getMultipleAccountsInfo" | "getAccountInfo" | "getAddressLookupTable">;
+
+/** The Squad, the proposal and the vault transaction of one vote, read on chain. null parts are missing (or not Squads accounts). */
+export type VoteChainState = {
+  multisig: DecodedMultisigState | null;
+  proposal: ProposalVotes | null;
+  effect: VaultEffect | null;
+};
+
+export type VoteInput = { action: VoteAction; multisig: string; transactionIndex: number; member: string };
+
+const SYSTEM_PROGRAM_ID = SystemProgram.programId.toBase58();
+const COMPUTE_BUDGET_PROGRAM_ID = ComputeBudgetProgram.programId.toBase58();
+/** SystemProgram Transfer: u32 instruction index 2, then u64 lamports. */
+const TRANSFER_INDEX = 2;
+
+const transactionAddress = (multisigAddress: string, transactionIndex: number) =>
+  multisig.getTransactionPda({ multisigPda: new PublicKey(multisigAddress), index: BigInt(transactionIndex) })[0];
+
+function proposalStatus(kind: string): ProposalStatus {
+  const found = PROPOSAL_STATUSES.find((s) => s === kind);
+  if (!found) throw new Error(`unknown proposal status ${kind}`);
+  return found;
+}
+
+/** The Squad, the proposal (who approved and rejected) and what the vault transaction does, in one account read (plus lookup tables, if any). */
+export async function readVoteState(connection: VoteConnection, multisigAddress: string, transactionIndex: number): Promise<VoteChainState> {
+  const addresses = [new PublicKey(multisigAddress), new PublicKey(proposalAddress(multisigAddress, transactionIndex)), transactionAddress(multisigAddress, transactionIndex)];
+  const [multisigInfo, proposalInfo, transactionInfo] = await connection.getMultipleAccountsInfo(addresses);
+  const ours = (info: typeof multisigInfo): info is NonNullable<typeof multisigInfo> => info !== null && info.owner.toBase58() === SQUADS_V4_PROGRAM_ID;
+
+  let proposal: ProposalVotes | null = null;
+  if (ours(proposalInfo)) {
+    const [account] = multisig.accounts.Proposal.fromAccountInfo(proposalInfo);
+    proposal = { status: proposalStatus(account.status.__kind), approvedBy: account.approved.map((k) => k.toBase58()), rejectedBy: account.rejected.map((k) => k.toBase58()) };
+  }
+  let effect: VaultEffect | null = null;
+  if (ours(transactionInfo)) {
+    const [account] = multisig.accounts.VaultTransaction.fromAccountInfo(transactionInfo);
+    effect = await vaultEffect(connection, account.message);
+  }
+  return { multisig: ours(multisigInfo) ? decodeSquadsMultisigState(new Uint8Array(multisigInfo.data)) : null, proposal, effect };
+}
+
+type StoredMessage = multisig.generated.VaultTransactionMessage;
+
+/** The transfers and memo of a stored vault message; every other instruction is counted. Lookup tables are read only when the message has some. */
+async function vaultEffect(connection: VoteConnection, message: StoredMessage): Promise<VaultEffect> {
+  const lookups = message.addressTableLookups.map((l) => ({ key: l.accountKey.toBase58(), writable: Array.from(l.writableIndexes), readonly: Array.from(l.readonlyIndexes) }));
+  const tables: LookupTable[] = await Promise.all(
+    lookups.map(async ({ key }) => {
+      const { value } = await connection.getAddressLookupTable(new PublicKey(key));
+      return { key, addresses: value ? value.state.addresses.map((a) => a.toBase58()) : [] };
+    }),
+  );
+  return describeMessage(message, messageKeys(message.accountKeys.map((k) => k.toBase58()), lookups, tables));
+}
+
+/** Pure: the effect of a stored vault message, given its account keys in index order. */
+export function describeMessage(message: Pick<StoredMessage, "instructions">, keys: string[]): VaultEffect {
+  const effect: VaultEffect = { transfers: [], memo: null, otherInstructions: 0 };
+  for (const ix of message.instructions) {
+    const program = keys[ix.programIdIndex];
+    const data = Buffer.from(ix.data);
+    if (program === MEMO_PROGRAM_ID) effect.memo = data.toString("utf8");
+    else if (program === SYSTEM_PROGRAM_ID && data.length === 12 && data.readUInt32LE(0) === TRANSFER_INDEX && ix.accountIndexes.length >= 2) {
+      effect.transfers.push({ lamports: Number(data.readBigUInt64LE(4)), to: keys[ix.accountIndexes[1]] });
+    } else effect.otherInstructions += 1;
+  }
+  return effect;
+}
+
+export type BuiltVote = { instructions: TransactionInstruction[]; lookupTables: AddressLookupTableAccount[] };
+
+/**
+ * The instructions of one vote action, signed by the member: proposal_approve
+ * or proposal_reject, or vault_transaction_execute (the SDK reads the vault
+ * transaction and its lookup tables for the accounts it needs; a draft made
+ * through a transaction buffer is an ordinary vault transaction by then).
+ */
+export async function voteInstructions(connection: VoteConnection, input: VoteInput): Promise<BuiltVote> {
+  const multisigPda = new PublicKey(input.multisig);
+  const member = new PublicKey(input.member);
+  const transactionIndex = BigInt(input.transactionIndex);
+  if (input.action === "approve") return { instructions: [multisig.instructions.proposalApprove({ multisigPda, transactionIndex, member })], lookupTables: [] };
+  if (input.action === "reject") return { instructions: [multisig.instructions.proposalReject({ multisigPda, transactionIndex, member })], lookupTables: [] };
+  const { instruction, lookupTableAccounts } = await multisig.instructions.vaultTransactionExecute({ connection: connection as Connection, multisigPda, transactionIndex, member });
+  return { instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: EXECUTE_COMPUTE_UNITS }), instruction], lookupTables: lookupTableAccounts };
+}
+
+/** The unsigned transaction: the member pays the fee and is the only signer. Pure. */
+export function compileVote(member: string, blockhash: string, built: BuiltVote): VersionedTransaction {
+  const message = new TransactionMessage({ payerKey: new PublicKey(member), recentBlockhash: blockhash, instructions: built.instructions }).compileToV0Message(built.lookupTables);
+  return new VersionedTransaction(message);
+}
+
+export type VoteMatch = { ok: true } | { ok: false; reason: string };
+
+/**
+ * Whether a signed transaction is the vote that was built: the expected
+ * member pays and signs, and its instructions (compute budget ones aside, which
+ * wallets may add or change) are exactly the expected ones. Pure.
+ */
+export function matchesVote(signed: VersionedTransaction, member: string, expected: BuiltVote): VoteMatch {
+  const payer = signed.message.staticAccountKeys[0]?.toBase58();
+  if (payer !== member) return { ok: false, reason: `This transaction is signed by ${payer ?? "nobody"}, not by the logged-in wallet ${member}.` };
+  if (!signed.signatures[0] || signed.signatures[0].every((b) => b === 0)) return { ok: false, reason: "The wallet didn't sign the transaction." };
+  // Both sides go through compile + decompile, so signer and writable flags are read the same way (the payer is always a writable signer).
+  const decompiled = (tx: VersionedTransaction) => TransactionMessage.decompile(tx.message, { addressLookupTableAccounts: expected.lookupTables }).instructions;
+  let instructions: TransactionInstruction[];
+  try {
+    instructions = decompiled(signed);
+  } catch {
+    return { ok: false, reason: "The signed transaction isn't the vote Thresh built." };
+  }
+  const reference = decompiled(compileVote(member, signed.message.recentBlockhash, expected));
+  const same = JSON.stringify(withoutBudget(instructions)) === JSON.stringify(withoutBudget(reference));
+  return same ? { ok: true } : { ok: false, reason: "The signed transaction isn't the vote Thresh built." };
+}
+
+const withoutBudget = (instructions: TransactionInstruction[]) =>
+  instructions
+    .filter((ix) => ix.programId.toBase58() !== COMPUTE_BUDGET_PROGRAM_ID)
+    .map((ix) => ({ program: ix.programId.toBase58(), keys: ix.keys.map((k) => [k.pubkey.toBase58(), k.isSigner, k.isWritable]), data: Buffer.from(ix.data).toString("base64") }));

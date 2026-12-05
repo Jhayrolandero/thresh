@@ -30,6 +30,7 @@ import {
   treasuryHeading,
 } from "../domain/copy";
 import { parseLinkCode } from "../domain/link-code";
+import type { UrlButton } from "../domain/vote-buttons";
 import { ACTION_TTL_MS, PROPOSAL_FOOTER, callbackData, proposalText } from "../domain/pending-action";
 import { CHOICE_TTL_MS, choicePage, type TreasuryChoiceRequest } from "../domain/treasury-choice";
 import {
@@ -53,8 +54,8 @@ export type TelegramApi = {
   sendChoices(chatId: number, text: string, options: { replyToMessageId?: number; choices: { label: string; data: string }[] }): Promise<number>;
   /** Replaces the buttons of a message sent with sendChoices (a new page of them), keeping its text. */
   editChoices(chatId: number, messageId: number, text: string, choices: { label: string; data: string }[]): Promise<void>;
-  /** Replaces a bot message's text and takes its buttons away. */
-  editMessage(chatId: number, messageId: number, text: string): Promise<void>;
+  /** Replaces a bot message's text; its buttons become these link buttons (none: they go away). */
+  editMessage(chatId: number, messageId: number, text: string, buttons?: readonly UrlButton[]): Promise<void>;
   /** Ends the button's spinner; the text shows to the person who tapped (as a pop-up with alert). */
   answerCallback(callbackId: string, text?: string, options?: { alert?: boolean }): Promise<void>;
   /** Whether the user is the group's creator or one of its administrators. Throws when Telegram can't say. */

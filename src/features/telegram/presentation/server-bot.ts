@@ -12,6 +12,7 @@ import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { recordActivity } from "@/features/ops/application/server-activity";
 import { AlertRepository } from "@/features/watch/data/alert-repository";
+import { readAppBaseUrl } from "@/features/watch/data/watch-env";
 import { draftVoteForRule } from "@/features/vote-drafts/application/server-vote-drafts";
 
 import { createAskThresh, type HeldCoins } from "../application/ask-thresh";
@@ -19,7 +20,7 @@ import { createCallbackHandler } from "../application/handle-callback";
 import { executeAction } from "../application/execute-action";
 import { createMessageHandler } from "../application/handle-message";
 import { TelegramRepository } from "../data/telegram-repository";
-import { readBotToken } from "../data/telegram-env";
+import { readBotToken, readMiniAppUrl } from "../data/telegram-env";
 import { createChatLimiter } from "../domain/chat-limiter";
 import { createBot } from "./create-bot";
 
@@ -40,7 +41,13 @@ export function createServerBot(): Bot {
     runInput: { deps: createServerOnboardingDeps(), model: () => getModel("fast") },
     heldCoins,
   });
-  const executeDeps = { manage: { treasuries, rules: new RuleRepository(db) }, treasuries, draftVote: draftVoteForRule, record: recordActivity };
+  const executeDeps = {
+    manage: { treasuries, rules: new RuleRepository(db) },
+    treasuries,
+    draftVote: draftVoteForRule,
+    record: recordActivity,
+    voteLinks: { appBaseUrl: readAppBaseUrl(), miniAppUrl: readMiniAppUrl() },
+  };
   const alerts = new AlertRepository(db);
   return createBot(readBotToken(), {
     build: (api, bot) => {

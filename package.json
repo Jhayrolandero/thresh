@@ -27,7 +27,8 @@
     "squads:draft-check": "tsx --conditions=react-server scripts/squads-draft-check.ts",
     "e2e:squad-setup": "tsx --conditions=react-server scripts/e2e-squad-setup.ts",
     "e2e:login": "tsx --conditions=react-server scripts/e2e-login.ts",
-    "e2e:admin": "tsx --conditions=react-server scripts/e2e-admin.ts"
+    "e2e:admin": "tsx --conditions=react-server scripts/e2e-admin.ts",
+    "e2e:vote": "tsx --conditions=react-server scripts/e2e-vote.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.113",

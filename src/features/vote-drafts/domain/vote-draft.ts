@@ -17,6 +17,8 @@ export function isOpen(status: ProposalStatus): boolean {
 
 /** A vote Thresh drafted, as the app shows it. */
 export type VoteDraft = {
+  /** The stored draft's id (its vote page and Telegram buttons use it); absent where a draft has no row. */
+  draftId?: string;
   ruleId: string | null;
   /** Where the vote lives: devnet votes are a stand-in transfer, mainnet votes a swap inside the vault (or memo-only). */
   network: SolanaNetwork;
@@ -94,6 +96,13 @@ export const draftLink = (signature: string | null, proposalPda: string, network
  */
 export const squadsProposalUrl = (network: SolanaNetwork, vault: string | null): string | null =>
   network === "mainnet" && vault ? `https://app.squads.so/squads/${vault}/transactions` : null;
+
+/**
+ * The vote page of a drafted vote (members approve, reject or execute it there). Devnet pages
+ * carry ?network=devnet like every treasury tab; the draft id alone decides the vote.
+ */
+export const votePagePath = (address: string, network: SolanaNetwork, draftId: string) =>
+  `/t/${address}/votes/${draftId}${network === "mainnet" ? "" : `?network=${network}`}`;
 
 /** What every mainnet vote says, on its card and its alert (brief, 2026-12-04). */
 export const MAINNET_VOTE_WARNING = "mainnet · approving trades real funds inside the vault";

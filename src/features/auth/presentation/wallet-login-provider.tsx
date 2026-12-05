@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useMemo, useRef, useState, type
 import { useRouter } from "next/navigation";
 
 import { ConnectWalletDialog } from "./connect-wallet-dialog";
+import { announceSessionChange } from "./session-signal";
 
 type WalletLogin = {
   /** Opens the Connect wallet dialog; `then` runs after a successful login (the page has refreshed). */
@@ -24,8 +25,9 @@ export function WalletLoginProvider({ children }: { children: ReactNode }) {
   const close = useCallback(() => setOpen(false), []);
   const loggedIn = useCallback(() => {
     setOpen(false);
-    // The header, sidebar and edit controls are read on the server per request.
+    // The header, sidebar and edit controls are read on the server per request; client parts that read the session listen here.
     router.refresh();
+    announceSessionChange();
     after.current?.();
     after.current = undefined;
   }, [router]);

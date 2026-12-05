@@ -170,6 +170,7 @@ export async function draftVote(deps: DraftDeps, treasury: DraftTreasury, rule: 
   const signature = await sendAndConfirm(deps, sender, reservation, built.plan);
 
   const draft: VoteDraft = {
+    draftId: reservation.id,
     ruleId: rule.ruleId,
     network: treasury.network,
     multisig,
@@ -261,6 +262,7 @@ export type StoredContext = { threshold: number; proposal: ProposalState; networ
  */
 export function fromStored(row: StoredDraft, { threshold, proposal, network, vault, memo }: StoredContext): VoteDraft {
   return {
+    draftId: row.id,
     ruleId: row.ruleId,
     network,
     multisig: row.multisig,

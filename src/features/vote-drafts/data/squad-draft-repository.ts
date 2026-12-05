@@ -1,9 +1,11 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 
-import { squadDrafts } from "@/features/treasury/data/db/schema";
+import { squadDrafts, treasuries } from "@/features/treasury/data/db/schema";
 import type { TreasuryDb } from "@/features/treasury/data/db/treasury-repository";
 
 export type StoredDraft = typeof squadDrafts.$inferSelect;
+/** A stored draft with the watched treasury it belongs to (the vote page reads both). */
+export type DraftWithTreasury = { draft: StoredDraft; treasury: { id: string; address: string; network: (typeof treasuries.$inferSelect)["network"]; multisigAddress: string | null } };
 /** A draft reserved before sending: the transaction index and proposal it will create. */
 export type DraftReservation = Pick<StoredDraft, "treasuryId" | "ruleId" | "multisig" | "transactionIndex" | "proposalPda">;
 
@@ -53,6 +55,16 @@ export class SquadDraftRepository implements DraftStore {
       .where(and(forRule(treasuryId, ruleId), eq(squadDrafts.status, "submitted")))
       .orderBy(desc(squadDrafts.transactionIndex), desc(squadDrafts.createdAt))
       .limit(1);
+    return row ?? null;
+  }
+
+  /** One draft by id, with its treasury; null when there is none. */
+  async getWithTreasury(id: string): Promise<DraftWithTreasury | null> {
+    const [row] = await this.db
+      .select({ draft: squadDrafts, treasury: { id: treasuries.id, address: treasuries.address, network: treasuries.network, multisigAddress: treasuries.multisigAddress } })
+      .from(squadDrafts)
+      .innerJoin(treasuries, eq(squadDrafts.treasuryId, treasuries.id))
+      .where(eq(squadDrafts.id, id));
     return row ?? null;
   }
 

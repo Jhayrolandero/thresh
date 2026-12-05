@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { formatSol } from "../domain/draft-size";
 import { quoteTime } from "../domain/swap-plan";
 import { MAINNET_VOTE_WARNING, STALE_QUOTE_LINE, type VoteDraft } from "../domain/vote-draft";
+import { VotePanel } from "./vote-panel";
 
 const STATUS_STYLE: Record<string, string> = {
   Active: "border-primary text-accent-text",
@@ -31,8 +32,9 @@ function headline(draft: VoteDraft): string {
  * drafted state): proposal number, status, votes so far of the threshold,
  * what the vote does and its links. On mainnet the vote is a swap inside the
  * vault (or memo-only): the card says approving it trades real funds, shows
- * the quote time and that the price may have moved. Members vote in Squads;
- * Thresh cannot approve or execute.
+ * the quote time and that the price may have moved. Members vote under it
+ * (the vote panel, for the logged-in wallet) or in Squads; Thresh cannot
+ * approve or execute.
  */
 export function ProposalCard({ draft, note, className }: { draft: VoteDraft; note?: string; className?: string }) {
   const status = draft.proposal?.status ?? "Unknown";
@@ -72,12 +74,15 @@ export function ProposalCard({ draft, note, className }: { draft: VoteDraft; not
           <span data-proposal-state="" className={cn("inline-flex h-[22px] items-center rounded-full border px-2.5 font-mono text-[11px]", STATUS_STYLE[status] ?? "border-line-2 text-muted-foreground")}>
             {status}
           </span>
-          <div className="flex flex-col gap-0.5">
-            <span className={CAP}>Votes</span>
-            <span data-proposal-votes="" className="font-mono text-[13px]">
-              {draft.proposal ? draft.proposal.approvals : "?"} of {draft.threshold}
-            </span>
-          </div>
+          {/* With a vote panel below, the votes are read live there (who approved, of how many). */}
+          {!draft.draftId && (
+            <div className="flex flex-col gap-0.5">
+              <span className={CAP}>Votes</span>
+              <span data-proposal-votes="" className="font-mono text-[13px]">
+                {draft.proposal ? draft.proposal.approvals : "?"} of {draft.threshold}
+              </span>
+            </div>
+          )}
           {draft.transfer && (
             <div className="flex flex-col gap-0.5">
               <span className={CAP}>To</span>
@@ -99,8 +104,9 @@ export function ProposalCard({ draft, note, className }: { draft: VoteDraft; not
             {STALE_QUOTE_LINE}.
           </p>
         )}
+        {draft.draftId && <VotePanel draftId={draft.draftId} />}
         <p className="text-[12.5px] text-dim">
-          {note ? `${note} ` : ""}Members vote on it in Squads; Thresh can&apos;t approve or execute it.
+          {note ? `${note} ` : ""}Members vote here with their own wallet, or in Squads; Thresh can&apos;t approve or execute it.
           {mainnet ? " Open it in the Squads app or on Solana Explorer." : " Devnet only: open it on Solana Explorer."}
         </p>
       </div>
