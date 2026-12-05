@@ -62,14 +62,42 @@ describe("runOnboarding scoped to a group's treasury", () => {
     expect(JSON.stringify(prompt.filter((m) => m.role === "user"))).toContain(text);
   });
 
-  it("refuses an address the member wrote: only the treasury is checked", async () => {
-    const { deps, mainnetCalls } = testDeps();
-    const model = scriptedModel([[{ tool: "inspect_solana_account", input: { address: OTHER, network: "mainnet" } }], "I can only look at this treasury."]);
+  it("looks up any address a member pasted, read-only, with the check tools (user, 2026-12-05)", async () => {
+    const { deps, mainnetCalls, holdingsCalls } = testDeps();
+    const model = scriptedModel([[{ tool: "inspect_solana_account", input: { address: OTHER, network: "mainnet" } }, { tool: "get_holdings", input: { address: OTHER } }], "That is the USDC mint, not a treasury."]);
     const run = await runOnboarding({ text: `what is ${OTHER}?`, deps, model: () => model, treasury: SCOPE });
+
+    expect(mainnetCalls.some((c) => JSON.stringify(c.params).includes(OTHER))).toBe(true);
+    expect(run.agent).toBe("answered");
+    // A token mint has no balances to read: skipped, no CoinGecko call.
+    expect(holdingsCalls).toEqual([]);
+  });
+
+  it("still refuses an address nobody wrote: the model cannot make one up", async () => {
+    const { deps, mainnetCalls } = testDeps();
+    const model = scriptedModel([[{ tool: "inspect_solana_account", input: { address: OTHER, network: "mainnet" } }], "I can't look that up."]);
+    const run = await runOnboarding({ text: "what is that token?", deps, model: () => model, treasury: SCOPE });
 
     expect(mainnetCalls.some((c) => JSON.stringify(c.params).includes(OTHER))).toBe(false);
     expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain("Only addresses the user wrote");
     expect(run.agent).toBe("answered");
+  });
+
+  it("an address from an earlier member message can be looked up too, and the group's instructions allow it", async () => {
+    const { deps, mainnetCalls } = testDeps();
+    const model = scriptedModel([[{ tool: "inspect_solana_account", input: { address: OTHER, network: "mainnet" } }], "It is the USDC mint."]);
+    await runOnboarding({ text: "and what about it?", history: [{ role: "user", text: `what is ${OTHER}?` }, { role: "assistant", text: "Let me look." }], deps, model: () => model, treasury: SCOPE });
+    expect(mainnetCalls.some((c) => JSON.stringify(c.params).includes(OTHER))).toBe(true);
+    const system = JSON.stringify(model.doStreamCalls[0].prompt.filter((m) => m.role === "system"));
+    expect(system).toContain("any other Solana address a member pastes");
+    expect(system).toContain(`rules, names and votes can only be changed for it`);
+  });
+
+  it("an address only the assistant wrote is never looked up", async () => {
+    const { deps, mainnetCalls } = testDeps();
+    const model = scriptedModel([[{ tool: "inspect_solana_account", input: { address: OTHER, network: "mainnet" } }], "no"]);
+    await runOnboarding({ text: "and that one?", history: [{ role: "assistant", text: `Try ${OTHER}` }], deps, model: () => model, treasury: SCOPE });
+    expect(mainnetCalls.some((c) => JSON.stringify(c.params).includes(OTHER))).toBe(false);
   });
 
   it("a plain question runs no tool and answers as a reply", async () => {

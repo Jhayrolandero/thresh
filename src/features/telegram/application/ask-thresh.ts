@@ -2,6 +2,7 @@ import type { OnboardingRun, RunOnboardingInput } from "@/features/agent/applica
 import { resolveGroupTreasury, type GroupTreasuryCandidate } from "@/features/agent/application/resolve-group-treasury";
 import type { ChatTurn } from "@/features/agent/domain/chat-history";
 import { CHAT_EMPTY_LINE } from "@/features/agent/domain/onboarding-copy";
+import { usedCoinGecko } from "@/features/agent/domain/onboarding";
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 import { compiledOrRejected } from "@/features/rules/application/compile-rule";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
@@ -14,7 +15,9 @@ export type GroupQuestion = {
   text: string;
   /** The treasuries to choose from: every one the group follows, or just the one a button picked. At least one. */
   treasuries: readonly GroupTreasury[];
-  /** The bot message the member replied to, so "and now?" has something to follow. */
+  /** Thresh's recent conversation in this chat (the members' questions to it and its replies, oldest first), so "anything" or "and now?" has something to follow. */
+  history?: readonly ChatTurn[];
+  /** The bot message the member replied to, so "and now?" has something to follow; left out of the history when it is already there. */
   repliedTo?: string;
   /** The treasury of the alert the member replied to (looked up, so exact): it settles which treasury, no model call. */
   repliedToTreasuryId?: string;
@@ -54,7 +57,7 @@ type RunThresh = (input: RunOnboardingInput) => Promise<OnboardingRun>;
 export type HeldCoins = (treasury: Pick<GroupTreasury, "address" | "network">) => Promise<ReadonlySet<string> | null>;
 
 /** Which of the listed treasuries a message is about (zero-based, most likely first); see resolveGroupTreasury. */
-export type ResolveTreasury = (input: { text: string; repliedTo?: string; treasuries: readonly GroupTreasuryCandidate[]; signal?: AbortSignal }) => Promise<number[]>;
+export type ResolveTreasury = (input: { text: string; repliedTo?: string; history?: readonly ChatTurn[]; treasuries: readonly GroupTreasuryCandidate[]; signal?: AbortSignal }) => Promise<number[]>;
 
 /** Reading each treasury's coins for the model's list must not hold up the answer. */
 const COINS_TIMEOUT_MS = 4_000;
@@ -78,7 +81,7 @@ export function createAskThresh(deps: {
   const resolve: ResolveTreasury = deps.resolve ?? ((input) => resolveGroupTreasury({ ...input, model: deps.runInput.model(), abortSignal: input.signal }));
 
   /** The treasury the question is about, or the treasuries to ask the group about (most likely first). */
-  async function pick(question: GroupQuestion, signal?: AbortSignal): Promise<GroupTreasury | GroupTreasury[]> {
+  async function pick(question: GroupQuestion, history: readonly ChatTurn[], signal?: AbortSignal): Promise<GroupTreasury | GroupTreasury[]> {
     const { treasuries } = question;
     if (treasuries.length === 1) return treasuries[0];
     const replied = treasuries.find((t) => t.id === question.repliedToTreasuryId);
@@ -86,7 +89,7 @@ export function createAskThresh(deps: {
     const candidates = await Promise.all(treasuries.map((t) => candidateOf(t, deps.heldCoins)));
     let positions: number[] = [];
     try {
-      positions = await resolve({ text: question.text, repliedTo: question.repliedTo, treasuries: candidates, signal });
+      positions = await resolve({ text: question.text, repliedTo: question.repliedTo, history, treasuries: candidates, signal });
     } catch {
       // The model is gone: ask the group rather than guess.
     }
@@ -96,10 +99,12 @@ export function createAskThresh(deps: {
   }
 
   return async (question, signal) => {
-    const picked = await pick(question, signal);
+    const remembered = question.history ?? [];
+    const replied = question.repliedTo;
+    const history: ChatTurn[] = [...remembered, ...(replied && !remembered.some((turn) => turn.role === "assistant" && turn.text === replied) ? [{ role: "assistant" as const, text: replied }] : [])];
+    const picked = await pick(question, history, signal);
     if (Array.isArray(picked)) return { choose: picked.map((t) => t.id) };
     const treasury = { address: picked.address, network: picked.network };
-    const history: ChatTurn[] = question.repliedTo ? [{ role: "assistant", text: question.repliedTo }] : [];
     const run = await deps.run({
       ...deps.runInput,
       text: question.text,
@@ -109,11 +114,11 @@ export function createAskThresh(deps: {
       abortSignal: signal,
     });
     const answer = run.result?.summary ?? run.undecidedLine ?? run.reply ?? CHAT_EMPTY_LINE;
-    const usedCoinGecko = run.steps.some((step) => step.dataSource === "coingecko" && step.status === "done");
+    const credit = usedCoinGecko(run.steps);
     const treasuryId = picked.id;
     const proposed = run.actions ?? [];
     const changeRequested = run.changeRequested === true || proposed.length > 0;
-    if (proposed.length === 0) return { text: usedCoinGecko ? `${answer}\n\n${COINGECKO_ATTRIBUTION}` : answer, actions: [], notes: [], changeRequested, treasuryId };
+    if (proposed.length === 0) return { text: credit ? `${answer}\n\n${COINGECKO_ATTRIBUTION}` : answer, actions: [], notes: [], changeRequested, treasuryId };
     const { actions, notes } = await heldOnly(proposed, treasury, deps.heldCoins);
     const unused = run.ruleProposals.flatMap((p) => (p.status === "compiled" ? [] : [notAdded(p.text, p.reason)]));
     // Every proposal was dropped: say why, in the checker's words.

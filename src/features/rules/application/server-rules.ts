@@ -12,6 +12,7 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import { RuleRepository } from "../data/rule-repository";
+import { sameCheck } from "../domain/rule";
 import type { RuleSnapshot } from "../domain/snapshot";
 import { compileRule, type CompileResult } from "./compile-rule";
 import { createTokenResolver } from "./resolve-swap-token";
@@ -99,6 +100,20 @@ export async function suggestRules(target: Target, proposals: readonly CompileRe
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Rule ideas for the chat: the same starter-rule pipeline as the onboarding cards (nothing of the member's own),
+ * without the ideas the treasury already has as rules, so a saved suggestion is never "already has that rule".
+ */
+export async function suggestNewRules(target: Target): Promise<OnboardRules> {
+  const found = await suggestRules(target, []);
+  if (found.status !== "ok") return found;
+  const { treasuries, rules } = repositories();
+  const treasury = await treasuries.get(target.address, target.network);
+  if (!treasury) return found;
+  const existing = await rules.listByTreasury(treasury.id);
+  return { ...found, cards: found.cards.filter((c) => c.check === null || !existing.some((r) => sameCheck(r.check, c.check))) };
 }
 
 /** Compiles a rule typed on the Rules tab, with the coins the treasury holds as context. */

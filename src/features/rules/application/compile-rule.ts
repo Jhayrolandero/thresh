@@ -55,7 +55,7 @@ const termInput = z.object({
 
 /** compile_rule's input: generated from the signal registry, so a new signal needs no prompt edits. */
 export const compileRuleInput = z.object({
-  text: z.string().describe("The rule in the member's own words, copied from their message."),
+  text: z.string().describe("The rule in the member's own words, copied from their message. A number you chose yourself (the member gave none) must be written into this text."),
   outcome: z.enum(["rule", "unsupported", "declined"]),
   mode: z.enum(["all", "any"]).optional().describe('"all": every term must hold; "any": at least one'),
   terms: z.array(termInput).optional().describe("outcome rule: 1 to 4 terms"),
@@ -73,17 +73,29 @@ export const compileRuleInput = z.object({
 });
 export type CompileRuleInput = z.infer<typeof compileRuleInput>;
 
+const NUMBERS_STRICT = "Use only numbers the member wrote.";
+/** Chat only (user, 2026-12-05): Thresh may pick a limit the member left out, as long as the rule's words state it. The Rules tab stays strict. */
+const NUMBERS_CHAT = "Use exactly the numbers the member wrote; when they gave no limit, choose a sensible one yourself and write it into text, so the rule's words state every number (the admin reads them before Save). A swap's amount is never yours to choose: only with the member's own amount.";
+
 export const COMPILE_RULE_DESCRIPTION = `Compile ONE rule a member wrote about their treasury into a check that Thresh runs every time the treasury is checked. A rule holds while its check holds; it breaks when the check fails.
 Signals (the only things Thresh can measure):
 ${describeSignals()}
 A metric term compares one signal to a threshold, e.g. "no coin above 40%" = {type:"metric", signal:"coin_share", coin:"${ANY_COIN}", op:"<=", threshold:40}; "tell us if SOL drops 15% in a day" = {type:"metric", signal:"coin_change", coin:"SOL", window:"24h", op:">", threshold:-15}.
 A payments term breaks when any payment out in the last 24h matches all its conditions, e.g. "flag new payees over $2,000" = {type:"payments", where:[{field:"amount_usd", op:">", value:2000}, {field:"to_new_address", op:"=", value:true}]}.
 A rule may carry one action for when it breaks: a swap inside the treasury, e.g. "if SOL drops 10% in a day, swap 50% of SOL into JUP" = terms [{type:"metric", signal:"coin_change", coin:"SOL", window:"24h", op:">", threshold:-10}], onBreak {from:"SOL", to:"JUP", percent:50}. Thresh then drafts a Squads vote for that swap when the rule breaks; members approve it. Fill onBreak only when the member asked for the swap in this rule, with their amount (percent of the position, or a number of tokens) and the token as they named it.
-Use only numbers the member wrote. outcome "unsupported": about the treasury but needs data not listed above (big holders or whales, social media, other chains, runway or monthly spending, gas, pool depth); say what is missing in reason. outcome "declined": asks Thresh to move money out of the treasury (send, pay, transfer to an address, bridge, withdraw), or is not about the treasury. For a trade with no amount or no token to swap into, compile the condition as the rule and set tradeIgnored.`;
+${NUMBERS_STRICT} outcome "unsupported": about the treasury but needs data not listed above (big holders or whales, social media, other chains, runway or monthly spending, gas, pool depth); say what is missing in reason. outcome "declined": asks Thresh to move money out of the treasury (send, pay, transfer to an address, bridge, withdraw), or is not about the treasury. For a trade with no amount or no token to swap into, compile the condition as the rule and set tradeIgnored.`;
+
+export const CHAT_COMPILE_RULE_DESCRIPTION = COMPILE_RULE_DESCRIPTION.replace(NUMBERS_STRICT, NUMBERS_CHAT);
 
 export type CompileContext = {
-  /** The member's words the numbers must come from. */
+  /** The member's words the numbers must come from (the fallback text when the rule has none). */
   sourceText: string;
+  /**
+   * Chat only: a threshold need not come from the member's words, because Thresh may choose a limit. The rule's own
+   * text must still carry every number (checked below, and again when saved), so the admin sees each one before Save.
+   * A swap's amount is never chosen: it must come from the member's words, or the rule is invalid.
+   */
+  chooseNumbers?: boolean;
   /** Use this as the rule's text instead of the model's copy (the Rules tab passes what was typed). */
   text?: string;
   /** Tickers the treasury holds; null when they are not known yet (checked again before cards are shown). */
@@ -118,8 +130,12 @@ export function interpretCompile(input: CompileRuleInput, context: CompileContex
   if (!parsed.ok) return { status: "invalid", text, reason: INVALID_REASON };
   // The rule's own words must carry its numbers too: they are checked again when it is saved.
   if (ungroundedNumbers(parsed.check, text).length > 0) return { status: "invalid", text, reason: INVALID_REASON };
+  // Chosen numbers are for thresholds only: a swap exists, and has its amount, only when the member's words ask for it (brief, user 2026-12-04).
+  if (context.chooseNumbers && parsed.check.onBreak && ungroundedNumbers({ ...parsed.check, terms: [] }, context.sourceText).length > 0) {
+    return { status: "invalid", text, reason: INVALID_REASON };
+  }
   return compiledOrRejected(text, parsed.check, {
-    sourceText: context.sourceText,
+    sourceText: context.chooseNumbers ? null : context.sourceText,
     heldCoins: context.heldCoins,
     tradeIgnored: input.tradeIgnored === true,
   });

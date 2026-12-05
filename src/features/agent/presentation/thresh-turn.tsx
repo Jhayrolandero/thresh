@@ -14,7 +14,7 @@ import { EditLockedNote } from "@/features/auth/presentation/edit-locked-note";
 import { RULES_LOCKED_LINE } from "@/features/auth/domain/edit-rights";
 
 import type { SquadPick } from "../domain/member-squads";
-import { AGENT_NAME, watchTarget, watchedAs } from "../domain/onboarding";
+import { AGENT_NAME, coinGeckoUses, usedCoinGecko, watchTarget, watchedAs } from "../domain/onboarding";
 import { CHAT_ERROR_LINE, OFFLINE_LINE, UNDECIDED_LINE } from "../domain/onboarding-copy";
 import { answerOf, type ChatTurnState } from "./chat-turn";
 import { AgentAvatar } from "./agent-avatar";
@@ -57,7 +57,8 @@ export function ThreshTurn({
   const text = turn.phase === "error" ? (turn.steps.length > 0 ? UNDECIDED_LINE : CHAT_ERROR_LINE) : answerOf(turn);
   const undecided = turn.phase === "done" && outcome !== null && result === null && (outcome.undecidedLine !== undefined || outcome.agent === "offline");
   const canRetry = latest && (turn.phase === "error" || undecided);
-  const showsCoinGecko = turn.steps.some((s) => s.dataSource === "coingecko" && s.status === "done");
+  const showsCoinGecko = usedCoinGecko(turn.steps);
+  const creditNote = coinGeckoUses(turn.steps);
   const rules = turn.rules;
   // Anyone may watch (user, 2026-12-05). The suggested rules are a change: only a member of the Squad (or the wallet itself) gets the rule picker.
   const access = turn.access;
@@ -151,7 +152,7 @@ export function ThreshTurn({
           {!running && target && rules?.status === "unavailable" && (
             <p className={cn("text-[13px] text-muted-foreground", ENTER)}>No rule ideas this time: {rules.reason}</p>
           )}
-          {showsCoinGecko && !running && !picking && !(squads?.status === "found" && squads.squads.length > 0) && <p className={cn("text-xs text-dim", ENTER)}>{COINGECKO_ATTRIBUTION} · wallet balances</p>}
+          {showsCoinGecko && !running && !picking && !(squads?.status === "found" && squads.squads.length > 0) && <p className={cn("text-xs text-dim", ENTER)}>{COINGECKO_ATTRIBUTION} · {creditNote}</p>}
         </div>
       </div>
     </>

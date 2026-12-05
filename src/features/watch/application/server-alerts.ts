@@ -24,6 +24,18 @@ export async function getServerAlerts(target: { address: string; network: Solana
   return { status: "ok", alerts: rows.map((row) => toAlertView(row, target.network)), lastTickAt: state?.lastTickAt?.getTime() ?? null };
 }
 
+/** An alert as the chat reads it: what it was, its stored explanation, when it was made. */
+export type AlertHistoryItem = Pick<AlertView, "kind" | "title" | "body" | "createdAt">;
+
+/** A watched treasury's alerts made since `sinceMs`, newest first; null when it is not watched. A read: nothing is stored or posted. */
+export async function getAlertHistory(target: { address: string; network: SolanaNetwork }, sinceMs: number, limit: number): Promise<AlertHistoryItem[] | null> {
+  const db = createServerDb();
+  const treasury = await new TreasuryRepository(db).get(target.address, target.network);
+  if (!treasury) return null;
+  const rows = await new AlertRepository(db).listSince(treasury.id, sinceMs, limit);
+  return rows.map((row) => ({ kind: row.kind, title: row.title, body: row.body, createdAt: row.createdAt.getTime() }));
+}
+
 /** The newest alerts for the dashboard; null when the treasury is not watched or the database can't be read (the dashboard then falls back to its own payments list). */
 export async function getLatestAlerts(target: { address: string; network: SolanaNetwork }, limit = DASHBOARD_ALERTS_LISTED): Promise<AlertView[] | null> {
   try {
