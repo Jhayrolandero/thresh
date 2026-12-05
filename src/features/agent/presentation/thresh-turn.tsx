@@ -4,7 +4,6 @@ import { useEffect, useRef, useState, useTransition, type ReactNode } from "reac
 import { useRouter } from "next/navigation";
 import { EyeIcon, RotateCcwIcon } from "lucide-react";
 
-import { LogoMark } from "@/features/shell/presentation/logo-mark";
 import { startWatchingAction } from "@/features/rules/presentation/actions";
 import { RulePicker, type WatchRequest } from "@/features/rules/presentation/rule-picker";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
@@ -18,6 +17,7 @@ import type { SquadPick } from "../domain/member-squads";
 import { AGENT_NAME, watchTarget, watchedAs } from "../domain/onboarding";
 import { CHAT_ERROR_LINE, OFFLINE_LINE, UNDECIDED_LINE } from "../domain/onboarding-copy";
 import { answerOf, type ChatTurnState } from "./chat-turn";
+import { AgentAvatar } from "./agent-avatar";
 import { MemberSquadCards } from "./member-squad-cards";
 import { OnboardStepsCard } from "./onboard-steps-card";
 import { useElapsed } from "./use-thresh-chat";
@@ -80,7 +80,7 @@ export function ThreshTurn({
       </p>
       <div className="flex items-start gap-3">
         <span className="grid size-7 shrink-0 place-items-center" aria-hidden="true">
-          <LogoMark size={24} />
+          <AgentAvatar size={24} />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-4">
           {turn.steps.length > 0 && (
