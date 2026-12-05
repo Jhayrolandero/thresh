@@ -38,6 +38,9 @@ function readProviders(env: Env): RegisteredProviders {
   const anthropicKey = read(env, PROVIDER_ENV_VARS.anthropic[0]);
   if (anthropicKey) providers.anthropic = { apiKey: anthropicKey };
 
+  const openrouterKey = read(env, PROVIDER_ENV_VARS.openrouter[0]);
+  if (openrouterKey) providers.openrouter = { apiKey: openrouterKey };
+
   return providers;
 }
 

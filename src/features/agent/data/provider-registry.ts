@@ -1,6 +1,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { createProviderRegistry } from "ai";
 
 import type {
@@ -19,6 +20,7 @@ const FACTORIES = {
     createOpenAICompatible({ name: "cliproxyapi", ...settings }),
   openai: (settings) => createOpenAI(settings),
   anthropic: (settings) => createAnthropic(settings),
+  openrouter: (settings) => createOpenRouter(settings),
 } satisfies ProviderFactories;
 
 /**
