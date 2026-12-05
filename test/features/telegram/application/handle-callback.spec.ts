@@ -21,7 +21,9 @@ import { ADMIN, HOOK_TIMEOUT_MS, MEMBER, OTHER_ADMIN, T0, WALLET, fakeApi, menti
 
 const CHAT = -1003141592653;
 
+const DRAFT_ID = "2b7c9a51-0d2e-4f43-9b8a-5c1d2e3f4a5b";
 const DRAFT: VoteDraft = {
+  draftId: DRAFT_ID,
   ruleId: null,
   network: "devnet",
   multisig: "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc",
@@ -82,7 +84,13 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       now: () => clock,
       background: (w) => work.push(w),
     });
-    const executeDeps = { manage: { treasuries: database.treasuries, rules: database.rules }, treasuries: database.treasuries, draftVote, record };
+    const executeDeps = {
+      manage: { treasuries: database.treasuries, rules: database.rules },
+      treasuries: database.treasuries,
+      draftVote,
+      record,
+      voteLinks: { appBaseUrl: "https://thresh.example", miniAppUrl: null },
+    };
     handleCallback = createCallbackHandler({
       api,
       telegram: database.telegram,
@@ -138,6 +146,22 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       await settle();
       expect(draftVote).toHaveBeenCalledWith({ address: WALLET, network: "devnet" }, "11111111-1111-4111-8111-111111111111");
       expect(api.edits[0].text).toBe(`Saved by @maya\nVote drafted (proposal 7, 0 of 2 votes): ${DRAFT.explorerUrl}`);
+      // A devnet vote: the Vote link button only (app.squads.so has no devnet view).
+      expect(api.edits[0].buttons).toEqual([{ text: "Vote", url: `https://thresh.example/t/${WALLET}/votes/${DRAFT_ID}?network=devnet` }]);
+    });
+
+    it("puts the Vote button under 'A vote for this rule is already open' too, and none under a rule change", async () => {
+      draftVote.mockResolvedValueOnce({ status: "already_open", draft: DRAFT });
+      const vote = await propose(proposes({ kind: "draft_vote", ruleId: "11111111-1111-4111-8111-111111111111", ruleText: "Keep SOL low", network: "devnet" }));
+      await handleCallback(tap(vote.save));
+      await settle();
+      expect(api.edits[0].text).toContain("A vote for this rule is already open");
+      expect(api.edits[0].buttons?.map((b) => b.text)).toEqual(["Vote"]);
+
+      const rule = await propose(proposes(stableRuleAction()));
+      await handleCallback(tap(rule.save));
+      await settle();
+      expect(api.edits[1].buttons).toBeUndefined();
     });
 
     it("a vote the drafter refuses is not shown as saved", async () => {

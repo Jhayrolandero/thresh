@@ -12,7 +12,7 @@ import { TopBar } from "./top-bar";
 export function AppShell({ children }: { children: ReactNode }) {
   return (
     <ShellStateProvider>
-      <WalletLoginProvider>
+      <WalletLoginProvider appBaseUrl={process.env.APP_BASE_URL?.trim() || null}>
       <div className="flex min-h-screen flex-col">
         <TopBar />
         <div className="flex min-h-0 flex-1 flex-wrap items-stretch">

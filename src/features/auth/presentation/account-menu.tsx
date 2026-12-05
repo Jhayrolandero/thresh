@@ -7,6 +7,7 @@ import { LogOutIcon, ShieldIcon } from "lucide-react";
 
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 
+import { announceSessionChange } from "./session-signal";
 import { logOut } from "./solana-wallets";
 
 /**
@@ -41,6 +42,7 @@ export function AccountMenu({ wallet, admin = false }: { wallet: string; admin?:
     setOpen(false);
     setLeaving(false);
     router.refresh();
+    announceSessionChange();
   };
 
   return (

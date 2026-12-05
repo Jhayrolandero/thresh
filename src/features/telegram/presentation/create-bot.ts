@@ -4,6 +4,7 @@ import type { BotFullInfo } from "grammy/types";
 import type { CallbackHandler } from "../application/handle-callback";
 import type { MessageHandler, TelegramApi } from "../application/handle-message";
 import type { BotIdentity, ChatKind, IncomingCallback, IncomingMessage, Sender } from "../domain/telegram-message";
+import { urlKeyboard } from "../domain/vote-buttons";
 
 type TextMessage = NonNullable<Context["message"]> & { text: string };
 
@@ -74,9 +75,9 @@ function toApi(api: Context["api"]): TelegramApi {
         reply_markup: { inline_keyboard: choices.map((choice) => [{ text: choice.label, callback_data: choice.data }]) },
       });
     },
-    async editMessage(chatId, messageId, text) {
+    async editMessage(chatId, messageId, text, buttons) {
       // No reply_markup: editing without one takes the buttons away.
-      await api.editMessageText(chatId, messageId, text, { link_preview_options: { is_disabled: true } });
+      await api.editMessageText(chatId, messageId, text, { link_preview_options: { is_disabled: true }, reply_markup: urlKeyboard(buttons) });
     },
     async answerCallback(callbackId, text, options) {
       await api.answerCallbackQuery(callbackId, { text, show_alert: options?.alert });

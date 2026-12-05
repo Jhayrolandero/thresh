@@ -6,6 +6,7 @@ import { XIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
+import { OpenInWallet } from "./open-in-wallet";
 import { WalletLoginError, logInWithWallet, useSolanaWallets, walletMono } from "./solana-wallets";
 
 const MONO = "font-mono";
@@ -105,6 +106,7 @@ export function ConnectWalletDialog({ onClose, onLoggedIn }: { onClose: () => vo
                 );
               })}
             </div>
+            <OpenInWallet lead="On a phone, open Thresh in your wallet's browser to log in:" orLead="Or open Thresh in your wallet's browser to log in:" />
             <p className="text-[12.5px] text-dim">
               Don&apos;t see yours? Thresh lists the Solana wallets installed in this browser. You can still paste a treasury address without connecting.
             </p>
