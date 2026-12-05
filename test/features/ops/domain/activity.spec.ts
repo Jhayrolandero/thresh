@@ -6,11 +6,11 @@ const TREASURY = { label: "Pyth ops", address: "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWu
 const UNNAMED = { label: null, address: "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc" };
 
 describe("activity", () => {
-  it("All has every action; a named filter never shares one; watching and renaming show under All only (the board has no filter for them)", () => {
+  it("All has every action; a named filter never shares one; watching, renaming and AI model changes show under All only (the board has no filter for them)", () => {
     const named = ACTIVITY_FILTERS.filter((f) => f.id !== "all").flatMap((f) => [...f.actions]);
     expect(new Set(named).size).toBe(named.length);
     expect([...ACTIVITY_FILTERS[0].actions]).toEqual([...ACTIVITY_ACTIONS]);
-    expect(ACTIVITY_ACTIONS.filter((a) => !named.includes(a as never))).toEqual(["watch", "rename"]);
+    expect(ACTIVITY_ACTIONS.filter((a) => !named.includes(a as never))).toEqual(["watch", "rename", "ai_model_set", "ai_model_reset"]);
   });
   it("reads an unknown filter as All", () => {
     expect(parseActivityFilter("rules")).toBe("rules");
@@ -29,6 +29,8 @@ describe("activity", () => {
     expect(line("vote_draft")).toBe("drafted a vote on Pyth ops");
     expect(line("telegram_link", null, null)).toBe("linked a Telegram group");
     expect(line("telegram_unlink", null, null)).toBe("unlinked a Telegram group");
+    expect(line("ai_model_set", "agent → proxy:gpt-6", null)).toBe("switched an AI model: agent → proxy:gpt-6");
+    expect(line("ai_model_reset", "fast", null)).toBe("reset an AI model to .env: fast");
   });
   it("names who did it: the wallet short, else the Telegram user, else a dash", () => {
     expect(actorText({ wallet: TREASURY.address, telegramUserId: 5 })).toBe("GAdn…bJA2");

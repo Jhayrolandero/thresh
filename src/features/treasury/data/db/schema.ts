@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { bigint, boolean, index, integer, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 
+import { MODEL_ROLES } from "@/features/agent/domain/model-role";
 import { MESSAGE_ROLES, MESSAGE_STATUSES } from "@/features/agent/domain/side-chat";
 import { ACTIVITY_ACTIONS } from "@/features/ops/domain/activity";
 import { RULE_AUTHORS } from "@/features/rules/domain/rule";
@@ -319,3 +320,20 @@ export const chatMessages = pgTable(
     unique("chat_messages_reply_to_unique").on(t.replyTo),
   ],
 );
+
+/**
+ * The ops switch for which provider:model each AI role uses (agent feature). One row per role, made on the first save
+ * or the first recorded failure. provider and model are both null when no override is set (the role then follows .env
+ * or the default): "Reset to .env" nulls them and keeps the row, so the last error stays. last_error is a short
+ * sanitized note (status code and vendor message, never a key or a prompt), cleared on the next success or save.
+ */
+export const aiModelSettings = pgTable("ai_model_settings", {
+  role: text("role", { enum: MODEL_ROLES }).primaryKey(),
+  provider: text("provider"),
+  model: text("model"),
+  /** The admin wallet that last saved or reset it; null on a row made only by a recorded failure. */
+  updatedBy: text("updated_by"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  lastError: text("last_error"),
+  lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
+});

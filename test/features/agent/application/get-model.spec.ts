@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import { readAiEnv } from "@/features/agent/data/ai-env";
-import { createModelResolver } from "@/features/agent/application/get-model";
+import { createModelResolver, createTargetResolver } from "@/features/agent/application/get-model";
+import { createModelSettingsCache } from "@/features/agent/application/model-settings-cache";
+import type { ModelSettingsRow } from "@/features/agent/domain/model-settings";
 
 const FAKE_KEY = "sk-fake-secret-do-not-leak";
 const FAKE_URL = "http://secret-proxy.test/v1";
@@ -76,5 +78,43 @@ describe("createModelResolver", () => {
       expect(message).not.toContain(FAKE_KEY);
       expect(message).not.toContain(FAKE_URL);
     }
+  });
+});
+
+describe("createTargetResolver (what a call uses right now)", () => {
+  const providers = readAiEnv({ AI_PROXY_BASE_URL: FAKE_URL, AI_PROXY_API_KEY: FAKE_KEY, OPENROUTER_API_KEY: FAKE_KEY }).providers;
+  const rowFor = (provider: string, model: string): ModelSettingsRow => ({ role: "agent", provider, model, updatedBy: "maya", updatedAt: new Date(0), lastError: null, lastErrorAt: null });
+  const targetFor = (rows: ModelSettingsRow[], env: Record<string, string> = {}, registered = providers) =>
+    createTargetResolver({ providers: registered, envValue: (role) => env[role === "agent" ? "AI_MODEL_AGENT" : "AI_MODEL_FAST"], cache: createModelSettingsCache({ list: async () => rows, now: Date.now }) });
+
+  it("uses the ops override over .env", async () => {
+    const { model, ref } = await targetFor([rowFor("openrouter", "deepseek/x")], { AI_MODEL_AGENT: "proxy:gpt-6" })("agent");
+    expect(ref).toEqual({ providerId: "openrouter", modelId: "deepseek/x" });
+    expect(model).toMatchObject({ modelId: "deepseek/x" });
+  });
+
+  it("uses .env, then the default, for a role with no override", async () => {
+    const target = targetFor([], { AI_MODEL_AGENT: "proxy:gpt-6" });
+    expect((await target("agent")).ref).toEqual({ providerId: "proxy", modelId: "gpt-6" });
+    expect((await target("fast")).ref).toEqual({ providerId: "proxy", modelId: "gpt-6-luna" });
+  });
+
+  it("an override whose provider is no longer registered gives way to .env (precedence, not a runtime fallback)", async () => {
+    const onlyProxy = readAiEnv({ AI_PROXY_BASE_URL: FAKE_URL, AI_PROXY_API_KEY: FAKE_KEY }).providers;
+    const { ref } = await targetFor([rowFor("openrouter", "deepseek/x")], { AI_MODEL_AGENT: "proxy:gpt-6" }, onlyProxy)("agent");
+    expect(ref).toEqual({ providerId: "proxy", modelId: "gpt-6" });
+  });
+
+  it("still throws naming the env var when the .env value's provider is not registered", async () => {
+    await expect(targetFor([], { AI_MODEL_AGENT: "openai:gpt-6" })("agent")).rejects.toThrow(/AI_MODEL_AGENT.*"openai".*OPENAI_API_KEY/);
+  });
+
+  it("works when the settings table cannot be read (.env decides)", async () => {
+    const target = createTargetResolver({
+      providers,
+      envValue: () => "proxy:gpt-6",
+      cache: createModelSettingsCache({ list: async () => { throw new Error("no table"); }, now: Date.now }),
+    });
+    expect((await target("agent")).ref).toEqual({ providerId: "proxy", modelId: "gpt-6" });
   });
 });

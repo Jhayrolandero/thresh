@@ -53,6 +53,16 @@ function readRoles(env: Env): AiConfig["roles"] {
   return Object.fromEntries(entries) as AiConfig["roles"];
 }
 
+/** Which providers have their env set (the ones a role can point at). */
+export function readRegisteredProviders(env: Env = process.env): RegisteredProviders {
+  return readProviders(env);
+}
+
+/** The raw AI_MODEL_* value of a role, or undefined when it is unset or blank (so the default applies). */
+export function readRoleEnvValue(role: ModelRole, env: Env = process.env): string | undefined {
+  return read(env, ROLE_ENV_VARS[role]);
+}
+
 /** Reads and validates AI env. Pass a fake env in tests; defaults to process.env. */
 export function readAiEnv(env: Env = process.env): AiConfig {
   return { providers: readProviders(env), roles: readRoles(env) };

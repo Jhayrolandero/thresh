@@ -1,5 +1,7 @@
 import "server-only";
 
+import { modelSettingsRepository } from "@/features/agent/application/server-model-settings";
+import { readRegisteredProviders, readRoleEnvValue } from "@/features/agent/data/ai-env";
 import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/server-client";
 import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rpc";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
@@ -30,6 +32,7 @@ import {
   type UserView,
   type WatchRowView,
 } from "./admin-views";
+import { aiModelsView, type AiModelsView } from "./ai-models-view";
 import { opsRepository } from "./server-ops";
 
 /**
@@ -124,3 +127,14 @@ export async function loadProposers(): Promise<ProposerView[]> {
 export const loadKeyInfo = (): Promise<KeyInfo> => createServerCoinGeckoClient().getKeyInfo();
 
 export const loadSetup = () => describeSetup(process.env);
+
+/** Per model role: what is in use and where it comes from, read fresh (not from this process's 30 s cache). */
+export async function loadAiModels(): Promise<AiModelsView> {
+  const rows = await modelSettingsRepository().list();
+  return aiModelsView({
+    rows,
+    envValue: (role) => readRoleEnvValue(role),
+    registered: Object.keys(readRegisteredProviders()),
+    nowMs: Date.now(),
+  });
+}

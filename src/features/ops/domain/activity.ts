@@ -13,6 +13,8 @@ export const ACTIVITY_ACTIONS = [
   "vote_draft",
   "telegram_link",
   "telegram_unlink",
+  "ai_model_set",
+  "ai_model_reset",
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -81,6 +83,10 @@ export function activityLine({ action, detail, treasury }: ActivityLineInput): s
       return "linked a Telegram group";
     case "telegram_unlink":
       return "unlinked a Telegram group";
+    case "ai_model_set":
+      return withDetail("switched an AI model");
+    case "ai_model_reset":
+      return withDetail("reset an AI model to .env");
   }
 }
 
