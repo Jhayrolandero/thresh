@@ -7,6 +7,7 @@
  * - loadKeypair(path) reads a JSON byte array keypair (.keys/e2e-member.json).
  * - installTestWallet(context, wallet) registers "E2E Wallet" in every page of the context; its
  *   current account is whatever wallet.current is when the page connects, so a test can switch keys.
+ *   It signs messages (login) and transactions (votes), both in Node.
  * - e2eSquad() is the devnet test Squad (E2E_SQUAD_MULTISIG, its vault) and its member's keypair.
  * - logInAs(context, baseUrl, keypair) logs in without the dialog (the same /api/auth calls the
  *   dialog makes, signed the same way): the cookie changes and the open page is not reloaded.
@@ -15,7 +16,7 @@ import { createPrivateKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { Keypair } from "@solana/web3.js";
+import { Keypair, VersionedTransaction } from "@solana/web3.js";
 import type { BrowserContext } from "playwright-core";
 
 import { deriveSquadsVault } from "@/features/treasury/data/solana/squads";
@@ -55,7 +56,7 @@ const REGISTER_IN_PAGE = `(() => {
         version: "1.0.0",
         connect: async () => {
           const { address, publicKey } = await window.__e2eAccount();
-          accounts = [{ address, publicKey: new Uint8Array(publicKey), chains, features: ["solana:signMessage"] }];
+          accounts = [{ address, publicKey: new Uint8Array(publicKey), chains, features: ["solana:signMessage", "solana:signTransaction"] }];
           listeners.forEach((listener) => listener({ accounts }));
           return { accounts };
         },
@@ -71,6 +72,13 @@ const REGISTER_IN_PAGE = `(() => {
           signature: new Uint8Array(await window.__e2eSign(Array.from(message))),
         }))),
       },
+      "solana:signTransaction": {
+        version: "1.0.0",
+        supportedTransactionVersions: ["legacy", 0],
+        signTransaction: (...inputs) => Promise.all(inputs.map(async ({ transaction }) => ({
+          signedTransaction: new Uint8Array(await window.__e2eSignTransaction(Array.from(transaction))),
+        }))),
+      },
     },
   };
   const callback = ({ register }) => register(wallet);
@@ -84,6 +92,13 @@ export async function installTestWallet(context: BrowserContext, wallet: TestWal
     if (wallet.signDelayMs) await new Promise((resolve) => setTimeout(resolve, wallet.signDelayMs));
     if (wallet.decline) throw new Error("User rejected the request.");
     return Array.from(signMessage(wallet.current, Uint8Array.from(message)));
+  });
+  // Votes: the page hands over the unsigned transaction's bytes, Node signs it with the current key (the key never enters the page).
+  await context.exposeFunction("__e2eSignTransaction", async (bytes: number[]) => {
+    if (wallet.decline) throw new Error("User rejected the request.");
+    const tx = VersionedTransaction.deserialize(Uint8Array.from(bytes));
+    tx.sign([wallet.current]);
+    return Array.from(tx.serialize());
   });
   await context.addInitScript({ content: REGISTER_IN_PAGE });
 }

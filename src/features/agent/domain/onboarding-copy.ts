@@ -58,6 +58,13 @@ export const RULE_NOTED_LINE = "Tick the rules you want below; nothing is saved 
 
 export const DEVNET_HOLDINGS_LINE = "devnet: CoinGecko has no devnet wallet data";
 
+export const DEVNET_TRANSFERS_LINE = "devnet: CoinGecko has no devnet transfer data";
+
+export const DEVNET_LIQUIDITY_LINE = "devnet: CoinGecko has no devnet pool data";
+
+/** How a devnet treasury's prices and news are labelled: CoinGecko is asked about the mainnet coin (brief, "Networks"). */
+export const DEVNET_MARKET_LABEL = "devnet, valued at mainnet prices";
+
 /**
  * The summary built from the checks alone: used when the model is offline,
  * wrote nothing, or answered before the checks had to add evidence.

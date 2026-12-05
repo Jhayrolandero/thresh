@@ -6,6 +6,7 @@ import { createCallbackHandler } from "@/features/telegram/application/handle-ca
 import { createMessageHandler } from "@/features/telegram/application/handle-message";
 import { createChatLimiter } from "@/features/telegram/domain/chat-limiter";
 import { createBot } from "@/features/telegram/presentation/create-bot";
+import type { DraftOutcome } from "@/features/vote-drafts/domain/vote-draft";
 
 import { HOOK_TIMEOUT_MS, T0, WALLET, says, testDatabase } from "../application/fakes";
 
@@ -33,6 +34,8 @@ describe("createBot (grammY with a fake Telegram API)", () => {
   let proposal: ProposedAction | null;
   /** When set, the next question is "ambiguous": Thresh offers these treasuries (the question's own list) as buttons. */
   let ambiguous = false;
+  /** What drafting a vote returns in this test. */
+  let draftOutcome: DraftOutcome = { status: "refused", reason: "not in this test" };
 
   beforeAll(() => database.migrate(), HOOK_TIMEOUT_MS);
   beforeEach(async () => {
@@ -64,7 +67,17 @@ describe("createBot (grammY with a fake Telegram API)", () => {
           api,
           telegram: database.telegram,
           treasuries: database.treasuries,
-          execute: (target, action) => executeAction({ manage: { treasuries: database.treasuries, rules: database.rules }, treasuries: database.treasuries, draftVote: async () => ({ status: "refused", reason: "not in this test" }) }, target, action),
+          execute: (target, action) =>
+            executeAction(
+              {
+                manage: { treasuries: database.treasuries, rules: database.rules },
+                treasuries: database.treasuries,
+                draftVote: async () => draftOutcome,
+                voteLinks: { appBaseUrl: "https://thresh.example", miniAppUrl: null },
+              },
+              target,
+              action,
+            ),
           resume: message.resume,
           now: () => T0,
           background: (w) => work.push(w),
@@ -221,6 +234,56 @@ describe("createBot (grammY with a fake Telegram API)", () => {
       expect(methods).toEqual(["getChatMember", "answerCallbackQuery", "editMessageText"]);
       expect(calls[2].payload).toMatchObject({ chat_id: supergroup.id, message_id: 901, text: 'Saved by @maya\nTreasury renamed to "Ops Squad"' });
       expect(calls[2].payload.reply_markup).toBeUndefined();
+    });
+
+    it("edits a drafted mainnet vote's message with Vote and Open in Squads as url buttons (not web_app: groups refuse those)", async () => {
+      answerTelegram({ 5: "creator" });
+      const treasury = await database.treasuries.get(WALLET, "mainnet");
+      await database.telegram.link({ treasuryId: treasury?.id ?? "", chatId: supergroup.id, chatTitle: "Studio team", now: new Date(T0) });
+      const draftId = "2b7c9a51-0d2e-4f43-9b8a-5c1d2e3f4a5b";
+      draftOutcome = {
+        status: "drafted",
+        draft: {
+          draftId,
+          ruleId: null,
+          network: "mainnet",
+          multisig: "DYypFPdvyQgYDhwxcm9ZSYjdWrBZi73CS3fWWfzxmeL8",
+          transactionIndex: 3,
+          proposalPda: "pda",
+          signature: "sig",
+          explorerUrl: "https://explorer.solana.com/tx/sig",
+          squadsUrl: `https://app.squads.so/squads/${WALLET}/transactions`,
+          threshold: 2,
+          proposal: { status: "Active", approvals: 0, rejections: 0 },
+          transfer: null,
+          swap: null,
+          action: "swap",
+          memo: null,
+        },
+      };
+      proposal = { kind: "draft_vote", ruleId: "11111111-1111-4111-8111-111111111111", ruleText: "Keep SOL low", network: "mainnet" };
+      await bot.handleUpdate(update({ chat: supergroup, text: "@thresh_treasury_bot draft a vote", entities: [{ type: "mention", offset: 0, length: 20 }] }) as never);
+      await Promise.all(work);
+      const sent = calls.find((c) => c.method === "sendMessage" && c.payload.reply_markup);
+      const keyboard = (sent?.payload.reply_markup as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard;
+
+      calls.length = 0;
+      await bot.handleUpdate({
+        update_id: 11,
+        callback_query: { id: "cb3", chat_instance: "x", from: admin, data: keyboard[0][0].callback_data, message: { message_id: 901, date: 0, chat: supergroup } },
+      } as never);
+      await Promise.all(work);
+      const edited = calls.find((c) => c.method === "editMessageText");
+      expect(edited?.payload.text).toContain("Vote drafted (proposal 3, 0 of 2 votes)");
+      expect(edited?.payload.reply_markup).toEqual({
+        inline_keyboard: [
+          [
+            { text: "Vote", url: `https://thresh.example/t/${WALLET}/votes/${draftId}` },
+            { text: "Open in Squads", url: `https://app.squads.so/squads/${WALLET}/transactions` },
+          ],
+        ],
+      });
+      draftOutcome = { status: "refused", reason: "not in this test" };
     });
 
     it("a tap on a message the bot can no longer see just ends the spinner", async () => {

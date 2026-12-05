@@ -12,10 +12,13 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import { RuleRepository } from "../data/rule-repository";
-import { needsHistory } from "../domain/check";
+import { sameCheck } from "../domain/rule";
+import type { RuleSnapshot } from "../domain/snapshot";
 import { compileRule, type CompileResult } from "./compile-rule";
 import { createTokenResolver } from "./resolve-swap-token";
-import { buildOnboardRules, type OnboardRules } from "./onboarding-rules";
+import type { OnboardRules } from "./onboarding-rules";
+import { suggestRuleCards } from "./suggest-rule-cards";
+import { writeStarterRules } from "./write-starter-rules";
 import { ruleSnapshotFrom } from "./rule-snapshot";
 import { checkTreasuryRules, getTreasuryRules, type SnapshotLoader, type TreasuryRules } from "./treasury-rules";
 
@@ -30,6 +33,8 @@ function repositories() {
 /** The rules are checked on the dashboard's own reads (cached per treasury for a minute). */
 const loadSnapshot: SnapshotLoader = (treasury, options) =>
   ruleSnapshotFrom(getCachedSources(treasury.address, treasury.network), options);
+
+const heldCoinsOf = (snapshot: RuleSnapshot) => (snapshot.holdings.status === "ok" ? new Set(snapshot.holdings.data.coins.map((c) => c.symbol)) : null);
 
 export type Target = { address: string; network: SolanaNetwork };
 
@@ -68,11 +73,22 @@ export async function brokenRuleCount(treasury: WatchedTreasury): Promise<number
   return checked.rows.filter((r) => r.result?.status === "broken").length;
 }
 
-/** The rule cards after a watchable result: starter rules and the member's own, checked on the treasury's data. */
+/** The rule cards after a watchable result: the member's own, and starter rules the model writes for this treasury, checked on its data. */
 export async function suggestRules(target: Target, proposals: readonly CompileResult[]): Promise<OnboardRules> {
   const sources = getCachedSources(target.address, target.network);
-  const history = proposals.some((p) => p.status === "compiled" && needsHistory(p.check));
-  const build = ruleSnapshotFrom(sources, { needsHistory: history }).then((snapshot) => buildOnboardRules(snapshot, proposals));
+  const resolveToken = createTokenResolver(createServerCoinGeckoClient());
+  const build = suggestRuleCards({
+    proposals,
+    readSnapshot: (options) => ruleSnapshotFrom(sources, options),
+    writeStarters: (snapshot, ownChecks) =>
+      writeStarterRules({
+        snapshot,
+        ownChecks,
+        model: () => getModel("fast"),
+        compile: (text, abortSignal) =>
+          compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), resolveToken, abortSignal }),
+      }),
+  });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<OnboardRules>((resolve) => {
     timer = setTimeout(() => resolve({ status: "unavailable", reason: "Reading the holdings for rule ideas took too long." }), SUGGEST_TIMEOUT_MS);
@@ -86,11 +102,24 @@ export async function suggestRules(target: Target, proposals: readonly CompileRe
   }
 }
 
+/**
+ * Rule ideas for the chat: the same starter-rule pipeline as the onboarding cards (nothing of the member's own),
+ * without the ideas the treasury already has as rules, so a saved suggestion is never "already has that rule".
+ */
+export async function suggestNewRules(target: Target): Promise<OnboardRules> {
+  const found = await suggestRules(target, []);
+  if (found.status !== "ok") return found;
+  const { treasuries, rules } = repositories();
+  const treasury = await treasuries.get(target.address, target.network);
+  if (!treasury) return found;
+  const existing = await rules.listByTreasury(treasury.id);
+  return { ...found, cards: found.cards.filter((c) => c.check === null || !existing.some((r) => sameCheck(r.check, c.check))) };
+}
+
 /** Compiles a rule typed on the Rules tab, with the coins the treasury holds as context. */
 export async function compileRuleFor(target: Target, text: string): Promise<CompileResult> {
   const snapshot = await ruleSnapshotFrom(getCachedSources(target.address, target.network), { needsHistory: false });
-  const held = snapshot.holdings.status === "ok" ? new Set(snapshot.holdings.data.coins.map((c) => c.symbol)) : null;
-  return compileRule({ text, model: getModel("fast"), heldCoins: held, resolveToken: createTokenResolver(createServerCoinGeckoClient()) });
+  return compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), resolveToken: createTokenResolver(createServerCoinGeckoClient()) });
 }
 
 export { repositories as ruleRepositories };

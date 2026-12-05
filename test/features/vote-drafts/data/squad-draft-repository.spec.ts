@@ -47,6 +47,13 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
     proposalPda: `pda-${transactionIndex}`,
   });
 
+  it("finds one draft by id with its treasury (the vote page), and null for an unknown id", async () => {
+    const { treasury, rule } = await seed();
+    const row = await drafts.reserve(reservation(treasury.id, rule.id, 2));
+    expect(await drafts.getWithTreasury(row?.id ?? "")).toEqual({ draft: expect.objectContaining({ id: row?.id, transactionIndex: 2 }), treasury: { id: treasury.id, address: VAULT, network: "devnet", multisigAddress: MULTISIG } });
+    expect(await drafts.getWithTreasury("00000000-0000-4000-8000-000000000000")).toBeNull();
+  });
+
   it("reserves a draft as pending, with no signature yet", async () => {
     const { treasury, rule } = await seed();
     const row = await drafts.reserve(reservation(treasury.id, rule.id, 2));

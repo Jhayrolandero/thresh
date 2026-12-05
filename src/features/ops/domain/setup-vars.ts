@@ -28,6 +28,7 @@ export const SETUP_VARS = [
   "WATCH_INTERVAL_MS",
   "TELEGRAM_BOT_TOKEN",
   "TELEGRAM_BOT_USERNAME",
+  "TELEGRAM_MINIAPP_URL",
 ] as const;
 
 export type SetupRow = { name: string; set: boolean; /** Only AI_MODEL_AGENT: which provider it points at. */ provider: string | null };

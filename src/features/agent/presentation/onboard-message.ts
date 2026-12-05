@@ -1,11 +1,12 @@
 import type { UIMessage } from "ai";
 
+import type { CompileResult } from "@/features/rules/application/compile-rule";
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
-import type { VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
 
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 import type { SquadsOutcome } from "../domain/member-squads";
+import type { ChatVoteCard } from "../domain/side-chat";
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 
 /**
@@ -25,6 +26,12 @@ export type OnboardDataParts = {
   squads: SquadsOutcome;
   /** Whether this visitor may watch the treasury the turn found (a member of its Squad, or the wallet itself). */
   access: ChatAccess;
+  /** The side chat's /rule: the rules compile_rule turned the message's words into, each a preview with an Add rule button (or why it can't be checked). */
+  compiled: CompileResult[];
+  /** The side chat, logged in: this turn could not be saved (the panel shows SAVE_FAILED_LINE). */
+  unsaved: { saved: false };
+  /** The side chat, logged in: the id of the question this turn saved (what a regenerate of its answer names). */
+  saved: { questionId: string };
 };
 
 /**
@@ -34,7 +41,7 @@ export type OnboardDataParts = {
  */
 export type ChatAccess = { canWatch: boolean; canAddRules: boolean; loggedIn: boolean; multisigAddress: string | null };
 
-export type ChatVoteCard = { status: "drafted" | "already_open"; draft: VoteDraft };
+export type { ChatVoteCard };
 
 export type OnboardUIMessage = UIMessage<never, OnboardDataParts>;
 

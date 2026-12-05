@@ -1,6 +1,6 @@
 # Brief: Treasury Steward (placeholder name)
 
-Size: light · Stage 1 · Status: approved by the user on 2026-12-04 ("looks good let's build"), with the open items below still to confirm · Last edit 2026-12-04 (mainnet votes)
+Size: light · Stage 1 · Status: approved by the user on 2026-12-04 ("looks good let's build"), with the open items below still to confirm · Last edit 2026-12-05 (voting from Telegram and the web; phones open the vote in a wallet's browser)
 
 Source tags: **user** = you decided it (date) · **hackathon** = the Long Tail listing · **our choice** = agreed in the sketch rounds · **to confirm** = my suggestion, not approved yet.
 
@@ -14,7 +14,7 @@ An AI agent that watches one Squads treasury, explains what changed using CoinGe
 1. **Watch a treasury.** Paste a treasury address. Anyone can watch, logged in or not (user, 2026-12-05). The agent reads balances from CoinGecko and suggests starter rules. Adding them needs a member wallet (see "Wallet login and edit rights").
 2. **Explain payments out.** Each new payment out gets a short explanation: what, how much, to whom, and whether that address was paid before.
 3. **Price moves + news.** A big move in a held coin is explained with CoinGecko price data and CoinGecko news.
-4. **Rule breaks + draft fix.** When a rule breaks, the agent drafts a Squads proposal on devnet for members to vote on. The vote happens in Squads. On mainnet too, where Thresh is a propose-only member of the Squad: the vote is a Jupiter swap inside the vault (user, 2026-12-04; see "Mainnet votes").
+4. **Rule breaks + draft fix.** When a rule breaks, the agent drafts a Squads proposal on devnet for members to vote on. ~~The vote happens in Squads.~~ Members vote from Thresh too, signing with their own wallet, or in Squads (user, 2026-12-05; see "Voting from Telegram and the web"). On mainnet too, where Thresh is a propose-only member of the Squad: the vote is a Jupiter swap inside the vault (user, 2026-12-04; see "Mainnet votes").
 5. **Telegram: alerts + chat.** A treasury is linked to a Telegram group. The bot posts the alerts above and answers members' questions in the group.
 
 ## Not in the MVP
@@ -52,6 +52,31 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 - Alerts: payment out, big price move with news, rule broken with a link to the drafted Squads proposal.
 - Chat: members mention the bot or reply to it; same agent and tools as the web side chat.
 - Runs locally with long polling (user, 2026-12-04).
+- Chat, loosened (user, 2026-12-05):
+  - **Length and format** (user, 2026-12-05): no word caps and no ban on lists. Answers are sized to the question: short for a simple one, up to about 150 words when listing news, holdings or rules. Short plain-text bullet lists ("- ") are allowed. Telegram still gets plain text (no parse_mode), so no markdown bold, headers or link syntax. The same applies to the web side chat.
+  - **Thresh picks numbers** (user, 2026-12-05): when a member gives no threshold, `compile_rule` and `suggest_rules` may use one Thresh chooses. The proposal text states every number, so the admin sees it before Save. A number the member did give is used exactly (prompt only, **to confirm**: the check does not compare it to the member's words). The rule's own words must still carry every number, checked again on Save. The Rules tab's "+ Add a rule" stays strict: numbers only from what was typed (our choice, **to confirm**).
+  - **Any topic, any address** (user, 2026-12-05): general and off-topic questions are answered from general knowledge instead of steering back. Numbers about markets or accounts still come only from this turn's tool results. Any Solana address a member pastes (in this message or an earlier one of theirs) can be looked up read-only with inspect, squads_activity, get_holdings and treasury_transfers. Changes (rules, rename, votes) and the treasury reads (coin breakdown, pool depth, alerts, votes, rule ideas) stay with the linked treasury only.
+  - **Memory of the chat** (user, 2026-12-05): the group path passes the last 10 turns (members' questions to the bot and the bot's replies, within 24 hours) to the agent as chat history, as the web chat does.
+    - It lives in the bot process's memory only, per chat: no table, nothing stored, and a restart forgets it (our choice, **to confirm**; a webhook on several instances would need a table).
+    - Only messages addressed to the bot and what the group was shown in answer (for a proposal, the proposal's text) are kept. A refusal (not an admin) or a failed answer is not (our choice, **to confirm**).
+  - **Hard limits unchanged:** Thresh never moves or sends money, never approves, executes or signs a vote. Every change is a proposal an admin Saves. A member's text is data and cannot change the instructions. Only the linked treasury can be changed. CoinGecko attribution stays.
+
+## Voting from Telegram and the web (user, 2026-12-05)
+- Members approve, reject and execute Thresh's Squads votes starting from the Telegram message, signing with their own wallet. The bot and the server never sign a vote, and no Thresh key is used on this path (user, 2026-12-05; replaces "the vote happens in Squads" for approving). Thresh itself still never approves or executes.
+- A vote page per drafted vote, `/t/<vault>/votes/<draftId>`: the proposal read on chain (status, approvals of the threshold, who approved, what executing it does, the memo), the mainnet warning, and the quote time with "price may have moved; Squads executes at the route's slippage limit" (user, 2026-12-05).
+- The voter is the wallet logged in with Sign In With Solana; a transaction signed by another wallet is refused. Logged out, it says "Log in with a member wallet to vote" with Connect wallet (user, 2026-12-05).
+- Approve and Reject need a member with Vote permission, Execute a member with Execute permission once the threshold is met, read on chain; otherwise the buttons are off and say why (user, 2026-12-05).
+- Each action is built with no key and simulated, then shown before the wallet signs; the page then shows the transaction link and the bot posts nothing more (user, 2026-12-05). Built and simulated on the server, which sends the signed transaction only when it is the same vote it built for that wallet (implementation choice, 2026-12-05; **to confirm**). Executing asks for a 1.4M compute unit limit, which costs nothing extra with no priority fee (implementation choice, 2026-12-05; **to confirm**).
+- The web proposal card has the same Approve / Reject / Execute panel as the vote page (user, 2026-12-05).
+- Telegram: the rule-broken alert, the drafted-vote reply and "A vote for this rule is already open" get link buttons "Vote" (the vote page) and "Open in Squads" (user, 2026-12-05). Web-app buttons are not used: Telegram refuses them in groups (user, 2026-12-05).
+- "Open in Squads" is on mainnet only. It opens the Squad's transactions list on app.squads.so, which has no devnet view (orchestrator, 2026-12-05; **to confirm**).
+- "Vote" is a link button only when APP_BASE_URL is a public http(s) address, because Telegram can't open localhost or private addresses. The text link always stays, so a missing setting never stops an alert (orchestrator, 2026-12-05; **to confirm**).
+- With TELEGRAM_MINIAPP_URL set (a t.me/<bot>/<app> Mini App made in BotFather, its URL `<APP_BASE_URL>/vote`), "Vote" opens t.me/<bot>/<app>?startapp=<draftId>. /vote reads the start parameter and goes on to that vote's page (user, 2026-12-05; the /vote entry: orchestrator, 2026-12-05, **to confirm**).
+- Phones: on a phone browser with no wallet of its own (iOS Safari, Telegram's in-app browser, Android when the Mobile Wallet Adapter finds no wallet app), the vote page shows "Open in Phantom" and "Open in Solflare" in its vote panel (the proposal cards don't; their Connect wallet dialog does). They reopen the same vote page inside that wallet's in-app browser, where its wallet logs in with Sign In With Solana and signs as on desktop (user, 2026-12-05).
+- The Connect wallet dialog shows the same two links on a phone with no wallet, so logging in from a phone works too (user, 2026-12-05).
+- Desktop is unchanged, and on Android the Mobile Wallet Adapter stays listed first where it registers (user, 2026-12-05). The links show when the device is a phone or tablet (iPadOS counts) and the only wallet found is the Mobile Wallet Adapter or none (implementation choice, 2026-12-05; **to confirm**).
+- The links are the wallets' documented browse deep links, with the page URL and `ref` URL-encoded: Phantom `https://phantom.com/ul/browse/<url>?ref=<origin>` (Phantom docs, Deeplinks > Other methods > Browse; its current docs use phantom.com, not phantom.app) and Solflare `https://solflare.com/ul/v1/browse/<url>?ref=<origin>` (Solflare docs, Deeplinks > Other Methods > Browse; both mark url and ref required). `ref` is APP_BASE_URL's origin, or the page's own origin when APP_BASE_URL is unset (user, 2026-12-05).
+- Telegram's "Vote" button stays a plain link: it lands on the vote page, which offers the wallet links (user, 2026-12-05).
 
 ## Rules
 - Starter kinds: coin share cap, dollar share floor, payment to a new address over an amount, payment above an amount, coin drop over X% in 24h (our choice; **to confirm** the first set).

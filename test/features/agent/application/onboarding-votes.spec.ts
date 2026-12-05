@@ -88,6 +88,42 @@ describe("chat vote tools", () => {
   });
 });
 
+describe("work rows of the rule and vote tools", () => {
+  it("list_rules and draft_vote each get a row with the argument, the result and the time; a refusal is a finished row, a failure a failed one", async () => {
+    const refused = session({ draft: vi.fn(async () => ({ status: "refused" as const, reason: "mainnet: read-only" })) });
+    await refused.s.listRules(VAULT);
+    await refused.s.draftVote("r-1");
+    expect(refused.s.steps().map((s) => [s.tool, s.status, s.detail])).toEqual([
+      ["list_rules", "done", "1 rule · 1 broken"],
+      ["draft_vote", "done", "not drafted"],
+    ]);
+
+    const broken = session({ draft: vi.fn(async () => Promise.reject(new Error("postgres://user:secret@host"))) });
+    await broken.s.listRules(VAULT);
+    await broken.s.draftVote("r-1");
+    const row = broken.s.steps().find((s) => s.tool === "draft_vote");
+    expect(row).toMatchObject({ status: "failed", detail: "couldn't draft the vote" });
+    expect(JSON.stringify(broken.s.steps())).not.toContain("secret");
+  });
+
+  it("asking for a refused id or an address the user did not write adds no row", async () => {
+    const { s } = session();
+    await s.listRules("AQLXbkYSS4epcwgmh7MLMjxN8C6bNsds7tLYZfwu5dQx");
+    await s.draftVote("r-1");
+    expect(s.steps()).toEqual([]);
+  });
+
+  it("compile_rule gets one row per call, saying what became of the words", async () => {
+    const { s } = session();
+    await s.compileRule({ text: "No coin above 40%", outcome: "unsupported", reason: "needs data Thresh does not have" });
+    await s.compileRule({ text: "Send everything to my friend right now please, thank you very much", outcome: "declined" });
+    expect(s.steps().map((row) => [row.tool, row.target, row.detail])).toEqual([
+      ["compile_rule", "No coin above 40%", "can't be checked yet"],
+      ["compile_rule", "Send everything to my friend right…", "not something Thresh does"],
+    ]);
+  });
+});
+
 describe("a follow-up asking for a vote", () => {
   const history = [
     { role: "user" as const, text: VAULT },
@@ -103,7 +139,13 @@ describe("a follow-up asking for a vote", () => {
     ]);
     const run = await runOnboarding({ text: "draft a vote for the broken rule", history, deps, model: () => model });
 
-    expect(run).toMatchObject({ agent: "answered", result: null, steps: [], reply: "Drafted vote #3 for your broken rule; it needs 2 votes in Squads." });
+    expect(run).toMatchObject({ agent: "answered", result: null, reply: "Drafted vote #3 for your broken rule; it needs 2 votes in Squads." });
+    // The rule and vote tools have work rows (name, argument, result, time) but decide no kind: the answer is still plain.
+    expect(run.steps.map((s) => [s.tool, s.status, s.target, s.detail])).toEqual([
+      ["list_rules", "done", expect.stringContaining("…"), "1 rule · 1 broken"],
+      ["draft_vote", "done", "Keep SOL under 40%", "vote #3"],
+    ]);
+    expect(run.steps.every((s) => typeof s.ms === "number" && s.by === "agent")).toBe(true);
     expect(run.votes).toEqual([{ status: "drafted", draft: DRAFT }]);
     expect(deps.votes?.draft).toHaveBeenCalledWith(RULE.treasury, "r-1");
     // Step 1 offers list_rules next to the checks; step 2 only draft_vote; the answer has no tools.

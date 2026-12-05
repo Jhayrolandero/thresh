@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, index, integer, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, index, integer, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 
+import { MESSAGE_ROLES, MESSAGE_STATUSES } from "@/features/agent/domain/side-chat";
 import { ACTIVITY_ACTIONS } from "@/features/ops/domain/activity";
 import { RULE_AUTHORS } from "@/features/rules/domain/rule";
 import { ACTION_STATUSES } from "@/features/telegram/domain/pending-action";
@@ -263,4 +264,58 @@ export const activityEvents = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("activity_events_created_at_idx").on(t.createdAt), index("activity_events_wallet_idx").on(t.wallet)],
+);
+
+/**
+ * A side-chat thread: one conversation of a wallet about a treasury (address and network). A wallet has many per
+ * treasury; the client makes the id, so the first message and the + button create a thread with one insert that
+ * does nothing on a conflict (two sends at once end up in one thread). The title is the first user message.
+ */
+export const chatThreads = pgTable(
+  "chat_threads",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    wallet: text("wallet").notNull(),
+    address: text("address").notNull(),
+    network: networkEnum("network").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("chat_threads_wallet_treasury_idx").on(t.wallet, t.address, t.network, t.updatedAt)],
+);
+
+/**
+ * One message of a thread: the user's, saved when the turn starts, or Thresh's, saved when it ends (its tool
+ * rows, outcome and drafted votes as JSON). A Thresh message names its question in reply_to, so turns that run at
+ * once cannot swap answers; a user message no Thresh message replies to reads as interrupted.
+ */
+export const chatMessages = pgTable(
+  "chat_messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    threadId: uuid("thread_id")
+      .notNull()
+      .references(() => chatThreads.id, { onDelete: "cascade" }),
+    role: text("role", { enum: MESSAGE_ROLES }).notNull(),
+    /** For Thresh's message: the user message it answers (deleting the question deletes its answer). Null for a user message. */
+    replyTo: uuid("reply_to").references((): AnyPgColumn => chatMessages.id, { onDelete: "cascade" }),
+    /**
+     * For a regenerate's new user message: the question whose answer it replaces. That exchange is left out of the model's
+     * history and of what a reload shows, and is deleted once this question has a done answer (then this becomes null).
+     * A Retry of the new question carries the link on. Null for every other message.
+     */
+    replacesQuestionId: uuid("replaces_question_id").references((): AnyPgColumn => chatMessages.id, { onDelete: "set null" }),
+    text: text("text").notNull(),
+    steps: jsonb("steps").notNull().default(sql`'[]'::jsonb`),
+    outcome: jsonb("outcome"),
+    votes: jsonb("votes").notNull().default(sql`'[]'::jsonb`),
+    durationMs: integer("duration_ms"),
+    status: text("status", { enum: MESSAGE_STATUSES }).notNull().default("done"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("chat_messages_thread_created_idx").on(t.threadId, t.createdAt),
+    // A question has at most one answer.
+    unique("chat_messages_reply_to_unique").on(t.replyTo),
+  ],
 );

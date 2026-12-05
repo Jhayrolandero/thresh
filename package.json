@@ -17,6 +17,7 @@
     "watch": "tsx --conditions=react-server scripts/watch.ts",
     "watch:once": "tsx --conditions=react-server scripts/watch.ts --once",
     "telegram:check": "tsx --conditions=react-server scripts/telegram-check.ts",
+    "suggest:check": "tsx --conditions=react-server scripts/suggest-rules-check.ts",
     "e2e:onboard": "tsx scripts/e2e-onboard.ts",
     "e2e:dashboard": "tsx scripts/e2e-dashboard.ts",
     "e2e:rules": "tsx scripts/e2e-rules.ts",
@@ -26,7 +27,8 @@
     "squads:draft-check": "tsx --conditions=react-server scripts/squads-draft-check.ts",
     "e2e:squad-setup": "tsx --conditions=react-server scripts/e2e-squad-setup.ts",
     "e2e:login": "tsx --conditions=react-server scripts/e2e-login.ts",
-    "e2e:admin": "tsx --conditions=react-server scripts/e2e-admin.ts"
+    "e2e:admin": "tsx --conditions=react-server scripts/e2e-admin.ts",
+    "e2e:vote": "tsx --conditions=react-server scripts/e2e-vote.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.113",

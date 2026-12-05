@@ -7,7 +7,7 @@ import { isStablecoin } from "@/features/treasury/domain/coin-mints";
 import type { PriceByToken } from "@/features/treasury/domain/money-flow";
 import { latestPaymentsOut } from "@/features/treasury/domain/payments";
 import { holdingLabel, weightedChange24hPct } from "@/features/treasury/domain/portfolio";
-import type { PricePoint } from "@/features/treasury/domain/price";
+import { priceChangePct, type PricePoint } from "@/features/treasury/domain/price";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import { valueSeries } from "@/features/treasury/domain/value-history";
@@ -110,20 +110,11 @@ export function snapshotHistory(snapshot: HoldingsSnapshot, charts: ReadonlyMap<
   const coinChange7dPct: Record<string, number> = {};
   for (const h of candidates) {
     const prices = h.coingeckoCoinId ? charts.get(h.coingeckoCoinId) : undefined;
-    const change = prices ? priceChange(prices, nowMs - 7 * DAY_MS) : null;
+    const change = prices ? priceChangePct(prices, nowMs - 7 * DAY_MS) : null;
     const symbol = holdingLabel(h).toUpperCase();
     if (change !== null && !(symbol in coinChange7dPct)) coinChange7dPct[symbol] = change;
   }
   return { change7dPct: series?.changePct ?? null, coinChange7dPct };
-}
-
-/** Last price vs the last price at or before fromMs; null when the history does not reach back that far. */
-function priceChange(prices: PricePoint[], fromMs: number): number | null {
-  const sorted = [...prices].sort((a, b) => a.timestamp - b.timestamp);
-  const start = sorted.filter((p) => p.timestamp <= fromMs).at(-1);
-  const end = sorted.at(-1);
-  if (!start || !end || start.priceUsd <= 0) return null;
-  return ((end.priceUsd - start.priceUsd) / start.priceUsd) * 100;
 }
 
 /**

@@ -6,6 +6,7 @@ import { memoryAlertStore } from "@/features/watch/data/alert-repository";
 import { memoryWatchStateStore } from "@/features/watch/data/watch-state-repository";
 import { createExplainer } from "@/features/watch/application/explain-alert";
 import { createTreasuryProcessor, type ProcessDeps, type TreasuryWorld } from "@/features/watch/application/process-treasury";
+import type { UrlButton } from "@/features/telegram/domain/vote-buttons";
 
 const NOW = Date.parse("2026-12-04T10:00:00Z");
 const treasury: WatchedTreasury = { id: "t1", address: "VAULT", network: "devnet", kind: "squads_vault", multisigAddress: "MS", label: null, createdAt: new Date(0) };
@@ -22,9 +23,9 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
   let owners = 0;
   const alerts = memoryAlertStore(() => clock);
   let groupSize = 1;
-  const posts: { chatId: number; text: string }[] = [];
-  const post = vi.fn(async (chatId: number, text: string) => {
-    posts.push({ chatId, text });
+  const posts: { chatId: number; text: string; buttons?: readonly UrlButton[] }[] = [];
+  const post = vi.fn(async (chatId: number, text: string, buttons?: readonly UrlButton[]) => {
+    posts.push({ chatId, text, buttons });
     return 100 + posts.length;
   });
   const deps: ProcessDeps = {
@@ -97,6 +98,34 @@ describe("processing a treasury", () => {
     expect((await h.run()).alerts).toBe(0); // still broken: a state, not an event
     expect(h.alerts.rows).toHaveLength(1);
     expect(h.deps.vote).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts a Vote button under a rule alert with a drafted vote only when the app has a public address; the text link always stays", async () => {
+    h.current.world = world({ rules: [rule("broken")] });
+    await h.run();
+    // APP_BASE_URL unset: localhost, which Telegram can't open, so no button (and devnet has no Squads view).
+    expect(h.posts[0].buttons).toEqual([]);
+    expect(h.posts[0].text).toContain("Review the draft vote: https://explorer.solana.com/tx/draft-1?cluster=devnet");
+
+    const public_ = harness({ world: world({ rules: [rule("broken")] }) });
+    public_.deps.appBaseUrl = "https://thresh.example/";
+    await public_.run();
+    expect(public_.posts[0].buttons).toEqual([{ text: "Vote", url: "https://thresh.example/t/VAULT/votes/draft-1?network=devnet" }]);
+
+    const miniApp = harness({ world: world({ rules: [rule("broken")] }) });
+    miniApp.deps.miniAppUrl = "https://t.me/thresh_treasury_bot/vote";
+    await miniApp.run();
+    expect(miniApp.posts[0].buttons).toEqual([{ text: "Vote", url: "https://t.me/thresh_treasury_bot/vote?startapp=draft-1" }]);
+  });
+
+  it("gives a payment alert no buttons", async () => {
+    h.deps.appBaseUrl = "https://thresh.example";
+    h.current.world = world({ payments: [pay("a", "2026-12-03T00:00:00Z")] });
+    await h.run();
+    h.tick(300_000);
+    h.current.world = world({ payments: [pay("b", "2026-12-04T09:58:00Z"), pay("a", "2026-12-03T00:00:00Z")] });
+    await h.run();
+    expect(h.posts[0].buttons).toEqual([]);
   });
 
   it("says why there is no vote, in the alert and in the post", async () => {

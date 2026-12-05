@@ -7,6 +7,7 @@ import { ruleSnapshotFrom } from "@/features/rules/application/rule-snapshot";
 import { checkTreasuryRules } from "@/features/rules/application/treasury-rules";
 import { RuleRepository } from "@/features/rules/data/rule-repository";
 import { TelegramRepository } from "@/features/telegram/data/telegram-repository";
+import { readMiniAppUrl } from "@/features/telegram/data/telegram-env";
 import { describeFailure } from "@/features/treasury/application/failure-message";
 import { getCachedSources } from "@/features/treasury/application/server-dashboard";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
@@ -105,6 +106,7 @@ export function createServerTickDeps(onResult?: (result: TreasuryResult) => void
     telegram: createTelegramPoster(new TelegramRepository(db)),
     voteUrl: (id) => alerts.draftUrl(id),
     appBaseUrl: readAppBaseUrl(),
+    miniAppUrl: readMiniAppUrl(),
     now: Date.now,
     newOwner: () => crypto.randomUUID(),
     leaseTtlMs: TREASURY_LEASE_MS,

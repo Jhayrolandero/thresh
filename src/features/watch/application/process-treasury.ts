@@ -3,6 +3,7 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 import { treasuryLabel } from "@/features/treasury/domain/treasury-label";
 import { treasuryHeading } from "@/features/telegram/domain/copy";
+import { voteButtons } from "@/features/telegram/domain/vote-buttons";
 import { MAINNET_VOTE_WARNING } from "@/features/vote-drafts/domain/vote-draft";
 
 import type { AlertStore, AlertToStore, StoredAlert } from "../data/alert-repository";
@@ -53,6 +54,8 @@ export type ProcessDeps = {
   /** The link to a drafted vote, from the stored draft's id; null when it can't be found. */
   voteUrl(squadDraftId: string): Promise<string | null>;
   appBaseUrl: string;
+  /** The Telegram Mini App link (TELEGRAM_MINIAPP_URL), for the Vote button; null or absent: the vote page link. */
+  miniAppUrl?: string | null;
   /** Unix milliseconds. */
   now(): number;
   /** A fresh owner token for each time a treasury is taken. */
@@ -199,7 +202,9 @@ async function post(deps: ProcessDeps, treasury: WatchedTreasury, chatId: number
       { title: alert.title, body: alert.body, source: alert.source, facts: alert.facts as AlertFacts },
       { voteUrl, alertsUrl: alertsTabUrl(deps.appBaseUrl, treasury.address, treasury.network), voteWarning: treasury.network === "mainnet" ? MAINNET_VOTE_WARNING : null, heading },
     );
-    const messageId = await deps.telegram.post(chatId, text);
+    // The Vote and Open in Squads buttons, under a rule alert that links a drafted vote.
+    const buttons = alert.squadDraftId && voteUrl ? voteButtons({ appBaseUrl: deps.appBaseUrl, miniAppUrl: deps.miniAppUrl ?? null }, { draftId: alert.squadDraftId, address: treasury.address, network: treasury.network }) : [];
+    const messageId = await deps.telegram.post(chatId, text, buttons);
     await deps.alerts.markPosted(alert.id, messageId, chatId);
     return true;
   } catch {

@@ -33,16 +33,23 @@ function subscribe(onChange: () => void): () => void {
   };
 }
 
-let mobileRegistered = false;
+let mobileRegistered: Promise<void> | null = null;
 
 /**
  * The Solana Mobile Wallet Adapter, as one more Wallet Standard wallet: on an Android browser it
  * opens the phone's wallet app. It registers nothing elsewhere. (A QR handoff to a phone needs a
- * reflector host, which the library leaves to the app: not set up.)
+ * reflector host, which the library leaves to the app: not set up.) Once per page: the login
+ * dialog and transaction signing (votes) both call it before they list wallets, so a member who
+ * comes back with a session (no dialog this time) can still sign from a phone.
  */
-async function registerMobileWallet(): Promise<void> {
-  if (mobileRegistered) return;
-  mobileRegistered = true;
+export function registerMobileWallet(): Promise<void> {
+  mobileRegistered ??= registerMwa().catch(() => {
+    mobileRegistered = null;
+  });
+  return mobileRegistered;
+}
+
+async function registerMwa(): Promise<void> {
   const mwa = await import("@solana-mobile/wallet-standard-mobile");
   mwa.registerMwa({
     appIdentity: { name: "Thresh", uri: window.location.origin },

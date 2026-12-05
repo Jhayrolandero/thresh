@@ -22,8 +22,33 @@ export type OnboardResult = {
   summary: string;
 };
 
-export const ONBOARD_TOOLS = ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings", "find_my_squads"] as const;
+export const ONBOARD_TOOLS = [
+  "extract_candidates",
+  "inspect_solana_account",
+  "squads_activity",
+  "get_holdings",
+  "find_my_squads",
+  "coin_market",
+  "coin_news",
+  "market_overview",
+  "treasury_transfers",
+  "rule_status",
+  "holdings_breakdown",
+  "alert_history",
+  "vote_status",
+  "holding_liquidity",
+  "suggest_rules",
+  "compile_rule",
+  "list_rules",
+  "draft_vote",
+] as const;
 export type OnboardToolName = (typeof ONBOARD_TOOLS)[number];
+
+/**
+ * The tools that read nothing about an address: they compile a rule, list the rules or draft a vote. They get a work row like
+ * the others, but they never take part in deciding what an address is (a turn with only these rows is still a plain answer).
+ */
+export const ACTION_TOOLS: ReadonlySet<OnboardToolName> = new Set<OnboardToolName>(["compile_rule", "list_rules", "draft_vote"]);
 
 export type StepStatus = "running" | "done" | "failed";
 
@@ -46,6 +71,46 @@ export type OnboardStep = {
   dataSource?: "coingecko";
 };
 
+/**
+ * Tools whose rows answer a question and say nothing about what an address is: a turn where only
+ * these ran (and the message has no address) is a plain answer, with no kind to decide.
+ */
+export const QUESTION_TOOLS: ReadonlySet<OnboardToolName> = new Set<OnboardToolName>([
+  "coin_market",
+  "coin_news",
+  "market_overview",
+  "rule_status",
+  "holdings_breakdown",
+  "alert_history",
+  "vote_status",
+  "holding_liquidity",
+  "suggest_rules",
+]);
+
+/** True when a CoinGecko reading finished in these steps: the answer then carries the CoinGecko credit. Decided from the steps that ran, never from the model's words. */
+export function usedCoinGecko(steps: readonly OnboardStep[]): boolean {
+  return steps.some((step) => step.dataSource === "coingecko" && step.status === "done");
+}
+
+const CREDIT_NOUNS: Partial<Record<OnboardToolName, string>> = {
+  get_holdings: "wallet balances",
+  coin_market: "prices",
+  coin_news: "news",
+  market_overview: "market numbers",
+  treasury_transfers: "transfers",
+  rule_status: "rule readings",
+  holdings_breakdown: "coin balances",
+  alert_history: "alert figures",
+  holding_liquidity: "pool depth",
+  suggest_rules: "rule readings",
+};
+
+/** What the CoinGecko credit line says the data was ("wallet balances, prices"), from the readings that finished. */
+export function coinGeckoUses(steps: readonly OnboardStep[]): string {
+  const nouns = steps.flatMap((s) => (s.dataSource === "coingecko" && s.status === "done" && CREDIT_NOUNS[s.tool] ? [CREDIT_NOUNS[s.tool]!] : []));
+  return [...new Set(nouns)].join(", ");
+}
+
 export type OnboardOutcome = {
   /** null when a check failed and the kind could not be decided. */
   result: OnboardResult | null;
@@ -60,6 +125,15 @@ export type OnboardOutcome = {
   /** "offline": the model failed or timed out; the checks ran without it. */
   agent: "answered" | "offline";
 };
+
+/**
+ * A turn that ended without an answer the user can use: the checks could not decide (undecided), or the model was
+ * offline and no kind was found. The side chat ends it in an error card with Retry, and saves it as failed, so a
+ * reload shows what the screen showed and Retry replaces it.
+ */
+export function isRetryableOutcome(outcome: OnboardOutcome | null): boolean {
+  return outcome !== null && outcome.result === null && (outcome.undecidedLine !== undefined || outcome.agent === "offline");
+}
 
 export type WatchTarget = { address: string; network: SolanaNetwork };
 

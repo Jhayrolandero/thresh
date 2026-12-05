@@ -89,6 +89,16 @@ export class AlertRepository implements AlertStore {
     return row ? draftLink(row.signature, row.proposalPda, row.network) : null;
   }
 
+  /** The treasury's alerts made since `sinceMs`, newest first, at most `limit`: a read for the chat, nothing is changed. */
+  async listSince(treasuryId: string, sinceMs: number, limit: number): Promise<StoredAlert[]> {
+    return this.db
+      .select()
+      .from(alerts)
+      .where(and(eq(alerts.treasuryId, treasuryId), gte(alerts.createdAt, new Date(sinceMs))))
+      .orderBy(desc(alerts.createdAt), desc(alerts.id))
+      .limit(limit);
+  }
+
   /** The newest alerts of a treasury, newest first, each with the draft vote it links to. */
   async listWithDrafts(treasuryId: string, limit: number): Promise<StoredAlertWithDraft[]> {
     const rows = await this.db

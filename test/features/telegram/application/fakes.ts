@@ -12,6 +12,7 @@ import { interpretCompile } from "@/features/rules/application/compile-rule";
 import type { GroupAnswer } from "@/features/telegram/application/ask-thresh";
 import type { TelegramApi } from "@/features/telegram/application/handle-message";
 import type { IncomingCallback, IncomingMessage, Sender } from "@/features/telegram/domain/telegram-message";
+import type { UrlButton } from "@/features/telegram/domain/vote-buttons";
 
 export const WALLET = "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2";
 export const BOT = { id: 777, username: "thresh_treasury_bot" };
@@ -68,7 +69,7 @@ export function fakeApi() {
   const buttons: SentWithButtons[] = [];
   const choices: SentChoices[] = [];
   const choiceEdits: { chatId: number; messageId: number; text: string; choices: { label: string; data: string }[] }[] = [];
-  const edits: { chatId: number; messageId: number; text: string }[] = [];
+  const edits: { chatId: number; messageId: number; text: string; buttons?: readonly UrlButton[] }[] = [];
   const answers: Answered[] = [];
   const state = { admins: new Set([ADMIN.id, OTHER_ADMIN.id]), adminCheckFails: false, nextMessageId: 900 };
   const api: TelegramApi = {
@@ -88,8 +89,8 @@ export function fakeApi() {
     async editChoices(chatId, messageId, text, buttons) {
       choiceEdits.push({ chatId, messageId, text, choices: buttons });
     },
-    async editMessage(chatId, messageId, text) {
-      edits.push({ chatId, messageId, text });
+    async editMessage(chatId, messageId, text, buttons) {
+      edits.push({ chatId, messageId, text, ...(buttons && buttons.length > 0 ? { buttons } : {}) });
     },
     async answerCallback(callbackId, text, options) {
       answers.push({ callbackId, text, alert: options?.alert });

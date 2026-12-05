@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import * as multisig from "@sqds/multisig";
 import {
   AddressLookupTableAccount,
+  ComputeBudgetProgram,
   Connection,
   Keypair,
   PublicKey,
@@ -241,6 +242,13 @@ export function draftTransactionSize(plan: DraftPlan): number {
 export const fitsOneTransaction = (plan: DraftPlan) => draftTransactionSize(plan) <= MAX_TRANSACTION_BYTES;
 
 /**
+ * Compute units asked for when a member executes a vote: a swap inside the
+ * vault (setup, swap, cleanup, run through Squads) can need far more than the
+ * default 200k. With no compute unit price set the limit costs nothing extra.
+ */
+export const EXECUTE_COMPUTE_UNITS = 1_400_000;
+
+/**
  * Accounts one transaction may lock. 64 is the long-standing runtime limit;
  * kept as the bound (our choice) so a vote never relies on a raised limit.
  */
@@ -250,7 +258,7 @@ export type ExecuteShape = { bytes: number; accounts: number };
 
 /**
  * The shape of the transaction a member sends to execute this vote
- * (vault_transaction_execute): the Squads accounts, then the message's lookup
+ * (a compute limit, then vault_transaction_execute): the Squads accounts, then the message's lookup
  * tables and every account of the vault message as remaining accounts, the
  * same layout as the SDK's accountsForTransactionExecute, compiled with the
  * route's lookup tables. The message's data stays on chain, so this is what
@@ -269,7 +277,8 @@ export function executeTransactionShape(plan: DraftPlan, member: PublicKey = SIZ
     const [transaction] = multisig.getTransactionPda({ multisigPda, index: BigInt(plan.transactionIndex) });
     const [proposal] = multisig.getProposalPda({ multisigPda, transactionIndex: BigInt(plan.transactionIndex) });
     const execute = multisig.generated.createVaultTransactionExecuteInstruction({ multisig: multisigPda, proposal, transaction, member, anchorRemainingAccounts: remaining });
-    const tx = compileWith(member, SIZE_PROBE_BLOCKHASH, [execute], tables);
+    // With the compute limit the vote panel puts first (vote-chain.ts), so this is the transaction members are given.
+    const tx = compileWith(member, SIZE_PROBE_BLOCKHASH, [ComputeBudgetProgram.setComputeUnitLimit({ units: EXECUTE_COMPUTE_UNITS }), execute], tables);
     const looked = tx.message.addressTableLookups.reduce((sum, l) => sum + l.writableIndexes.length + l.readonlyIndexes.length, 0);
     return { bytes: tx.serialize().length, accounts: tx.message.staticAccountKeys.length + looked };
   } catch {
@@ -416,7 +425,8 @@ export function createDraftSender(connection: Connection, proposer: Keypair, opt
 /** Placeholder blockhash for simulations: the node replaces it (replaceRecentBlockhash). */
 const SIMULATION_BLOCKHASH = SIZE_PROBE_BLOCKHASH;
 
-async function simulate(connection: Pick<Connection, "simulateTransaction">, tx: VersionedTransaction): Promise<Simulation> {
+/** Simulates without a real signature or a fresh blockhash (the node replaces it). Sends nothing. */
+export async function simulate(connection: Pick<Connection, "simulateTransaction">, tx: VersionedTransaction): Promise<Simulation> {
   // sigVerify off and the blockhash replaced: nothing needs a real signature, nothing goes stale.
   const { value } = await connection.simulateTransaction(tx, { sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" });
   return { ok: value.err === null, error: value.err === null ? null : JSON.stringify(value.err), logs: value.logs ?? [], unitsConsumed: value.unitsConsumed ?? null };
@@ -462,7 +472,7 @@ export async function simulateDraft(connection: Connection, proposer: PublicKey,
 }
 
 /** The program's own error lines from a failed send (simulation logs), or the error's name. */
-function programLogs(error: unknown): string {
+export function programLogs(error: unknown): string {
   const logs = (error as { logs?: unknown }).logs;
   if (Array.isArray(logs)) {
     const lines = logs.filter((l): l is string => typeof l === "string" && /Error|failed/i.test(l));

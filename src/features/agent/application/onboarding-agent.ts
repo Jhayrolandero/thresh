@@ -6,12 +6,13 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 import type { ChatTurn } from "../domain/chat-history";
 import type { ProposedAction } from "../domain/proposed-action";
-import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
+import { ACTION_TOOLS, QUESTION_TOOLS, type OnboardOutcome, type OnboardStep } from "../domain/onboarding";
 import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, PINNED_KINDS, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
 import { asksForOwnSquads, squadsReply, type SquadsOutcome } from "../domain/member-squads";
+import type { ChatAction, PageFocus } from "../domain/side-chat";
 import { groupInstructions, onboardingInstructions, type GroupScope, type PromptMode } from "./onboarding-prompt";
 import { createOnboardingSession, type ChatRename, type ChatVote, type OnboardingDeps, type OnboardingSession } from "./onboarding-session";
-import { createOnboardingTools } from "./onboarding-tools";
+import { createOnboardingTools, MARKET_TOOLS } from "./onboarding-tools";
 
 /** Past this the model counts as offline and the checks answer alone (brief: ~20s). */
 export const ONBOARDING_TIMEOUT_MS = 20_000;
@@ -21,8 +22,8 @@ export const ONBOARDING_CHECKS_TIMEOUT_MS = 10_000;
 export const ONBOARDING_TOTAL_TIMEOUT_MS = 25_000;
 /** extract, inspect x2 (mainnet, devnet), activity + holdings, answer, with room to spare. */
 export const ONBOARDING_MAX_STEPS = 8;
-/** A plain-text answer is a few sentences; this only guards against a runaway model. */
-const MAX_ANSWER_CHARS = 900;
+/** An answer is sized to its question (about 150 words at most when listing); this only guards against a runaway model. */
+const MAX_ANSWER_CHARS = 1600;
 
 export type RunOnboardingInput = {
   /** The newest user message. */
@@ -62,6 +63,17 @@ export type RunOnboardingInput = {
   network?: SolanaNetwork;
   /** The caller going away (e.g. the request's signal): stops the model, the tools and their network calls. */
   abortSignal?: AbortSignal;
+  /**
+   * The side chat on a treasury's page: the page's treasury counts as an address the user wrote and is
+   * read on the page's network only, and the prompt says which page it is. Without it nothing changes.
+   */
+  focus?: PageFocus;
+  /**
+   * The side chat's / action the message asked for (read from its text by the route). "rule" lets the model call
+   * compile_rule even when the message has no address; "vote" is the follow-up flow (list_rules, then draft_vote)
+   * with a line saying so. Without it nothing changes.
+   */
+  action?: ChatAction;
 };
 
 export type OnboardingRun = OnboardOutcome & {
@@ -104,12 +116,15 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
 
   try {
     const earlier = (input.history ?? []).flatMap((turn) => (turn.role === "user" ? [turn.text] : []));
-    // A group chat never reads addresses from the message; its words only ground a rule's numbers.
-    const texts = input.treasury ? { latest: "", earlier: [input.treasury.address], groundedIn: input.text } : { latest: input.text, earlier };
+    // A group chat never starts the forced address flow (latest is empty), but the check tools may look up any address a
+    // member wrote, in this message or an earlier one (user, 2026-12-05); changes stay with the group's own treasury (see the session).
+    const texts = input.treasury ? { latest: "", earlier: [input.treasury.address, ...earlier, input.text], groundedIn: input.text } : { latest: input.text, earlier };
     const proposing = input.treasury && input.propose ? input.treasury : undefined;
     const session = createOnboardingSession(texts, depsFor(input, proposing !== undefined), input.onStep, run.signal, proposing, {
       callerSignal: input.abortSignal,
       network: input.network,
+      scope: input.treasury,
+      focus: input.focus,
     });
 
     let modelLine: string | null = null;
@@ -145,8 +160,8 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
       // The answer is decided by what the search found, never by the model's wording.
       return { result: null, agent, reply: squadsReply(squads), squads, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
     }
-    if (session.candidates.length === 0 && steps.length === 0) {
-      // A plain question: no tool ran, so there is no kind, only the answer.
+    if (session.candidates.length === 0 && steps.every((step) => QUESTION_TOOLS.has(step.tool) || ACTION_TOOLS.has(step.tool))) {
+      // A plain question: no tool ran, or only market, rule and vote reads that say nothing about what an address is: there is no kind, only the answer.
       return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
     }
     const classification = session.classify();
@@ -193,6 +208,18 @@ const DRAFT_VOTE_TOOL = "draft_vote";
 const CHANGE_RULE_TOOL = "change_rule";
 /** The logged-in wallet's Squads: the page shows the result, so the model stops after calling it. */
 const FIND_SQUADS_TOOL = "find_my_squads";
+/** Payments of the treasury at the address in scope, and whether its rules hold: both read-only. */
+const TRANSFERS_TOOL = "treasury_transfers";
+const RULE_STATUS_TOOL = "rule_status";
+/** The read-only treasury tools (and suggest_rules), each only when wired: for a question about the treasury in scope, never the address flow. */
+const SCOPED_READS: readonly (readonly [ToolName, (s: OnboardingSession) => boolean])[] = [
+  ["holdings_breakdown", (s) => s.canBreakdown],
+  ["holding_liquidity", (s) => s.canLiquidity],
+  ["alert_history", (s) => s.canAlertHistory],
+  ["vote_status", (s) => s.canVoteStatus],
+  ["suggest_rules", (s) => s.canSuggestRules],
+];
+type ToolName = keyof ReturnType<typeof createOnboardingTools>;
 /** Model calls spent finding and checking an address before the answer. */
 const FORCED_STEPS = 2;
 
@@ -206,32 +233,47 @@ async function askModel(
   const forced = session.candidates.length > 0 ? FORCED_STEPS : 0;
   const listTools: (typeof LIST_RULES_TOOL)[] = session.canDraftVotes ? [LIST_RULES_TOOL] : [];
   const renameTools: (typeof RENAME_TOOL)[] = session.canRename ? [RENAME_TOOL] : [];
-  const compileTools: (typeof RULE_TOOL)[] = session.proposing ? [RULE_TOOL] : [];
+  const compileTools: (typeof RULE_TOOL)[] = session.proposing || input.action === "rule" ? [RULE_TOOL] : [];
   const changeTools: (typeof CHANGE_RULE_TOOL)[] = session.proposing ? [CHANGE_RULE_TOOL] : [];
   const squadsTools: (typeof FIND_SQUADS_TOOL)[] = session.canFindSquads ? [FIND_SQUADS_TOOL] : [];
+  const marketTools: (typeof MARKET_TOOLS)[number][] = session.canMarket ? [...MARKET_TOOLS] : [];
+  /** What an address in scope also lets the model read: market, payments, rule status. */
+  const scopedReads = SCOPED_READS.flatMap(([name, wired]) => (wired(session) ? [name] : []));
+  const treasuryReads: ToolName[] = [...marketTools, ...(session.canMarket ? [TRANSFERS_TOOL as ToolName] : []), ...(session.canRuleStatus ? [RULE_STATUS_TOOL as ToolName] : []), ...scopedReads];
+  const scoped = { breakdown: session.canBreakdown, liquidity: session.canLiquidity, alertHistory: session.canAlertHistory, voteStatus: session.canVoteStatus, suggest: session.canSuggestRules };
   const mode: PromptMode = forced > 0 ? "address" : session.hasAddresses ? "follow_up" : "chat";
+  // No address anywhere: the only tools are find_my_squads and the market ones (when wired); see prepareStep.
+  const tools = session.hasAddresses || session.canFindSquads || session.canMarket || compileTools.length > 0 ? createOnboardingTools(session) : undefined;
   const result = streamText({
     model: input.model(),
     instructions: input.treasury
-      ? groupInstructions(input.treasury, { propose: input.propose })
-      : onboardingInstructions(mode, { votes: session.canDraftVotes, rename: session.canRename, squads: session.canFindSquads }),
+      ? groupInstructions(input.treasury, { propose: input.propose, market: session.canMarket, rules: session.canRuleStatus, scoped })
+      : onboardingInstructions(mode, { votes: session.canDraftVotes, rename: session.canRename, squads: session.canFindSquads, market: session.canMarket, rules: session.canRuleStatus, scoped, page: input.focus, action: input.action }),
     // The user's text goes here only, never into the instructions.
     messages: [...(input.history ?? []).map((turn) => ({ role: turn.role, content: turn.text })), { role: "user" as const, content: input.text }],
-    // No address anywhere: the only active tool is find_my_squads (when wired); see prepareStep.
-    tools: session.hasAddresses || session.canFindSquads ? createOnboardingTools(session) : undefined,
+    // No address anywhere: the only active tools are find_my_squads, the market ones (when wired) and, for /rule, compile_rule; see prepareStep.
+    tools,
     stopWhen: [isStepCount(input.maxSteps ?? ONBOARDING_MAX_STEPS), hasToolCall(FIND_SQUADS_TOOL)],
     prepareStep: ({ stepNumber }) => {
       if (forced > 0) {
         // Turn 1 finds the candidates; turn 2 must check one (all three tools at once); turn 3 answers.
         if (stepNumber === 0) return { toolChoice: { type: "tool", toolName: "extract_candidates" } };
         if (stepNumber === 1) return { toolChoice: "required", activeTools: [...CHECK_TOOLS, RULE_TOOL, ...renameTools] };
-        return undefined;
+        // The answer turn (and a next candidate's checks) keeps what it had; the market reads are for questions, not for this flow.
+        return treasuryReads.length > 0 && tools ? { activeTools: (Object.keys(tools) as ToolName[]).filter((name) => !treasuryReads.includes(name)) } : undefined;
       }
-      if (!session.hasAddresses) return { activeTools: squadsTools };
+      // No address: find_my_squads, the market tools and (for /rule) compile_rule at first. After that the
+      // market reads stop (one round, then the answer), but compile_rule stays open as it did in the side chat,
+      // and find_my_squads too when no market tools are wired.
+      if (!session.hasAddresses) {
+        if (stepNumber === 0) return { activeTools: [...squadsTools, ...marketTools, ...compileTools] };
+        const later = [...(marketTools.length === 0 ? squadsTools : []), ...compileTools];
+        return later.length > 0 ? { activeTools: later } : { toolChoice: "none" };
+      }
       // A follow-up about an address from earlier: one optional round of checks (or its rules), then the
       // answer; after list_rules, one optional draft_vote before the answer.
       // A proposing group chat may also compile a rule in its first call, and act on a listed rule in its second.
-      if (stepNumber === 0) return { activeTools: [...CHECK_TOOLS, ...listTools, ...renameTools, ...compileTools, ...squadsTools] };
+      if (stepNumber === 0) return { activeTools: [...CHECK_TOOLS, ...listTools, ...renameTools, ...compileTools, ...squadsTools, ...treasuryReads] };
       if (stepNumber === 1 && session.hasListedRules()) return { activeTools: [DRAFT_VOTE_TOOL, ...changeTools] };
       return { toolChoice: "none" };
     },
