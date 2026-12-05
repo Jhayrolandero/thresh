@@ -37,9 +37,26 @@ describe("createModelResolver", () => {
     expect(() => resolve("fast")).toThrow(/AI_MODEL_FAST.*"proxy".*AI_PROXY_BASE_URL and AI_PROXY_API_KEY/);
   });
 
+  it("resolves an openrouter model id that contains a slash (no network)", () => {
+    const resolve = createModelResolver(
+      readAiEnv({
+        OPENROUTER_API_KEY: FAKE_KEY,
+        AI_MODEL_FAST: "openrouter:deepseek/deepseek-v4.1-flash-1017",
+      }),
+    );
+    expect(resolve("fast")).toMatchObject({ modelId: "deepseek/deepseek-v4.1-flash-1017" });
+  });
+
+  it("throws naming OPENROUTER_API_KEY when the openrouter key is missing", () => {
+    const resolve = createModelResolver(
+      readAiEnv({ AI_MODEL_FAST: "openrouter:deepseek/deepseek-v4.1-flash-1017" }),
+    );
+    expect(() => resolve("fast")).toThrow(/AI_MODEL_FAST.*"openrouter".*OPENROUTER_API_KEY/);
+  });
+
   it("throws for an unknown provider id and lists the valid ones", () => {
     const resolve = createModelResolver(readAiEnv({ AI_MODEL_FAST: "mystery:m" }));
-    expect(() => resolve("fast")).toThrow(/AI_MODEL_FAST.*"mystery".*proxy, openai, anthropic/);
+    expect(() => resolve("fast")).toThrow(/AI_MODEL_FAST.*"mystery".*proxy, openai, anthropic, openrouter/);
   });
 
   it("never puts key or URL values in error messages", () => {
