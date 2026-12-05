@@ -63,6 +63,12 @@ describe("TreasuryRepository (in-process Postgres, real migration files)", () =>
     expect(await repo.list()).toHaveLength(1);
   });
 
+  it("a watch with a null multisig clears a stored link; leaving it out keeps it", async () => {
+    await repo.watch({ address: WALLET, network: "mainnet", kind: "squads_vault", multisigAddress: VAULT });
+    expect((await repo.watch({ address: WALLET, network: "mainnet", kind: "squads_vault" })).multisigAddress).toBe(VAULT);
+    expect(await repo.watch({ address: WALLET, network: "mainnet", kind: "wallet", multisigAddress: null })).toMatchObject({ kind: "wallet", multisigAddress: null });
+  });
+
   it("the same address on mainnet and devnet is two rows", async () => {
     await repo.watch({ address: VAULT, network: "mainnet", kind: "squads_vault" });
     await repo.watch({ address: VAULT, network: "devnet", kind: "squads_vault" });

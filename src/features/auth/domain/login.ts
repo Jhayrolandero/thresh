@@ -11,6 +11,8 @@ export const LOGIN_NONCE_TTL_MS = 5 * 60_000;
 export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 export const SESSION_COOKIE = "thresh_session";
+/** The nonce a browser asked for, so only that browser can finish the sign-in (login CSRF). */
+export const LOGIN_NONCE_COOKIE = "thresh_login_nonce";
 
 /** A wallet app's name as shown in "Signed in with …": display only, never trusted for anything. */
 export const WALLET_NAME_MAX = 40;

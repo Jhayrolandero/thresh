@@ -17,7 +17,8 @@ export class TreasuryRepository {
 
   /**
    * Watch a treasury, or refresh it when (address, network) is already watched.
-   * A second watch keeps the stored label and multisig when the new input has none.
+   * A second watch keeps the stored label when the new input has none, and the stored multisig when
+   * the input leaves it out (undefined); a null multisig clears it (a link that no longer holds).
    */
   async watch(input: WatchInput): Promise<WatchedTreasury> {
     const [row] = await this.db
@@ -33,7 +34,7 @@ export class TreasuryRepository {
         target: [treasuries.address, treasuries.network],
         set: {
           kind: input.kind,
-          multisigAddress: sql`coalesce(excluded.multisig_address, ${treasuries.multisigAddress})`,
+          multisigAddress: input.multisigAddress === undefined ? sql`${treasuries.multisigAddress}` : input.multisigAddress,
           label: sql`coalesce(excluded.label, ${treasuries.label})`,
         },
       })

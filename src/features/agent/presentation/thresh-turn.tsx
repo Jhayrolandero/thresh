@@ -12,6 +12,7 @@ import { ProposalCard } from "@/features/vote-drafts/presentation/proposal-card"
 import { cn } from "@/lib/utils";
 import { ConnectWalletButton } from "@/features/auth/presentation/connect-wallet-button";
 import { EditLockedNote } from "@/features/auth/presentation/edit-locked-note";
+import { RULES_LOCKED_LINE } from "@/features/auth/domain/edit-rights";
 
 import { AGENT_NAME, watchTarget, watchedAs } from "../domain/onboarding";
 import { CHAT_ERROR_LINE, OFFLINE_LINE, UNDECIDED_LINE } from "../domain/onboarding-copy";
@@ -57,11 +58,12 @@ export function ThreshTurn({
   const canRetry = latest && (turn.phase === "error" || undecided);
   const showsCoinGecko = turn.steps.some((s) => s.dataSource === "coingecko" && s.status === "done");
   const rules = turn.rules;
-  // Watching is a change: only a member of the Squad (or the wallet itself) gets the rule picker and Watch.
-  const canWatch = turn.access?.canWatch ?? false;
-  const locked = !running && target !== null && result !== null && !canWatch && turn.access !== undefined;
-  const picking = !running && canWatch && target !== null && result !== null && rules?.status === "ok";
-  const watch: WatchRequest | null = canWatch && target && result ? { ...target, ...watchedAs(result) } : null;
+  // Anyone may watch (user, 2026-12-05). The suggested rules are a change: only a member of the Squad (or the wallet itself) gets the rule picker.
+  const access = turn.access;
+  const canAddRules = access?.canAddRules ?? false;
+  const picking = !running && canAddRules && target !== null && result !== null && rules?.status === "ok";
+  const rulesLocked = !running && !canAddRules && target !== null && result !== null && rules?.status === "ok";
+  const watch: WatchRequest | null = target && result ? watchRequest(target, result, access?.multisigAddress) : null;
   const squads = turn.squads;
   const squadsTurn = squads !== undefined || turn.steps.some((s) => s.tool === "find_my_squads");
   const checkAnother = latest && (
@@ -113,12 +115,6 @@ export function ThreshTurn({
           {!running && squads?.status === "found" && squads.squads.length > 0 && (
             <MemberSquadCards squads={squads.squads} onCheck={onSend} onPasteInstead={onCheckAnother} />
           )}
-          {locked && (
-            <div className={cn("flex flex-wrap items-center gap-2", ENTER)}>
-              <EditLockedNote loggedIn={turn.access?.loggedIn ?? false} className="basis-full" />
-              {checkAnother}
-            </div>
-          )}
           {turn.votes?.map((vote) => (
             <ProposalCard
               key={vote.draft.signature}
@@ -148,6 +144,7 @@ export function ThreshTurn({
                 </>
               )}
               {canRetry && <RetryButton onClick={onRetry} />}
+              {rulesLocked && <EditLockedNote loggedIn={access?.loggedIn ?? false} reason={RULES_LOCKED_LINE} className="basis-full" onLoggedIn={latest ? onRetry : undefined} />}
             </div>
           )}
           {!running && target && rules?.status === "unavailable" && (
@@ -158,6 +155,15 @@ export function ThreshTurn({
       </div>
     </>
   );
+}
+
+/**
+ * What Watch sends: the target, and the Squad it links to when the server checked one (otherwise
+ * how the result was found). The server checks the link again before saving.
+ */
+function watchRequest(target: { address: string; network: WatchRequest["network"] }, result: NonNullable<ChatTurnState["outcome"]>["result"] & object, multisigAddress: string | null | undefined): WatchRequest {
+  if (multisigAddress) return { ...target, kind: "squads_vault", multisigAddress };
+  return { ...target, ...watchedAs(result) };
 }
 
 /** Before the first row or word arrives: the reply is on its way. */

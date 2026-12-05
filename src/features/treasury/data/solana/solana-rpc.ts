@@ -43,8 +43,10 @@ export type RpcMemcmpFilter = { memcmp: { offset: number; bytes: string } };
 
 /** Every method takes an optional signal: aborting it cancels the request (and any 429 retry). */
 export type SolanaRpc = {
-  /** null when the account does not exist. */
+  /** null when the account does not exist. Data is the first ACCOUNT_DATA_SLICE bytes. */
   getAccountInfo(address: string, signal?: AbortSignal): Promise<RpcAccount | null>;
+  /** The same, with all of the account's data: for decoding a whole Squads member list, which can run past the slice. */
+  getFullAccountInfo(address: string, signal?: AbortSignal): Promise<RpcAccount | null>;
   getSignaturesForAddress(address: string, limit: number, signal?: AbortSignal): Promise<RpcSignature[]>;
   /** null when the RPC no longer has the transaction. */
   getTransaction(signature: string, signal?: AbortSignal): Promise<RpcTransaction | null>;
@@ -131,18 +133,22 @@ export function createSolanaRpc(options: SolanaRpcOptions): SolanaRpc {
   const call = <S extends z.ZodType>(method: string, params: unknown[], schema: S, signal?: AbortSignal) =>
     request(options, { method, params, signal }, schema);
 
+  async function accountInfo(address: string, slice: { offset: number; length: number } | null, signal?: AbortSignal): Promise<RpcAccount | null> {
+    const config = { encoding: "base64", commitment: "confirmed", ...(slice ? { dataSlice: slice } : {}) };
+    const result = await call("getAccountInfo", [address, config], accountInfoResult, signal);
+    const value = result.value;
+    if (!value) return null;
+    const data = Uint8Array.from(Buffer.from(value.data[0], "base64"));
+    return { owner: value.owner, executable: value.executable, lamports: value.lamports, space: value.space ?? data.length, data };
+  }
+
   return {
-    async getAccountInfo(address, signal) {
-      const result = await call(
-        "getAccountInfo",
-        [address, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: ACCOUNT_DATA_SLICE } }],
-        accountInfoResult,
-        signal,
-      );
-      const value = result.value;
-      if (!value) return null;
-      const data = Uint8Array.from(Buffer.from(value.data[0], "base64"));
-      return { owner: value.owner, executable: value.executable, lamports: value.lamports, space: value.space ?? data.length, data };
+    getAccountInfo(address, signal) {
+      return accountInfo(address, { offset: 0, length: ACCOUNT_DATA_SLICE }, signal);
+    },
+
+    getFullAccountInfo(address, signal) {
+      return accountInfo(address, null, signal);
     },
 
     async getSignaturesForAddress(address, limit, signal) {

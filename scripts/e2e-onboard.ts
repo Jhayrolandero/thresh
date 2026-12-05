@@ -4,15 +4,19 @@
  *   1. idle: the public-treasury cards show live numbers, a chip fills the composer without sending
  *   2. a question typed with Shift+Enter (a new line, not a send), then Enter: the answer streams, no Watch
  *   3. junk text stays on / with a reply and no Watch
- *   4. the Pyth ops address as a follow-up, logged out: checked, but no Watch (watching is a
- *      change, only a member may): the locked note with Connect wallet instead
+ *   4. the Pyth ops address as a follow-up, logged out (anyone may watch, user 2026-12-05):
+ *      "Watch this treasury" (focused) -> Enter -> saved with no rules (listed in the sidebar),
+ *      /t/<address>, and saved as the vault of Pyth's Squad (the known link, checked on chain);
+ *      no rule cards, the "log in to add rules" line instead
  *   5. logged in as the member of the devnet test Squad (E2E_SQUAD_MULTISIG, a real signature
- *      with the e2e key), its address -> "Watch this treasury" (focused) -> Enter -> saved with
- *      no rules (listed under "Your treasuries") and /t/<vault>
- *   6. clicking a public-treasury card (logged out) sends it and shows the locked note
+ *      with the e2e key), its VAULT address pasted: traced back to its multisig, so the member
+ *      gets the rule cards; Watch (focused) -> Enter -> saved as that Squad's vault, listed under
+ *      "Your treasuries", /t/<vault>
+ *   6. clicking a public-treasury card (logged out) sends it and offers Watch
  * With --offline (against a server whose AI proxy is unreachable): a question gets
  * "Thresh is offline right now, try again in a moment." and no Watch.
- * Step 5 writes to the real database: it removes the test Squad's treasury before and after.
+ * Steps 4 and 5 write to the real database: it refuses to run when the Pyth ops vault is already
+ * watched (it would delete it), and removes Pyth and the test Squad's treasury at the end.
  * Exits 1 on any failure.
  * Run: pnpm e2e:onboard http://localhost:3200 [--shots=<dir>] [--offline]
  * Chrome path: CHROME_PATH, else the macOS default install.
@@ -27,8 +31,8 @@ import { chromium, type Locator, type Page } from "playwright-core";
 
 import * as schema from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
-import { EDIT_REFUSED_LINE } from "@/features/auth/domain/edit-rights";
-import { PYTH_OPS_VAULT } from "@/features/treasury/domain/public-treasuries";
+import { RULES_LOCKED_LINE } from "@/features/auth/domain/edit-rights";
+import { PYTH_OPS_VAULT, knownMultisigOf } from "@/features/treasury/domain/public-treasuries";
 
 import { e2eSquad, logInAs } from "./e2e-wallet";
 
@@ -91,6 +95,9 @@ async function main() {
   if (!baseUrl) fail("usage: pnpm e2e:onboard <dev server URL, e.g. http://localhost:3200> [--shots=<dir>] [--offline]");
   const repo = offline ? null : repository();
   const squad = offline ? null : e2eSquad();
+  if (repo && (await repo.get(PYTH_OPS_VAULT, "mainnet"))) {
+    fail("the Pyth ops vault is already watched in this database; this check would delete it. Remove it first.");
+  }
   if (repo && squad) await repo.remove(squad.vault, "devnet");
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || DEFAULT_CHROME, headless: true });
   try {
@@ -105,13 +112,13 @@ async function main() {
     await idle(page);
     await question(page);
     await junk(page);
-    await addressFollowUp(page);
-    await memberWatches(page, squad!);
+    await addressFollowUp(page, repo!);
+    await memberWatches(page, squad!, repo!);
     await cardClick(await browser.newPage({ viewport: { width: 1280, height: 1000 } }));
   } finally {
     await browser.close();
     if (repo && squad) {
-      const removed = await repo.remove(squad.vault, "devnet");
+      const removed = (await repo.remove(PYTH_OPS_VAULT, "mainnet")) && (await repo.remove(squad.vault, "devnet"));
       console.log(`cleanup: watched treasury ${removed ? "removed" : "was not saved"}`);
     }
   }
@@ -174,59 +181,68 @@ async function junk(page: Page) {
   console.log(`ok  junk stays on / : "${text.replace(/\s+/g, " ")}"`);
 }
 
-/** Logged out, a known treasury is checked but not offered for watching: only a member may. */
-async function addressFollowUp(page: Page) {
+/** Logged out, anyone may watch: Pyth ops gets Watch (focused), no rule cards, and is saved as its Squad's vault. */
+async function addressFollowUp(page: Page, repo: TreasuryRepository) {
   const before = await answers(page).count();
   await composer(page).fill(PYTH_OPS_VAULT);
   await composer(page).press("Enter");
   // Mid-run: the extract row is done and the agent is on to the next check.
   await page.locator("li[data-status]").nth(1).waitFor({ timeout: ANSWER_TIMEOUT_MS });
   await shot(page, "3a-running", { settle: false });
+  const watch = watchLink(page);
+  await watch.waitFor({ timeout: ANSWER_TIMEOUT_MS });
   const { text } = await nextAnswer(page, before);
-  await expectLocked(page, "Pyth ops as a follow-up");
-  console.log(`ok  Pyth ops as a follow-up, logged out: checked, locked note, no Watch : "${text.replace(/\s+/g, " ")}"`);
-  await shot(page, "3-two-turn-locked");
+  if (await page.locator("[data-rule-card]").count()) fail("logged out: rule cards shown (adding rules needs a member)");
+  const note = (await page.locator("[data-edit-locked]").last().innerText().catch(() => "")).trim();
+  if (!note.includes(RULES_LOCKED_LINE)) fail(`logged out: the rules line says "${note}"`);
+  console.log(`ok  Pyth ops as a follow-up, logged out: Watch shown, rules locked : "${text.replace(/\s+/g, " ")}"`);
+  await shot(page, "3-two-turn-watch");
+  // The newest Watch button takes focus when it appears, so Enter opens the treasury.
+  await expectFocused(watch, "the Watch button is not focused");
+  await page.keyboard.press("Enter");
+  await page.waitForURL((url) => url.pathname === `/t/${PYTH_OPS_VAULT}`, { timeout: 20_000 });
+  console.log(`ok  Enter -> ${new URL(page.url()).pathname}`);
+  // Watching with no rules still saves the treasury: it is in the sidebar.
+  const listed = page.getByRole("list", { name: "Watched treasuries" }).getByRole("link", { name: /Pyth operations/ });
+  await listed.waitFor({ timeout: 20_000 });
+  if ((await listed.getAttribute("aria-current")) !== "page") fail("watch: the sidebar does not highlight the treasury");
+  const row = await repo.get(PYTH_OPS_VAULT, "mainnet");
+  if (row?.kind !== "squads_vault" || row.multisigAddress !== knownMultisigOf(PYTH_OPS_VAULT)) fail(`watch: saved as ${row?.kind ?? "nothing"} with multisig ${row?.multisigAddress ?? "none"}`);
+  console.log("ok  watched with no rules, logged out: listed in the sidebar, saved as the vault of Pyth's Squad");
+  await shot(page, "4-treasury-page");
 }
 
-/** Logged in as the test Squad's member: its address gets Watch, focused; Enter saves and opens it. */
-async function memberWatches(page: Page, squad: ReturnType<typeof e2eSquad>) {
+/** Logged in as the test Squad's member, its vault pasted: traced to the Squad, so rule cards; Watch saves it as that Squad's vault. */
+async function memberWatches(page: Page, squad: ReturnType<typeof e2eSquad>, repo: TreasuryRepository) {
   await logInAs(page.context(), baseUrl!, squad.member);
   await page.goto(new URL("/", baseUrl).href, { waitUntil: "networkidle" });
   const before = await answers(page).count();
-  await composer(page).fill(squad.multisig);
+  await composer(page).fill(squad.vault);
   await composer(page).press("Enter");
   const watch = watchLink(page);
   await watch.waitFor({ timeout: ANSWER_TIMEOUT_MS });
   const { text } = await nextAnswer(page, before);
-  console.log(`ok  member, the test Squad: button shown : "${text.replace(/\s+/g, " ")}"`);
-  await shot(page, "4-member-watch");
-  // The newest Watch button takes focus when it appears, so Enter opens the treasury.
+  await page.locator("[data-rule-card]").first().waitFor({ timeout: ANSWER_TIMEOUT_MS });
+  console.log(`ok  member, the test Squad's vault pasted: rule cards and Watch : "${text.replace(/\s+/g, " ")}"`);
+  await shot(page, "5-member-vault-watch");
   await expectFocused(watch, "the Watch button is not focused");
   await page.keyboard.press("Enter");
   await page.waitForURL((url) => url.pathname === `/t/${squad.vault}`, { timeout: 20_000 });
-  console.log(`ok  Enter -> ${new URL(page.url()).pathname}`);
-  // Watching with no rules still saves the treasury: it is in the sidebar, under the member's own.
   const listed = page.getByRole("list", { name: "Your treasuries" }).locator('a[aria-current="page"]');
   await listed.waitFor({ timeout: 20_000 });
-  console.log(`ok  watched with no rules: "${(await listed.innerText()).replace(/\s+/g, " ")}" listed under Your treasuries`);
-  await shot(page, "5-treasury-page");
+  const row = await repo.get(squad.vault, "devnet");
+  if (row?.kind !== "squads_vault" || row.multisigAddress !== squad.multisig) fail(`member watch: saved as ${row?.kind ?? "nothing"} with multisig ${row?.multisigAddress ?? "none"}`);
+  console.log(`ok  the pasted vault was traced to its Squad: "${(await listed.innerText()).replace(/\s+/g, " ")}" under Your treasuries`);
+  await shot(page, "6-treasury-page");
 }
 
-async function expectLocked(page: Page, step: string) {
-  const note = page.locator("[data-edit-locked]").last();
-  await note.waitFor({ timeout: ANSWER_TIMEOUT_MS });
-  const said = (await note.innerText()).trim();
-  if (!said.includes(EDIT_REFUSED_LINE)) fail(`${step}: the locked note says "${said}"`);
-  if (await watchLink(page).count()) fail(`${step}: offered to watch while logged out`);
-}
-
-/** A public-treasury card sends a message about it; logged out, the reply ends with the locked note. */
+/** A public-treasury card sends a message about it and gets the Watch button (logged out). */
 async function cardClick(page: Page) {
   await page.goto(new URL("/", baseUrl!).href, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: /Pyth operations/ }).click();
   await page.getByText(PYTH_OPS_VAULT, { exact: false }).first().waitFor();
-  await expectLocked(page, "card");
-  console.log("ok  a public-treasury card sends; logged out it gets the locked note");
+  await watchLink(page).waitFor({ timeout: ANSWER_TIMEOUT_MS });
+  console.log("ok  a public-treasury card sends and gets Watch");
 }
 
 async function runOffline(page: Page) {

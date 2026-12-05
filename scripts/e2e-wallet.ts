@@ -90,11 +90,14 @@ export async function installTestWallet(context: BrowserContext, wallet: TestWal
 
 /** Logs in as keypair through the login API (no dialog, no reload): the context's cookie changes. */
 export async function logInAs(context: BrowserContext, baseUrl: string, keypair: Keypair): Promise<void> {
-  const nonceResponse = await context.request.post(new URL("/api/auth/nonce", baseUrl).href);
+  // The same request a page makes: this site's Origin, JSON, and the nonce cookie the first call sets.
+  const headers = { origin: new URL(baseUrl).origin };
+  const nonceResponse = await context.request.post(new URL("/api/auth/nonce", baseUrl).href, { headers });
   if (!nonceResponse.ok()) throw new Error(`login: nonce answered ${nonceResponse.status()}`);
   const { nonce, message } = (await nonceResponse.json()) as { nonce: string; message: string };
   const signature = Buffer.from(signMessage(keypair, new TextEncoder().encode(message))).toString("base64");
   const verify = await context.request.post(new URL("/api/auth/verify", baseUrl).href, {
+    headers,
     data: { nonce, address: keypair.publicKey.toBase58(), signature, walletName: TEST_WALLET_NAME },
   });
   if (!verify.ok()) throw new Error(`login: verify answered ${verify.status()}`);

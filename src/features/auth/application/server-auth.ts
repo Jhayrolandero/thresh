@@ -5,7 +5,10 @@ import { cookies } from "next/headers";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rpc";
-import { SQUADS_V4_PROGRAM_ID, decodeSquadsMultisigState, deriveSquadsVault } from "@/features/treasury/data/solana/squads";
+import { readSquadMembers } from "@/features/treasury/data/solana/squad-members";
+import { squadsActivity } from "@/features/treasury/data/solana/squads-activity";
+import { squadsVaultIndex } from "@/features/treasury/data/solana/squads";
+import { knownMultisigOf } from "@/features/treasury/domain/public-treasuries";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
@@ -13,7 +16,8 @@ import { readSessionSecret } from "../data/auth-env";
 import { openSession } from "../data/session-token";
 import { EDIT_CHECK_FAILED_LINE, EDIT_REFUSED_LINE, type EditableTreasury } from "../domain/edit-rights";
 import { SESSION_COOKIE, type Session } from "../domain/login";
-import { createEditRights } from "./edit-rights";
+import { createEditRights, type EditOptions } from "./edit-rights";
+import { watchOwner, type WatchOwner } from "./watch-owner";
 
 /** The logged-in session of this request (server components and server actions), or null. */
 export async function readServerSession(): Promise<Session | null> {
@@ -35,15 +39,19 @@ export function sessionFromRequest(request: Request): Session | null {
   return openSession(value ? decodeURIComponent(value) : null, secret, Date.now());
 }
 
-/** Member keys of a Squads multisig, read on chain; null when the account is not a Squads v4 multisig. */
-async function readMembers(network: SolanaNetwork, multisig: string): Promise<string[] | null> {
-  const account = await createServerSolanaRpc(network).getAccountInfo(multisig);
-  if (!account || account.owner !== SQUADS_V4_PROGRAM_ID) return null;
-  return decodeSquadsMultisigState(account.data)?.members.map((m) => m.key) ?? null;
-}
-
-/** One per server instance, so the 5-minute membership cache is shared by every request it serves. */
-const editRights = createEditRights({ readMembers, deriveVault: (multisig) => deriveSquadsVault(multisig), now: Date.now });
+/** One per server instance, so the 5-minute membership and trace caches are shared by every request it serves. */
+const editRights = createEditRights({
+  readMembers: (network, multisig) => readSquadMembers(createServerSolanaRpc(network), multisig),
+  vaultIndexOf: squadsVaultIndex,
+  knownMultisig: knownMultisigOf,
+  traceVault: async (network, address) => {
+    const activity = await squadsActivity(createServerSolanaRpc(network), network, address);
+    // Some transactions went unread: "not a vault" can't be told from "couldn't read", so it isn't cached.
+    if (activity.verdict === "unknown") throw new Error("the vault's transactions could not all be read");
+    return activity.vaultOf?.multisig ?? null;
+  },
+  now: Date.now,
+});
 
 export type EditCheck = { ok: true; wallet: string } | { ok: false; error: string };
 
@@ -81,20 +89,32 @@ export async function checkEditRights(target: Target, asWatched?: Omit<EditableT
   return checkEditRightsFor(session?.wallet ?? null, target, asWatched);
 }
 
-/** For pages: whether to show edit controls. A failed chain read hides them (the action would say why). */
+/**
+ * For lists (the sidebar): whether this wallet may change the treasury, without tracing vaults
+ * through their transactions (stored and known links only). A failed read counts as no.
+ */
 export async function canEditWatched(wallet: string | null, treasury: EditableTreasury): Promise<boolean> {
-  return (await editAccess(wallet, treasury)).canEdit;
+  return (await editAccess(wallet, treasury, { trace: false })).canEdit;
 }
 
 /**
- * For pages: whether to show edit controls, and whether the chain could not be read (then the page
- * says so instead of telling a member to log in with a member wallet).
+ * For one treasury's page: whether to show edit controls, and whether the chain could not be read
+ * (then the page says so instead of telling a member to log in with a member wallet).
  */
-export async function editAccess(wallet: string | null, treasury: EditableTreasury): Promise<{ canEdit: boolean; checkFailed: boolean }> {
+export async function editAccess(wallet: string | null, treasury: EditableTreasury, options?: EditOptions): Promise<{ canEdit: boolean; checkFailed: boolean }> {
   if (!wallet) return { canEdit: false, checkFailed: false };
   try {
-    return { canEdit: await editRights.canEdit(wallet, treasury), checkFailed: false };
+    return { canEdit: await editRights.canEdit(wallet, treasury, options), checkFailed: false };
   } catch {
     return { canEdit: false, checkFailed: true };
   }
+}
+
+/**
+ * How a treasury is saved when someone watches it: as a Squads vault of a multisig only when that
+ * link holds on chain (see watchOwner). The page's claim is a candidate, never trusted.
+ */
+export async function resolveWatchOwner(target: Target, claim: string | null, options?: EditOptions): Promise<WatchOwner> {
+  const existing = await new TreasuryRepository(createServerDb()).get(target.address, target.network).catch(() => null);
+  return watchOwner((candidates) => editRights.linkOf(target.network, target.address, candidates, options), { address: target.address, claim, existing, vaultIndexOf: squadsVaultIndex });
 }

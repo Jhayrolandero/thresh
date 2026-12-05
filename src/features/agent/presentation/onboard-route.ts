@@ -10,8 +10,9 @@ import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/
 import { readServerHoldings } from "@/features/treasury/data/coingecko/server-holdings";
 import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rpc";
 import { draftVoteForRule, listRulesAt } from "@/features/vote-drafts/application/server-vote-drafts";
-import { checkEditRightsFor, sessionFromRequest } from "@/features/auth/application/server-auth";
-import { EditRefusedError } from "@/features/auth/domain/edit-rights";
+import { checkEditRightsFor, resolveWatchOwner, sessionFromRequest } from "@/features/auth/application/server-auth";
+import { EditRefusedError, rowsAt } from "@/features/auth/domain/edit-rights";
+import { squadsVaultIndex } from "@/features/treasury/data/solana/squads";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { findMemberSquads } from "@/features/treasury/data/solana/member-squads";
@@ -44,12 +45,16 @@ export type OnboardHandlerDeps = {
   suggest?: (target: WatchTarget, proposals: readonly CompileResult[]) => Promise<OnboardRules>;
   /** The logged-in wallet of a request (its session cookie); without it nobody is logged in. */
   wallet?: (request: Request) => string | null;
-  /** Whether that wallet may watch what the turn found; without it the page gets no Watch button. */
-  canWatch?: (wallet: string | null, watch: WatchTarget & ReturnType<typeof watchedAs>) => Promise<boolean>;
+  /**
+   * What that wallet may do with what the turn found: add rules (a member of its Squad, or the wallet
+   * itself), and the Squad it links to after the on-chain check. Watching needs nothing. Without it,
+   * nobody gets rules and the page's own claim is sent back unchecked (the save checks it again).
+   */
+  access?: (wallet: string | null, watch: WatchTarget, claim: string | null) => Promise<{ canAddRules: boolean; multisigAddress: string | null }>;
 };
 
 /** Builds the POST handler. Injected deps keep it testable without network or env. */
-export function createOnboardHandler({ deps, model, suggest, wallet: walletOf, canWatch }: OnboardHandlerDeps) {
+export function createOnboardHandler({ deps, model, suggest, wallet: walletOf, access }: OnboardHandlerDeps) {
   return async function handleOnboard(request: Request): Promise<Response> {
     const chat = await readChat(request);
     if (chat === null) return Response.json({ error: "Send a message to Thresh." }, { status: 400 });
@@ -90,9 +95,10 @@ export function createOnboardHandler({ deps, model, suggest, wallet: walletOf, c
         // After the answer: the starter rules and the member's own, checked on the treasury's data.
         const target = watchTarget(run.result);
         if (target && run.result) {
-          // Watching is a change: only a member of the Squad (or the wallet itself) gets the Watch button.
-          const allowed = canWatch ? await canWatch(wallet, { ...target, ...watchedAs(run.result) }).catch(() => false) : false;
-          writer.write({ type: "data-access", id: "access", data: { canWatch: allowed, loggedIn: wallet !== null } });
+          // Anyone may watch; the suggested rules need a member. The claim: the multisig the checks found (inspected, or traced by Squads activity).
+          const claim = watchedAs(run.result).multisigAddress ?? run.vaultLink ?? null;
+          const rights = access ? await access(wallet, target, claim).catch(() => ({ canAddRules: false, multisigAddress: claim })) : { canAddRules: false, multisigAddress: claim };
+          writer.write({ type: "data-access", id: "access", data: { canWatch: true, loggedIn: wallet !== null, ...rights } });
         }
         if (suggest && target && !request.signal.aborted) {
           writer.write({ type: "data-rules", id: "rules", data: await suggest(target, run.ruleProposals) });
@@ -129,7 +135,7 @@ export function createServerOnboardingDeps(wallet: string | null = null): Onboar
     // Public halves only, derived from the proposer secrets on the server.
     threshWallets: readThreshWalletAddresses(),
     rename: async (address, label) => {
-      const watched = await new TreasuryRepository(createServerDb()).listWatchedAt(address);
+      const watched = rowsAt(address, await new TreasuryRepository(createServerDb()).listWatchedAt(address), squadsVaultIndex);
       for (const treasury of watched) {
         const check = await checkEditRightsFor(wallet, treasury, treasury);
         if (!check.ok) throw new EditRefusedError(check.error);
@@ -163,5 +169,10 @@ export const handleOnboardRequest = createOnboardHandler({
   model: () => getModel("fast"),
   suggest: suggestRules,
   wallet: (request) => sessionFromRequest(request)?.wallet ?? null,
-  canWatch: async (wallet, watch) => (await checkEditRightsFor(wallet, watch, { kind: watch.kind, multisigAddress: watch.multisigAddress })).ok,
+  access: async (wallet, watch, claim) => {
+    // No trace here: the turn's own Squads activity is the claim; the save traces again if there is none.
+    const owner = await resolveWatchOwner(watch, claim, { trace: false });
+    const canAddRules = wallet ? (await checkEditRightsFor(wallet, watch, owner)).ok : false;
+    return { canAddRules, multisigAddress: owner.multisigAddress };
+  },
 });

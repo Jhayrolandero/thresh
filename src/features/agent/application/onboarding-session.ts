@@ -152,6 +152,8 @@ export function createOnboardingSession(
   const rows = new Map<string, OnboardStep>();
   const runs = new Map<string, Promise<unknown>>();
   const inspections = new Map<string, AccountInspection>();
+  /** Wallets this turn's Squads activity showed to be a vault, with their multisig: a claim the server checks again before saving. */
+  const vaultLinks = new Map<string, string>();
   /** Addresses a lookup was started for, whether or not it succeeded: a failed lookup must stay undecided, not become "not an address". */
   const attempted = new Set<string>();
   const key = (network: SolanaNetwork, address: string) => `${network}:${address}`;
@@ -270,11 +272,13 @@ export function createOnboardingSession(
     if (found.kind !== "wallet") {
       return { skipped: `It is a ${found.kind}, not a wallet: Squads activity is only checked for wallets.` };
     }
-    return track(
+    const result = await track(
       { id: `activity:${key(found.network, address)}`, tool: "squads_activity", target: shortenAddress(address), by },
       () => squadsActivity(deps.rpc[found.network], found.network, address, { signal }),
       describeActivity,
     );
+    if (result.vaultOf) vaultLinks.set(address, result.vaultOf.multisig);
+    return result;
   }
 
   /** Wallets and multisig vaults found so far, with their network: the only addresses balances are read for. */
@@ -563,6 +567,8 @@ export function createOnboardingSession(
     hasAddresses: allowed.size > 0,
     /** The find_my_squads tool exists only when the server wired the search (never in a group chat). */
     canFindSquads: deps.squads !== undefined && proposing === undefined,
+    /** The multisig this turn's Squads activity traced a wallet to, if any. */
+    vaultLinkOf: (address: string): string | null => vaultLinks.get(address) ?? null,
     findMySquads,
     /** True once find_my_squads ran this turn. */
     squadsRequested: () => squadsRun !== null,

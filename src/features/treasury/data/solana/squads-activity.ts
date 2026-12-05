@@ -2,15 +2,13 @@ import { isAddressBytes } from "../../domain/address-candidates";
 import type { SolanaNetwork, SquadsActivity } from "../../domain/solana-account";
 import { InvalidAddressError, SolanaRpcRateLimitError } from "./errors";
 import type { RpcTransaction, SolanaRpc } from "./solana-rpc";
-import { SQUADS_V4_PROGRAM_ID, deriveSquadsVault } from "./squads";
+import { SQUADS_V4_PROGRAM_ID, SQUADS_VAULT_INDEXES, deriveSquadsVault } from "./squads";
 
 /**
  * Recent transactions read per check. Small on purpose: the public RPC
  * rate-limits getTransaction hard (a batch of 25 got 429s, 2026-12-04).
  */
 export const SQUADS_ACTIVITY_LIMIT = 6;
-/** Vault indexes tried when matching a Squads account to the address. */
-const VAULT_INDEXES = [0, 1, 2, 3];
 
 /**
  * Is this system-owned address a Squads v4 vault? Reads its last few
@@ -78,7 +76,7 @@ export async function squadsActivity(
 function findVaultOwner(address: string, accounts: string[]): SquadsActivity["vaultOf"] | undefined {
   for (const multisig of new Set(accounts)) {
     if (multisig === address || !isAddressBytes(multisig)) continue;
-    for (const vaultIndex of VAULT_INDEXES) {
+    for (const vaultIndex of SQUADS_VAULT_INDEXES) {
       if (deriveSquadsVault(multisig, vaultIndex) === address) return { multisig, vaultIndex };
     }
   }

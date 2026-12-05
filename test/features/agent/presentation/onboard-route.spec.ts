@@ -163,8 +163,8 @@ describe("onboard route handler", () => {
     expect(response.status).toBe(400);
   });
 
-  it("tells the page whether this visitor may watch what was found, from the session's wallet", async () => {
-    const asked: (string | null)[] = [];
+  it("anyone may watch; whether this visitor may add rules, and the Squad it links to, come from the access check", async () => {
+    const asked: [string | null, string | null][] = [];
     const model = () =>
       scriptedModel([
         [{ tool: "extract_candidates", input: {} }],
@@ -176,29 +176,32 @@ describe("onboard route handler", () => {
         deps,
         model,
         wallet: () => wallet,
-        canWatch: async (w, watch) => {
-          asked.push(w);
-          expect(watch).toMatchObject({ address: "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2", kind: "squads_vault", multisigAddress: PYTH_MULTISIG });
-          return w === MEMBER;
+        access: async (w, watch, claim) => {
+          asked.push([w, claim]);
+          expect(watch).toEqual({ address: "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2", network: "mainnet" });
+          return { canAddRules: w === MEMBER, multisigAddress: claim };
         },
       });
     const access = (message: OnboardUIMessage) => message.parts.find((p) => p.type === "data-access");
 
     const member = await send(handler(MEMBER), PYTH_MULTISIG);
-    expect(access(member)).toMatchObject({ data: { canWatch: true, loggedIn: true } });
+    expect(access(member)).toMatchObject({ data: { canWatch: true, canAddRules: true, loggedIn: true, multisigAddress: PYTH_MULTISIG } });
     const stranger = await send(handler(null), PYTH_MULTISIG);
-    expect(access(stranger)).toMatchObject({ data: { canWatch: false, loggedIn: false } });
-    expect(asked).toEqual([MEMBER, null]);
+    expect(access(stranger)).toMatchObject({ data: { canWatch: true, canAddRules: false, loggedIn: false, multisigAddress: PYTH_MULTISIG } });
+    expect(asked).toEqual([
+      [MEMBER, PYTH_MULTISIG],
+      [null, PYTH_MULTISIG],
+    ]);
   });
 
-  it("no edit-rights check wired: no Watch for anyone", async () => {
+  it("no access check wired: Watch for everyone, rules for nobody", async () => {
     const model = scriptedModel([
       [{ tool: "extract_candidates", input: {} }],
       [{ tool: "inspect_solana_account", input: { address: PYTH_MULTISIG, network: "mainnet" } }],
       "A Squads multisig, 6 of 8.",
     ]);
     const message = await send(createOnboardHandler({ deps, model: () => model }), PYTH_MULTISIG);
-    expect(message.parts.find((p) => p.type === "data-access")).toMatchObject({ data: { canWatch: false, loggedIn: false } });
+    expect(message.parts.find((p) => p.type === "data-access")).toMatchObject({ data: { canWatch: true, canAddRules: false, loggedIn: false } });
   });
 
   it("find my Squads: the data-squads part carries what the search found, for the logged-in wallet only", async () => {

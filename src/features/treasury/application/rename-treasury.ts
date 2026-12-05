@@ -3,6 +3,8 @@ import type { SolanaNetwork } from "../domain/solana-account";
 import type { WatchedTreasury } from "../domain/watched-treasury";
 import { defaultLabel, fallbackLabel, parseLabel } from "../domain/treasury-label";
 import { publicTreasuryName } from "../domain/public-treasuries";
+import { squadsVaultIndex } from "../data/solana/squads";
+import { rowsAt } from "@/features/auth/domain/edit-rights";
 
 /** A name that cannot be saved as sent: its message is safe to show. */
 export class LabelInputError extends Error {
@@ -39,7 +41,8 @@ export async function renameWatchedAt(
 ): Promise<RenameOutcome> {
   const label = parseLabel(raw);
   if (label === null) throw new LabelInputError(LABEL_RULE_TEXT);
-  const watched = await deps.treasuries.listWatchedAt(address);
+  // Only rows that really belong to the address: a stored multisig must derive (a forged link renames nothing).
+  const watched = rowsAt(address, await deps.treasuries.listWatchedAt(address), squadsVaultIndex);
   if (watched.length === 0) return { status: "not_watched" };
   await Promise.all(watched.map((t) => deps.treasuries.setLabel(t.address, t.network, label)));
   return { status: "renamed", label, networks: watched.map((t) => t.network) };

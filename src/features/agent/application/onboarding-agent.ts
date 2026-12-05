@@ -73,6 +73,8 @@ export type OnboardingRun = OnboardOutcome & {
   modelCalls?: number;
   /** What find_my_squads found this turn (or that nobody is logged in), for the cards. */
   squads?: SquadsOutcome;
+  /** For a wallet result: the multisig its Squads activity traced it to as a vault (a claim, checked again before it is saved). */
+  vaultLink?: string;
 };
 
 /**
@@ -146,7 +148,8 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     // Kinds with a decided sentence (nothing here, Thresh's own wallet) never use the model's wording.
     const checksAddedEvidence = steps.some((step) => step.by === "checks");
     const summary = (!offline && !checksAddedEvidence && !PINNED_KINDS.has(classification.kind) && modelLine) || summarizeResult(classification);
-    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
+    const vaultLink = classification.kind === "wallet" && classification.address ? session.vaultLinkOf(classification.address) : null;
+    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(vaultLink ? { vaultLink } : {}) };
   } finally {
     clearTimeout(totalTimer);
     unlink();

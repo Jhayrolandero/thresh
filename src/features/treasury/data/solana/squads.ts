@@ -103,6 +103,23 @@ export function deriveSquadsProposal(multisig: string, transactionIndex: number)
 }
 
 /** Vault PDA of a v4 multisig: seeds ["multisig", multisig, "vault", index u8]. */
+/** Vault indexes Thresh accepts as a multisig's treasury (vault 0 is the usual one). */
+export const SQUADS_VAULT_INDEXES = [0, 1, 2, 3] as const;
+
+/**
+ * Which of a multisig's vaults (SQUADS_VAULT_INDEXES) the address is, or null. Pure: a PDA can only
+ * be derived from its own seeds, so a match proves the link, given the multisig is a real Squads
+ * account (checked on chain by readSquadMembers).
+ */
+export function squadsVaultIndex(multisig: string | null | undefined, vault: string): number | null {
+  if (!multisig) return null;
+  try {
+    return SQUADS_VAULT_INDEXES.find((index) => deriveSquadsVault(multisig, index) === vault) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function deriveSquadsVault(multisig: string, index = 0): string {
   const key = decodeBase58(multisig);
   if (key?.length !== 32) throw new Error("multisig is not a 32-byte address");

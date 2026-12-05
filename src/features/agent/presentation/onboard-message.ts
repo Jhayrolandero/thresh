@@ -27,7 +27,12 @@ export type OnboardDataParts = {
   access: ChatAccess;
 };
 
-export type ChatAccess = { canWatch: boolean; loggedIn: boolean };
+/**
+ * What this visitor may do with what the turn found. Watching is open to anyone (user, 2026-12-05);
+ * adding the suggested rules needs a member wallet. multisigAddress: the Squad the treasury links to
+ * (checked on chain), sent back with Watch so it is saved as that Squad's vault.
+ */
+export type ChatAccess = { canWatch: boolean; canAddRules: boolean; loggedIn: boolean; multisigAddress: string | null };
 
 export type ChatVoteCard = { status: "drafted" | "already_open"; draft: VoteDraft };
 
