@@ -31,16 +31,19 @@ import { MAX_CHAT_TEXT, sanitizeChat } from "../domain/chat-history";
 import { watchTarget, watchedAs, type WatchTarget } from "../domain/onboarding";
 import type { OnboardUIMessage } from "./onboard-message";
 
-/** The useChat/DefaultChatTransport body: the whole conversation. sanitizeChat keeps only the user and assistant text. */
+/** The conversation a useChat/DefaultChatTransport body carries. sanitizeChat keeps only the user and assistant text. */
+export const chatMessagesSchema = z
+  .array(
+    z.object({
+      role: z.string(),
+      parts: z.array(z.object({ type: z.string(), text: z.string().optional() })),
+    }),
+  )
+  .min(1);
+
+/** The useChat/DefaultChatTransport body: the whole conversation. */
 const requestBody = z.object({
-  messages: z
-    .array(
-      z.object({
-        role: z.string(),
-        parts: z.array(z.object({ type: z.string(), text: z.string().optional() })),
-      }),
-    )
-    .min(1),
+  messages: chatMessagesSchema,
   /** The network of the Squad card the message came from ("Check this Squad"); typed addresses leave it out. */
   network: z.enum(SOLANA_NETWORKS).optional(),
 });

@@ -38,8 +38,17 @@ export const ONBOARD_TOOLS = [
   "vote_status",
   "holding_liquidity",
   "suggest_rules",
+  "compile_rule",
+  "list_rules",
+  "draft_vote",
 ] as const;
 export type OnboardToolName = (typeof ONBOARD_TOOLS)[number];
+
+/**
+ * The tools that read nothing about an address: they compile a rule, list the rules or draft a vote. They get a work row like
+ * the others, but they never take part in deciding what an address is (a turn with only these rows is still a plain answer).
+ */
+export const ACTION_TOOLS: ReadonlySet<OnboardToolName> = new Set<OnboardToolName>(["compile_rule", "list_rules", "draft_vote"]);
 
 export type StepStatus = "running" | "done" | "failed";
 
@@ -116,6 +125,15 @@ export type OnboardOutcome = {
   /** "offline": the model failed or timed out; the checks ran without it. */
   agent: "answered" | "offline";
 };
+
+/**
+ * A turn that ended without an answer the user can use: the checks could not decide (undecided), or the model was
+ * offline and no kind was found. The side chat ends it in an error card with Retry, and saves it as failed, so a
+ * reload shows what the screen showed and Retry replaces it.
+ */
+export function isRetryableOutcome(outcome: OnboardOutcome | null): boolean {
+  return outcome !== null && outcome.result === null && (outcome.undecidedLine !== undefined || outcome.agent === "offline");
+}
 
 export type WatchTarget = { address: string; network: SolanaNetwork };
 

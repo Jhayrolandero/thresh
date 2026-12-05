@@ -22,6 +22,9 @@ export const STEP_LABELS: Record<OnboardToolName, string> = {
   vote_status: "Reading the votes",
   holding_liquidity: "Reading pool depth",
   suggest_rules: "Thinking of rules",
+  compile_rule: "Turning your words into a rule",
+  list_rules: "Reading the rules",
+  draft_vote: "Drafting the vote",
 };
 
 const LAMPORTS_PER_SOL = 1_000_000_000;
@@ -149,10 +152,48 @@ export type FailureReason = "rate_limited" | "timed_out" | "failed";
 export function describeFailure(tool: OnboardToolName, reason: FailureReason): string {
   if (reason === "rate_limited") return "rate limited, try again";
   if (reason === "timed_out") return "ran out of time";
+  if (tool === "compile_rule") return "couldn't read the rule";
+  if (tool === "list_rules") return "couldn't read the rules";
+  if (tool === "draft_vote") return "couldn't draft the vote";
   if (tool === "rule_status") return "couldn't read the rules";
   if (tool === "alert_history" || tool === "vote_status") return "couldn't read it";
   if (tool === "suggest_rules") return "couldn't write rule ideas";
   return COINGECKO_TOOLS.has(tool) ? "CoinGecko didn't answer" : "Solana didn't answer";
+}
+
+const RULE_TARGET_MAX = 36;
+
+/** The short words beside a rule row: the rule as the member wrote it, cut to one line. */
+export function describeRuleTarget(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > RULE_TARGET_MAX ? `${line.slice(0, RULE_TARGET_MAX - 1).trimEnd()}…` : line;
+}
+
+/** The compile_rule row's result: what became of the member's words. */
+export function describeCompile(status: "compiled" | "unsupported" | "declined" | "invalid"): string {
+  switch (status) {
+    case "compiled":
+      return "ready to add";
+    case "unsupported":
+      return "can't be checked yet";
+    case "declined":
+      return "not something Thresh does";
+    case "invalid":
+      return "couldn't be read";
+  }
+}
+
+/** The list_rules row's result: how many rules, and how many are broken now. */
+export function describeRules(rules: readonly { status: string }[]): string {
+  if (rules.length === 0) return "no rules";
+  const broken = rules.filter((rule) => rule.status === "broken").length;
+  return `${rules.length} ${rules.length === 1 ? "rule" : "rules"} · ${broken} broken`;
+}
+
+/** The draft_vote row's result: the proposal's number, or that nothing was drafted. */
+export function describeVote(outcome: { status: "refused" } | { status: "drafted" | "already_open"; draft: { transactionIndex: number } }): string {
+  if (outcome.status === "refused") return "not drafted";
+  return `vote #${outcome.draft.transactionIndex}${outcome.status === "already_open" ? " · already open" : ""}`;
 }
 
 /** The wallet row of a find_my_squads turn: "member of 3 Squads". */

@@ -10,10 +10,11 @@ export type OnboardEvidence = {
   /** Thresh's own wallets: an address in here is classified from the address alone. */
   own?: ReadonlySet<string>;
   /**
-   * The network the user picked (a Squad card): each candidate is decided from that network's
-   * account alone, with no fallback to the other one.
+   * Networks pinned per address (a Squad card's network, or the page's own treasury): such an address is decided
+   * from that network's account alone, with no fallback to the other one. An address with no entry is decided
+   * mainnet first, then devnet, whatever the others in the same message are pinned to.
    */
-  pinnedNetwork?: SolanaNetwork;
+  pinnedNetworks?: ReadonlyMap<string, SolanaNetwork>;
 };
 
 export type Classification = Omit<OnboardResult, "summary">;
@@ -37,9 +38,8 @@ export function classifyOnboarding(evidence: OnboardEvidence): Classification | 
 
   const decisions = evidence.candidates.map((candidate): Classification | null => {
     if (evidence.own?.has(candidate.address)) return { kind: "thresh_wallet", address: candidate.address, network: "mainnet" };
-    const found = evidence.pinnedNetwork
-      ? (inspectionOn(evidence.inspections, candidate.address, evidence.pinnedNetwork) ?? null)
-      : decideCandidate(candidate.address, evidence.inspections);
+    const pin = evidence.pinnedNetworks?.get(candidate.address);
+    const found = pin ? (inspectionOn(evidence.inspections, candidate.address, pin) ?? null) : decideCandidate(candidate.address, evidence.inspections);
     return found && toClassification(found);
   });
   const watchable = decisions.find((d) => d !== null && WATCHABLE.has(d.kind));
@@ -51,7 +51,7 @@ export function classifyOnboarding(evidence: OnboardEvidence): Classification | 
 /** For a null classification: devnet_unreachable when a candidate is empty on mainnet with no devnet answer. */
 export function undecidedReason(evidence: OnboardEvidence): UndecidedReason {
   const devnetMissing = evidence.candidates.some(({ address }) => {
-    if (evidence.own?.has(address) || evidence.pinnedNetwork) return false;
+    if (evidence.own?.has(address) || evidence.pinnedNetworks?.has(address)) return false;
     const mainnet = inspectionOn(evidence.inspections, address, "mainnet");
     return mainnet?.kind === "empty_account" && !inspectionOn(evidence.inspections, address, "devnet");
   });
