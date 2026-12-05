@@ -20,10 +20,18 @@ import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { squadRole } from "@/features/treasury/domain/squad-role";
 import type { ChatRule, DraftOutcome } from "@/features/vote-drafts/domain/vote-draft";
 
+import { createMarketReads, type MarketClient } from "./market-reads";
+import { createTreasuryReads, type TreasuryReadDeps, type TreasuryTarget } from "./treasury-reads";
+import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
+import { fetchTransferWindow } from "@/features/treasury/data/coingecko/transfer-window";
+import { MAX_TRANSFER_WINDOW_SECONDS, type CoinGeckoClient } from "@/features/treasury/data/coingecko/coingecko-client";
+import { DASHBOARD_LIMITS } from "@/features/treasury/application/treasury-sources";
+
 import { classifyOnboarding, undecidedReason, type Classification, type UndecidedReason } from "../domain/classify-onboarding";
 import type { ChatSquad, SquadsOutcome } from "../domain/member-squads";
 import type { OnboardStep, OnboardToolName } from "../domain/onboarding";
-import { DEVNET_HOLDINGS_LINE, THRESH_WALLET_LINE } from "../domain/onboarding-copy";
+import { DEVNET_HOLDINGS_LINE, DEVNET_TRANSFERS_LINE, THRESH_WALLET_LINE } from "../domain/onboarding-copy";
+import { summarizeTransfers } from "../domain/transfer-summary";
 import { MAX_PROPOSED_ACTIONS, type ProposedAction, type RuleChange } from "../domain/proposed-action";
 import {
   STEP_LABELS,
@@ -34,6 +42,9 @@ import {
   describeHoldings,
   describeInspection,
   describeMemberSquads,
+  describeRuleStatus,
+  describeSuggestions,
+  describeTransfers,
 } from "../domain/step-text";
 
 /** Squads votes from chat (vote-drafts feature): rules at an address, and a draft for one of them. */
@@ -76,8 +87,17 @@ export type OnboardingDeps = {
   wallet?: string | null;
   /** Without it the chat has no find_my_squads tool. */
   squads?: SquadsChatDeps;
+  /** CoinGecko reads for the market, news and transfers tools (read-only). Without it the chat has none of them. */
+  coingecko?: MarketClient & Pick<CoinGeckoClient, "getWalletTransfers">;
+  /** The rules of the watched treasury at an address, checked now, for rule_status (read-only). Without it the chat has no rule_status tool. */
+  rules?: (address: string) => Promise<ChatRule[]>;
+  /**
+   * Rule ideas fitted to a treasury's holdings, from the same pipeline the onboarding cards use. Without it the chat has no suggest_rules tool.
+   * It only reads: in a proposing group each idea becomes an add-rule proposal, otherwise they are text only.
+   */
+  suggestRules?: (target: TreasuryTarget) => Promise<OnboardRules>;
   now?: () => number;
-};
+} & TreasuryReadDeps;
 
 /** A tool run cut short because the run was stopped (deadline or the caller went away). */
 export class OnboardingStoppedError extends Error {
@@ -100,6 +120,8 @@ const PROPOSED_NOTE = "Proposed only: nothing has changed. An admin confirms it 
 const WATCHABLE = new Set(["wallet", "squads_multisig"]);
 /** Rules compiled from one message; more is a runaway model. */
 const MAX_PROPOSALS = 4;
+/** Rule ideas suggest_rules offers (and proposes) per call. */
+const MAX_SUGGESTED_RULES = 3;
 
 /**
  * One chat turn: the candidates from the user's latest message, every tool
@@ -146,6 +168,8 @@ export function createOnboardingSession(
      * network only (no fallback to the other), so a Squad on both networks stays the picked one.
      */
     network?: SolanaNetwork;
+    /** A group chat's treasury: rule_status reads only its rules, and market answers are labelled when it is on devnet. */
+    scope?: GroupScope;
   } = {},
 ) {
   const now = deps.now ?? Date.now;
@@ -176,6 +200,10 @@ export function createOnboardingSession(
   const attemptChange = () => {
     if (proposing) changeAttempts += 1;
   };
+
+  /** A group's rules, names and votes are for its own treasury only: any other address may be looked up read-only, never changed. */
+  const notThisGroups = (address: string) => options.scope !== undefined && address !== options.scope.address;
+  const THIS_GROUP_ONLY = { refused: "Only this group's treasury has rules, votes and a name Thresh can read or propose changes for." };
 
   /** Records a proposal unless the cap is reached or the same one is already recorded. */
   function propose(action: ProposedAction): { ok: true } | Refusal {
@@ -247,8 +275,10 @@ export function createOnboardingSession(
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be inspected." };
     attempted.add(address);
     if (own.has(address)) return { refused: THRESH_WALLET_LINE };
-    const pinned = pinnedNetwork !== undefined && candidates.some((c) => c.address === address);
-    const first = await inspectOn(address, pinned ? pinnedNetwork : network, by);
+    // A group's own treasury is on the network we store for it: never the same address on the other one.
+    const scoped = options.scope !== undefined && options.scope.address === address ? options.scope.network : undefined;
+    const pinned = scoped !== undefined || (pinnedNetwork !== undefined && candidates.some((c) => c.address === address));
+    const first = await inspectOn(address, scoped ?? (pinned ? pinnedNetwork : network) ?? network, by);
     let found = first;
     if (!pinned && network === "mainnet" && first.kind === "empty_account") {
       const devnet = await inspectOn(address, "devnet", by);
@@ -365,7 +395,7 @@ export function createOnboardingSession(
     compiling += 1;
     try {
       const swapTo = await untilStopped(resolveAction(input, deps.resolveToken), signal);
-      const result = interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, heldCoins: null, swapTo });
+      const result = interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, chooseNumbers: true, heldCoins: null, swapTo });
       proposals.push(result);
       if (proposing && result.status === "compiled") {
         const recorded = propose({ kind: "add_rule", text: result.text, check: result.check, preview: result.preview, note: result.note });
@@ -384,6 +414,7 @@ export function createOnboardingSession(
   async function listRules(address: string) {
     if (!deps.votes) return { refused: "Votes can't be drafted here." };
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be looked up." };
+    if (notThisGroups(address)) return THIS_GROUP_ONLY;
     const listed = await untilStopped(deps.votes.listRules(address), signal);
     // A group's rules are those of its own treasury, not of the same address on the other network.
     const rules = proposing ? listed.filter((r) => r.treasury.address === proposing.address && r.treasury.network === proposing.network) : listed;
@@ -432,6 +463,7 @@ export function createOnboardingSession(
     const renameDep = deps.rename;
     if (!renameDep && !proposing) return { refused: "Renaming isn't available here." };
     if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be renamed." };
+    if (notThisGroups(address)) return THIS_GROUP_ONLY;
     const label = parseLabel(name);
     if (label === null) return { refused: LABEL_RULE_TEXT };
     if (proposing) {
@@ -572,6 +604,128 @@ export function createOnboardingSession(
   }
 
   /**
+   * Whether the treasury these answers are about is on devnet: a group's own network, or in a web chat any account
+   * inspected this turn (waiting for inspections started alongside), so market results carry the devnet label there too.
+   */
+  async function onDevnet(): Promise<boolean> {
+    if (options.scope) return options.scope.network === "devnet";
+    await Promise.allSettled([...runs].filter(([id]) => id.startsWith("inspect:")).map(([, run]) => run));
+    return [...inspections.values()].some((i) => i.network === "devnet");
+  }
+
+  const market = deps.coingecko ? createMarketReads({ cg: deps.coingecko, track, now, devnet: onDevnet }) : null;
+  const unavailable = { refused: "Market data isn't available here." };
+
+  /** Where a treasury's money sits: a wallet itself, or a Squads multisig's vault. */
+  const treasuryTarget = (found: AccountInspection) => (found.kind === "wallet" ? found.address : found.multisig?.vaultAddress);
+
+  /**
+   * Token transfers in and out of a candidate over the last 30 days (waits for its inspection, like
+   * balances). Mainnet only: devnet has no CoinGecko transfer data, and says so.
+   */
+  async function transfers(address: string, by: By) {
+    const cg = deps.coingecko;
+    if (!cg) return unavailable;
+    const found = await inspect(address, "mainnet", by);
+    if (isRefusal(found)) return found;
+    const target = treasuryTarget(found);
+    if (!target) return { skipped: `It is a ${found.kind}: transfers are read only for a wallet or a Squads multisig's vault.` };
+    const row = { id: `transfers:${key(found.network, target)}`, tool: "treasury_transfers" as const, target: shortenAddress(target), by };
+    if (found.network !== "mainnet") return track(row, async (): Promise<Skip> => ({ skipped: DEVNET_TRANSFERS_LINE }), () => DEVNET_TRANSFERS_LINE);
+    const to = Math.floor(now() / 1000);
+    const window = await track(
+      { ...row, dataSource: "coingecko" },
+      () => fetchTransferWindow(cg, target, { from: to - MAX_TRANSFER_WINDOW_SECONDS, to, maxPages: DASHBOARD_LIMITS.transferPages }),
+      (w) => describeTransfers(w.transfers.length, w.truncated),
+    );
+    return summarizeTransfers(window.transfers, window);
+  }
+
+  /**
+   * Whether each rule of the watched treasury at an address holds now, from the same evaluation the
+   * dashboard shows. Read-only: unlike list_rules it opens no vote or change (no ids are kept).
+   */
+  async function ruleStatus(address: string, by: By) {
+    if (!deps.rules) return { refused: "Rule status isn't available here." };
+    if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be looked up." };
+    if (notThisGroups(address)) return THIS_GROUP_ONLY;
+    const read = deps.rules;
+    const listed = await track(
+      { id: `rules:${address}`, tool: "rule_status", target: shortenAddress(address), by, dataSource: "coingecko" },
+      async () => {
+        const all = await read(address);
+        // A group's rules are those of its own treasury, not of the same address on the other network.
+        const scope = options.scope;
+        return scope ? all.filter((r) => r.treasury.address === scope.address && r.treasury.network === scope.network) : all;
+      },
+      (rules) => describeRuleStatus(rules.length, rules.filter((r) => r.status === "broken").length),
+    );
+    if (listed.length === 0) return { skipped: "No watched treasury at this address has rules. Rules are added on the treasury's page." };
+    // A proposing group may go on to draft a vote or change a rule in the same message ("what's broken? draft fixes"):
+    // the ids are handed out and kept, as list_rules does. Elsewhere this stays a read that opens nothing.
+    if (proposing) for (const rule of listed) listedRules.set(rule.id, rule);
+    return {
+      rules: listed.map((r) => ({ ...(proposing ? { id: r.id } : {}), text: r.text, status: r.status, now: r.now, network: r.treasury.network })),
+      broken: listed.filter((r) => r.status === "broken").length,
+      note: proposing
+        ? "Status is as of this call. Say which rules hold and which are broken, using only these. If the member asked for fixes, call draft_vote once for the broken rule they mean (ids are in this result); it only records a proposal."
+        : "Status is as of this call. Say which rules hold and which are broken, using only these.",
+    };
+  }
+
+  /** The treasury the member's address means, for the reads of one treasury; no row of its own in a group. */
+  async function readTarget(address: string, by: By): Promise<TreasuryTarget | Refusal | Skip> {
+    if (!allowed.has(address)) return { refused: "Only addresses the user wrote in the conversation can be looked up." };
+    // A group's treasury is its own address and network from our database: nothing to inspect or guess.
+    const scope = options.scope;
+    if (scope) return address === scope.address ? { address: scope.address, network: scope.network } : { refused: "Only this group's treasury can be looked up." };
+    const found = await inspect(address, "mainnet", by);
+    if (isRefusal(found)) return found;
+    const target = treasuryTarget(found);
+    if (!target) return { skipped: `It is a ${found.kind}: this is read only for a wallet or a Squads multisig's vault.` };
+    return { address: target, network: found.network };
+  }
+
+  const reads = createTreasuryReads({ deps, track, now, signal });
+
+  /** Runs a read of one treasury: the target first (refused, skipped or found), then the read. */
+  async function readTreasury<T>(address: string, by: By, read: (target: TreasuryTarget) => Promise<T>): Promise<T | Refusal | Skip> {
+    const target = await readTarget(address, by);
+    return "address" in target ? read(target) : target;
+  }
+
+  /**
+   * Rule ideas for the treasury, from the starter-rule pipeline the onboarding cards use (never from the member's
+   * words). In a proposing group each usable idea is recorded as an add-rule proposal, like compile_rule's;
+   * anywhere else they are text only and nothing is saved.
+   */
+  async function suggestRules(address: string, by: By) {
+    attemptChange();
+    const suggest = deps.suggestRules;
+    if (!suggest) return { refused: "Rule ideas aren't available here." };
+    return readTreasury(address, by, async (target) => {
+      const ideas = await track(
+        { id: `suggest:${key(target.network, target.address)}`, tool: "suggest_rules", target: shortenAddress(target.address), by, dataSource: "coingecko" },
+        async () => {
+          const found = await suggest(target);
+          if (found.status === "unavailable") return { unavailable: found.reason };
+          return { cards: found.cards.flatMap((c) => (c.check === null || c.preview === null ? [] : [{ text: c.text, check: c.check, preview: c.preview, note: c.note, now: c.result?.now ?? null, status: c.result?.status ?? "unknown" }])).slice(0, MAX_SUGGESTED_RULES) };
+        },
+        (r) => describeSuggestions(r.cards?.length ?? 0),
+      );
+      if (ideas.cards === undefined) return { status: "unavailable", reason: ideas.unavailable, note: "Say Thresh could not come up with rules just now. Do not make any up." };
+      if (ideas.cards.length === 0) return { status: "none", note: "No new rule idea fits this treasury (it may already have them). Say so." };
+      const shown = ideas.cards.map((c) => ({ rule: c.text, now: c.now, status: c.status }));
+      if (!proposing) return { status: "suggested", suggestions: shown, note: "Ideas only: nothing is saved. Say they can be added from the treasury's Rules tab, and read the rules out in plain words." };
+      for (const c of ideas.cards) {
+        const recorded = propose({ kind: "add_rule", text: c.text, check: c.check, preview: c.preview, note: c.note });
+        if (isRefusal(recorded)) return recorded;
+      }
+      return { status: "proposed", suggestions: shown, note: PROPOSED_NOTE };
+    });
+  }
+
+  /**
    * What the kind is decided for: the latest message's addresses; when it has
    * none, the addresses the model tried to look at this turn (an earlier
    * one), including lookups that failed.
@@ -598,6 +752,16 @@ export function createOnboardingSession(
     inspect,
     activity,
     holdings,
+    transfers,
+    ruleStatus,
+    coinMarket: async (names: readonly string[], by: By) => (market ? await market.coinMarket(names, by) : unavailable),
+    coinNews: async (name: string, by: By) => (market ? await market.coinNews(name, by) : unavailable),
+    marketOverview: async (by: By) => (market ? await market.marketOverview(by) : unavailable),
+    holdingsBreakdown: (address: string, by: By) => readTreasury(address, by, (target) => reads.holdingsBreakdown(target, by)),
+    alertHistory: (address: string, days: number | undefined, by: By) => readTreasury(address, by, (target) => reads.alertHistory(target, days, by)),
+    voteStatus: (address: string, by: By) => readTreasury(address, by, (target) => reads.voteStatus(target, by)),
+    holdingLiquidity: (address: string, coin: string | undefined, by: By) => readTreasury(address, by, (target) => reads.holdingLiquidity(target, coin, by)),
+    suggestRules,
     runChecks,
     compileRule,
     listRules,
@@ -612,6 +776,16 @@ export function createOnboardingSession(
     canRename: deps.rename !== undefined || proposing !== undefined,
     /** The vote tools exist only when the server wired them. */
     canDraftVotes: deps.votes !== undefined,
+    /** The market, news and transfers tools exist only when the server wired CoinGecko reads. */
+    canMarket: deps.coingecko !== undefined,
+    /** rule_status exists only when the server wired the rules read. */
+    canRuleStatus: deps.rules !== undefined,
+    /** The treasury reads exist only when their dependency is wired. */
+    canBreakdown: reads.canBreakdown,
+    canLiquidity: reads.canLiquidity,
+    canAlertHistory: reads.canAlertHistory,
+    canVoteStatus: reads.canVoteStatus,
+    canSuggestRules: deps.suggestRules !== undefined,
     /** A group chat where the tools only propose: change_rule exists, and the vote and rename tools record instead of running. */
     proposing: proposing !== undefined,
     /** Changes proposed this turn, for an admin to confirm. */

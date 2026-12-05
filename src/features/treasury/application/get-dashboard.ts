@@ -153,13 +153,24 @@ async function loadPools(
   network: SolanaNetwork,
 ): Promise<Map<string, PoolDepth[]>> {
   const candidates = topHoldings(snapshot.holdings, DASHBOARD_LIMITS.poolCoins, (h) => !isStablecoin(network, h.tokenAddress));
+  return loadTokenPools(cg, candidates);
+}
+
+/**
+ * The pools of each holding, by token address (one CoinGecko call each; native SOL is asked by its wrapped
+ * mint). A coin whose call failed is left out; throws the first failure when none answered.
+ */
+export async function loadTokenPools(
+  cg: Pick<DashboardDeps["coingecko"], "getTokenPools">,
+  holdings: HoldingsSnapshot["holdings"],
+): Promise<Map<string, PoolDepth[]>> {
   const results = await Promise.allSettled(
-    candidates.map(
+    holdings.map(
       async (h) =>
         [h.tokenAddress, await cg.getTokenPools(h.tokenAddress === NATIVE_SOL_ADDRESS ? WRAPPED_SOL_MINT : h.tokenAddress)] as const,
     ),
   );
-  return new Map(candidates.length === 0 ? [] : answered(results));
+  return new Map(holdings.length === 0 ? [] : answered(results));
 }
 
 /** Icons are optional: a slow or failed image read gives no images, never a failed tile. */

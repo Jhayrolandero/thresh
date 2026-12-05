@@ -87,6 +87,20 @@ describe("alerts and watch state (in-process Postgres, real migration files)", (
     expect(await alertRepo.draftUrl(draft!.id)).toBe("https://explorer.solana.com/tx/sig-3?cluster=devnet");
   });
 
+  it("lists a treasury's alerts since a time, newest first, at most the limit, and none of another treasury's", async () => {
+    const t = await seed();
+    const other = await treasuryRepo.watch({ address: VAULT, network: "mainnet", kind: "squads_vault", multisigAddress: MULTISIG });
+    const stored = await alertRepo.insertNew(t.id, [item("a"), item("b"), item("c"), item("d")]);
+    await alertRepo.insertNew(other.id, [item("elsewhere")]);
+    const at = (key: string, ms: number) => db.update(alerts).set({ createdAt: new Date(ms) }).where(eq(alerts.id, stored.find((s) => s.dedupeKey === key)!.id));
+    await Promise.all([at("a", 1_000), at("b", 5_000), at("c", 9_000), at("d", 7_000)]);
+    await db.update(alerts).set({ createdAt: new Date(8_000) }).where(eq(alerts.treasuryId, other.id));
+
+    expect((await alertRepo.listSince(t.id, 4_000, 10)).map((a) => a.dedupeKey)).toEqual(["c", "d", "b"]);
+    expect((await alertRepo.listSince(t.id, 4_000, 2)).map((a) => a.dedupeKey)).toEqual(["c", "d"]);
+    expect(await alertRepo.listSince(t.id, 10_000, 10)).toEqual([]);
+  });
+
   it("finds alerts still to post: pending or failed fewer than three times, made since the cutoff", async () => {
     const t = await seed();
     const stored = await alertRepo.insertNew(t.id, [item("a"), item("b"), item("c"), item("d"), item("e")]);

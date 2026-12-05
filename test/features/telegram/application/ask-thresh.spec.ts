@@ -34,12 +34,35 @@ describe("createAskThresh", () => {
     expect(runFn.mock.calls[0][0]).toMatchObject({ text: "what do we hold?", treasury: { address: WALLET, network: "mainnet" }, history: [], propose: true });
   });
 
+  it("hands the chat's remembered conversation to the agent as history, then the replied-to bot message when it is not already there", async () => {
+    const remembered = [
+      { role: "user" as const, text: "suggest a rule for my squad" },
+      { role: "assistant" as const, text: "What should it watch for?" },
+    ];
+    const { runFn, ask } = asker({ reply: "ok" });
+    await ask({ ...QUESTION, text: "anything", history: remembered });
+    expect(runFn.mock.calls[0][0].history).toEqual(remembered);
+
+    await ask({ ...QUESTION, text: "anything", history: remembered, repliedTo: "An alert: SOL fell 12%." });
+    expect(runFn.mock.calls[1][0].history).toEqual([...remembered, { role: "assistant", text: "An alert: SOL fell 12%." }]);
+
+    await ask({ ...QUESTION, text: "anything", history: remembered, repliedTo: "What should it watch for?" });
+    expect(runFn.mock.calls[2][0].history).toEqual(remembered);
+  });
+
   it("adds the CoinGecko credit when a CoinGecko reading was part of the run", async () => {
     const { ask } = asker({
       result: { kind: "wallet", summary: "It holds 3 coins worth $1,234." },
       steps: [holdingsStep({})],
     });
     expect((await ask(QUESTION)).text).toBe(`It holds 3 coins worth $1,234.\n\n${COINGECKO_ATTRIBUTION}`);
+  });
+
+  it("credits CoinGecko on a market answer too (prices, news, payments, rules), whatever tool read it", async () => {
+    for (const tool of ["coin_market", "coin_news", "market_overview", "treasury_transfers", "rule_status"] as const) {
+      const { ask } = asker({ reply: "SOL is $57.54.", steps: [holdingsStep({ tool, id: tool })] });
+      expect((await ask(QUESTION)).text).toBe(`SOL is $57.54.\n\n${COINGECKO_ATTRIBUTION}`);
+    }
   });
 
   it("no credit when the CoinGecko read failed or never ran", async () => {
@@ -102,6 +125,13 @@ describe("createAskThresh", () => {
       const ask = createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, resolve });
       return { resolve, runFn, ask };
     }
+
+    it("hands the remembered conversation to the treasury choice too, so a terse follow-up can be settled by it", async () => {
+      const { resolve, ask } = chooser([1]);
+      const remembered = [{ role: "user" as const, text: "suggest a rule for Ops Squad" }, { role: "assistant" as const, text: "What should it watch for?" }];
+      await ask({ ...BOTH, text: "anything", history: remembered, repliedTo: "An alert from Ops Squad" });
+      expect(resolve.mock.calls[0]).toEqual([expect.objectContaining({ history: [...remembered, { role: "assistant", text: "An alert from Ops Squad" }] })]);
+    });
 
     it("one clear pick: runs Thresh for that treasury only, and the answer says which", async () => {
       const { runFn, ask, resolve } = chooser([1]);

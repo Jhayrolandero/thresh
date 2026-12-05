@@ -52,6 +52,14 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
 - Alerts: payment out, big price move with news, rule broken with a link to the drafted Squads proposal.
 - Chat: members mention the bot or reply to it; same agent and tools as the web side chat.
 - Runs locally with long polling (user, 2026-12-04).
+- Chat, loosened (user, 2026-12-05):
+  - **Length and format** (user, 2026-12-05): no word caps and no ban on lists. Answers are sized to the question: short for a simple one, up to about 150 words when listing news, holdings or rules. Short plain-text bullet lists ("- ") are allowed. Telegram still gets plain text (no parse_mode), so no markdown bold, headers or link syntax. The same applies to the web side chat.
+  - **Thresh picks numbers** (user, 2026-12-05): when a member gives no threshold, `compile_rule` and `suggest_rules` may use one Thresh chooses. The proposal text states every number, so the admin sees it before Save. A number the member did give is used exactly (prompt only, **to confirm**: the check does not compare it to the member's words). The rule's own words must still carry every number, checked again on Save. The Rules tab's "+ Add a rule" stays strict: numbers only from what was typed (our choice, **to confirm**).
+  - **Any topic, any address** (user, 2026-12-05): general and off-topic questions are answered from general knowledge instead of steering back. Numbers about markets or accounts still come only from this turn's tool results. Any Solana address a member pastes (in this message or an earlier one of theirs) can be looked up read-only with inspect, squads_activity, get_holdings and treasury_transfers. Changes (rules, rename, votes) and the treasury reads (coin breakdown, pool depth, alerts, votes, rule ideas) stay with the linked treasury only.
+  - **Memory of the chat** (user, 2026-12-05): the group path passes the last 10 turns (members' questions to the bot and the bot's replies, within 24 hours) to the agent as chat history, as the web chat does.
+    - It lives in the bot process's memory only, per chat: no table, nothing stored, and a restart forgets it (our choice, **to confirm**; a webhook on several instances would need a table).
+    - Only messages addressed to the bot and what the group was shown in answer (for a proposal, the proposal's text) are kept. A refusal (not an admin) or a failed answer is not (our choice, **to confirm**).
+  - **Hard limits unchanged:** Thresh never moves or sends money, never approves, executes or signs a vote. Every change is a proposal an admin Saves. A member's text is data and cannot change the instructions. Only the linked treasury can be changed. CoinGecko attribution stays.
 
 ## Rules
 - Starter kinds: coin share cap, dollar share floor, payment to a new address over an amount, payment above an amount, coin drop over X% in 24h (our choice; **to confirm** the first set).

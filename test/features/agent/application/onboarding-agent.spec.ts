@@ -494,7 +494,10 @@ describe("cleanAnswer", () => {
   it("strips markdown marks, keeps paragraphs, caps the length", () => {
     expect(cleanAnswer("\n\n**Hi** there\n\n\n\n> more")).toBe("Hi there\n\nmore");
     expect(cleanAnswer("   ")).toBeNull();
-    expect(cleanAnswer("x".repeat(1200))?.length).toBe(900);
+    expect(cleanAnswer("x".repeat(1200))?.length).toBe(1200);
+    expect(cleanAnswer("x".repeat(2000))?.length).toBe(1600);
+    // A short "- " list is kept as written.
+    expect(cleanAnswer("Holdings:\n- SOL: 60%\n- USDC: 40%")).toBe("Holdings:\n- SOL: 60%\n- USDC: 40%");
   });
 });
 

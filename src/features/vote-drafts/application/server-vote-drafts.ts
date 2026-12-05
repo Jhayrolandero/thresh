@@ -21,6 +21,7 @@ import { isOpen, type ChatRule, type DraftOutcome, type VoteDraft } from "../dom
 import { brokenRuleInput } from "./broken-rule-source";
 import { checkDraftAvailability, draftVote, fromStored, settlePending, type Availability, type DraftDeps, type DraftTreasury } from "./draft-vote";
 import { holdingsView } from "./holdings-view";
+import { readVoteStatus, type VoteStatusResult } from "./vote-status";
 
 export type Target = { address: string; network: SolanaNetwork };
 
@@ -110,6 +111,23 @@ export async function draftVoteForRule(target: Target, ruleId: string): Promise<
   // Mainnet sizes the swap on the same balances the rule was checked on.
   const holdings = treasury.network === "mainnet" ? await sources.holdings.then((h) => holdingsView(h, treasury.network)).catch(() => null) : null;
   return draftVote(serverDeps(treasury.network), toDraftTreasury(treasury), input.input, holdings);
+}
+
+/**
+ * The votes Thresh drafted for a watched treasury, read from chain now (reader only: no proposer key, no
+ * writes). Null when the treasury is not watched.
+ */
+export async function listVoteStatus(target: Target): Promise<VoteStatusResult | null> {
+  const db = createServerDb();
+  const treasury = await new TreasuryRepository(db).get(target.address, target.network);
+  if (!treasury) return null;
+  const drafts = new SquadDraftRepository(db);
+  const rules = new RuleRepository(db);
+  const connection = new Connection(readSolanaRpcUrl(treasury.network), "confirmed");
+  return readVoteStatus(
+    { reader: createSquadsReader(connection), drafts: (id) => drafts.listByTreasury(id), rules: (id) => rules.listByTreasury(id) },
+    treasury,
+  );
 }
 
 /**

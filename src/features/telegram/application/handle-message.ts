@@ -8,6 +8,7 @@ import { recordInBackground, type RecordActivity } from "@/features/ops/applicat
 
 import type { TelegramRepository } from "../data/telegram-repository";
 import type { ChatLimiter } from "../domain/chat-limiter";
+import type { ChatMemory } from "../domain/chat-memory";
 import {
   ADMIN_CHECK_FAILED_LINE,
   ANSWER_FAILED_LINE,
@@ -71,6 +72,8 @@ export type MessageHandlerDeps = {
   /** The treasury whose alert was posted as a Telegram message, among the given ones; absent: a reply to an alert is read by its words only. */
   alerts?: { treasuryOfPost(chatId: number, messageId: number, treasuryIds: readonly string[]): Promise<string | null> };
   limiter: ChatLimiter;
+  /** What Thresh remembers of its own conversation in each chat (recent questions and answers), passed to the agent as chat history; absent: every question stands alone. */
+  memory?: ChatMemory;
   now: () => number;
   /** Notes a group link in the activity log (ops feature); absent: nothing is recorded. */
   record?: RecordActivity;
@@ -134,22 +137,32 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
    * A member asked for a change: only an admin may, whatever came of it (a
    * proposal, a rule that was dropped, a refusal). Fails closed: if Telegram
    * can't say who is an admin, nothing is stored or answered.
+   * Returns what the group was shown when that is an answer to remember; null for a refusal or a failed check.
    */
-  async function change(message: IncomingMessage, treasury: WatchedTreasury, answer: GroupAnswer, heading: string | null) {
+  async function change(message: IncomingMessage, treasury: WatchedTreasury, answer: GroupAnswer, heading: string | null): Promise<string | null> {
     const sender = message.from;
     let admin = false;
     try {
       admin = sender ? await deps.api.isAdmin(message.chatId, sender.id) : false;
     } catch {
-      return reply(message, ADMIN_CHECK_FAILED_LINE);
+      await reply(message, ADMIN_CHECK_FAILED_LINE);
+      return null;
     }
-    if (!sender || !admin) return reply(message, NOT_ADMIN_LINE);
-    if (answer.actions.length === 0) return reply(message, headed(heading, answer.text));
+    if (!sender || !admin) {
+      await reply(message, NOT_ADMIN_LINE);
+      return null;
+    }
+    if (answer.actions.length === 0) {
+      const shown = headed(heading, answer.text);
+      await reply(message, shown);
+      return shown;
+    }
     return propose(message, treasury, sender, answer, heading);
   }
 
   /** Each proposal is stored, then shown with Save and Cancel; nothing changes until a tap. */
-  async function propose(message: IncomingMessage, treasury: WatchedTreasury, sender: Sender, answer: GroupAnswer, heading: string | null) {
+  async function propose(message: IncomingMessage, treasury: WatchedTreasury, sender: Sender, answer: GroupAnswer, heading: string | null): Promise<string> {
+    const shown: string[] = [];
     for (const action of answer.actions) {
       const pending = await deps.telegram.createAction({
         treasuryId: treasury.id,
@@ -158,14 +171,21 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
         action,
         expiresAt: new Date(deps.now() + ACTION_TTL_MS),
       });
-      const sent = await deps.api.sendWithButtons(message.chatId, headed(heading, `${proposalText(action)}\n\n${PROPOSAL_FOOTER}`), {
+      const proposalMessage = headed(heading, `${proposalText(action)}\n\n${PROPOSAL_FOOTER}`);
+      shown.push(proposalMessage);
+      const sent = await deps.api.sendWithButtons(message.chatId, proposalMessage, {
         replyToMessageId: message.messageId,
         save: callbackData(pending.id, "save"),
         cancel: callbackData(pending.id, "cancel"),
       });
       await deps.telegram.setActionMessage(pending.id, sent);
     }
-    if (answer.notes.length > 0) await reply(message, headed(heading, answer.notes.join("\n")));
+    if (answer.notes.length > 0) {
+      const notes = headed(heading, answer.notes.join("\n"));
+      shown.push(notes);
+      await reply(message, notes);
+    }
+    return shown.join("\n\n");
   }
 
   /**
@@ -192,6 +212,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
           const outcome = await deps.ask({
             text,
             treasuries: scope.map(toGroupTreasury),
+            history: deps.memory?.recall(message.chatId),
             repliedTo: botReply?.text,
             repliedToTreasuryId: await alertTreasury(message.chatId, botReply?.messageId, scope),
           });
@@ -200,8 +221,14 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
           if (!treasury) throw new Error("the answer is for a treasury outside the question");
           // A group with one treasury sees nothing added; with several, every answer names its treasury.
           const heading = group.length > 1 ? treasuryHeading(treasuryLabel(treasury)) : null;
-          if (outcome.changeRequested || outcome.actions.length > 0) await change(message, treasury, outcome, heading);
-          else await reply(message, headed(heading, outcome.text));
+          let shown: string | null;
+          if (outcome.changeRequested || outcome.actions.length > 0) shown = await change(message, treasury, outcome, heading);
+          else {
+            shown = headed(heading, outcome.text);
+            await reply(message, shown);
+          }
+          // Only an answered question is remembered, as the group saw it (for a proposal, the proposal's own text).
+          if (shown !== null) deps.memory?.remember(message.chatId, { question: text, answer: shown });
         } catch {
           await reply(message, ANSWER_FAILED_LINE).catch(() => {});
         } finally {

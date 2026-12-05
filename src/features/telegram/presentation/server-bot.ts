@@ -21,6 +21,7 @@ import { createMessageHandler } from "../application/handle-message";
 import { TelegramRepository } from "../data/telegram-repository";
 import { readBotToken } from "../data/telegram-env";
 import { createChatLimiter } from "../domain/chat-limiter";
+import { createChatMemory } from "../domain/chat-memory";
 import { createBot } from "./create-bot";
 
 /** The coins the treasury holds, read on the dashboard's own sources; null when holdings can't be read (devnet has none). */
@@ -35,6 +36,8 @@ export function createServerBot(): Bot {
   const treasuries = new TreasuryRepository(db);
   const telegram = new TelegramRepository(db);
   const limiter = createChatLimiter({ now: Date.now });
+  // The bot runs as one long-lived process (long polling): its chat memory lives here, in memory, and a restart forgets it.
+  const memory = createChatMemory({ now: Date.now });
   const ask = createAskThresh({
     run: runOnboarding,
     runInput: { deps: createServerOnboardingDeps(), model: () => getModel("fast") },
@@ -44,7 +47,7 @@ export function createServerBot(): Bot {
   const alerts = new AlertRepository(db);
   return createBot(readBotToken(), {
     build: (api, bot) => {
-      const message = createMessageHandler({ bot, api, telegram, treasuries, ask, alerts, limiter, now: Date.now, record: recordActivity });
+      const message = createMessageHandler({ bot, api, telegram, treasuries, ask, alerts, limiter, memory, now: Date.now, record: recordActivity });
       return {
         message,
         callback: createCallbackHandler({

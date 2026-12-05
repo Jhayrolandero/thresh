@@ -54,6 +54,26 @@ describe("resolveGroupTreasury", () => {
   });
 });
 
+describe("resolveGroupTreasury with the conversation so far", () => {
+  it("sends the group's earlier turns as quoted data, oldest first, and none when there are none", async () => {
+    const { model, prompts } = modelCalling({ treasuries: [1] });
+    await resolveGroupTreasury({
+      model,
+      text: "anything",
+      history: [{ role: "user", text: "suggest a rule for the Jito Foundation" }, { role: "assistant", text: "What should it watch for?" }],
+      treasuries: TREASURIES,
+    });
+    const text = JSON.stringify(prompts[0]);
+    expect(text).toContain("The conversation so far (oldest first)");
+    expect(text.indexOf("suggest a rule for the Jito Foundation")).toBeLessThan(text.indexOf("What should it watch for?"));
+    expect(text).toContain("Member: \\\"suggest a rule");
+
+    const bare = modelCalling({ treasuries: [1] });
+    await resolveGroupTreasury({ model: bare.model, text: "hi", history: [], treasuries: TREASURIES });
+    expect(JSON.stringify(bare.prompts[0])).not.toContain("conversation so far (oldest");
+  });
+});
+
 describe("candidatesText", () => {
   it("numbers the treasuries from 1 with a quoted name, the short address, the network and the coins", () => {
     expect(candidatesText(TREASURIES)).toBe(

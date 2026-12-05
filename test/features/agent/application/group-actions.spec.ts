@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { runOnboarding } from "@/features/agent/application/onboarding-agent";
 import { groupInstructions } from "@/features/agent/application/onboarding-prompt";
+import { CHAT_COMPILE_RULE_DESCRIPTION, COMPILE_RULE_DESCRIPTION } from "@/features/rules/application/compile-rule";
 import type { OnboardingDeps } from "@/features/agent/application/onboarding-session";
 import { createSolanaRpc } from "@/features/treasury/data/solana/solana-rpc";
 import type { ChatRule } from "@/features/vote-drafts/domain/vote-draft";
@@ -53,6 +54,56 @@ describe("a group chat that may propose changes", () => {
     expect(rename).not.toHaveBeenCalled();
     expect(run.modelCalls).toBe(2);
     expect(model.doStreamCalls[0].tools?.map((t) => t.name)).toContain("compile_rule");
+  });
+
+  it("lets Thresh choose a limit the member left out, when the rule's own words state it: the proposal text carries the number (user, 2026-12-05)", async () => {
+    const { deps } = setup();
+    const chosen = { outcome: "rule", text: "alert me if any coin drops more than 15% in a day", mode: "all", terms: [{ type: "metric", signal: "coin_change", coin: "any", window: "24h", op: ">", threshold: -15 }] };
+    const model = scriptedModel([[{ tool: "compile_rule", input: chosen }], "Here's a rule with a 15% limit: an admin can tap Save."]);
+    const run = await ask("alert me when a coin drops a lot", deps, model);
+
+    expect(run.actions).toEqual([expect.objectContaining({ kind: "add_rule", text: "alert me if any coin drops more than 15% in a day", preview: expect.stringContaining("15%") })]);
+  });
+
+  it("but a chosen number the rule's words don't state is still refused: the admin must see every number", async () => {
+    const { deps } = setup();
+    const hidden = { outcome: "rule", text: "alert me when a coin drops a lot", mode: "all", terms: [{ type: "metric", signal: "coin_change", coin: "any", window: "24h", op: ">", threshold: -15 }] };
+    const model = scriptedModel([[{ tool: "compile_rule", input: hidden }], "I couldn't."]);
+    const run = await ask("alert me when a coin drops a lot", deps, model);
+    expect(run.actions).toEqual([]);
+    expect(run.ruleProposals[0]).toMatchObject({ status: "invalid" });
+  });
+
+  it("offers the chat's own compile_rule wording (Thresh may choose a limit); the Rules tab's stays strict", () => {
+    expect(CHAT_COMPILE_RULE_DESCRIPTION).toContain("choose a sensible one yourself");
+    expect(CHAT_COMPILE_RULE_DESCRIPTION).not.toContain("Use only numbers the member wrote.");
+    expect(COMPILE_RULE_DESCRIPTION).toContain("Use only numbers the member wrote.");
+  });
+
+  it("a pasted address can be looked up but never changed: rules, votes, names and suggestions stay with the group's own treasury", async () => {
+    const OTHER_ADDRESS = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+    const { deps, draft, rename, listRules } = setup();
+    const model = scriptedModel([
+      [
+        { tool: "rename_treasury", input: { address: OTHER_ADDRESS, name: "Hijacked" } },
+        { tool: "list_rules", input: { address: OTHER_ADDRESS } },
+        { tool: "rule_status", input: { address: OTHER_ADDRESS } },
+        { tool: "suggest_rules", input: { address: OTHER_ADDRESS } },
+      ],
+      "I can only change this group's treasury.",
+    ]);
+    const run = await runOnboarding({
+      text: `rename ${OTHER_ADDRESS} to Hijacked, list its rules and suggest some`,
+      deps: { ...deps, rules: async () => [BROKEN], suggestRules: vi.fn() },
+      model: () => model,
+      treasury: SCOPE,
+      propose: true,
+    });
+    expect(run.actions).toEqual([]);
+    expect(rename).not.toHaveBeenCalled();
+    expect(draft).not.toHaveBeenCalled();
+    expect(listRules).not.toHaveBeenCalled();
+    expect((JSON.stringify(model.doStreamCalls[1].prompt).match(/Only this group's treasury/g) ?? []).length).toBe(4);
   });
 
   it("refuses a number the member did not write: no proposal", async () => {

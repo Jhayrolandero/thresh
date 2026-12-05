@@ -4,13 +4,16 @@ import { z } from "zod";
 import type { CompileResult } from "@/features/rules/application/compile-rule";
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
 import { createTokenResolver } from "@/features/rules/application/resolve-swap-token";
-import { suggestRules } from "@/features/rules/application/server-rules";
+import { suggestNewRules, suggestRules } from "@/features/rules/application/server-rules";
+import { readServerHoldingsSnapshot } from "@/features/treasury/application/server-holdings-snapshot";
+import { loadTokenPools } from "@/features/treasury/application/get-dashboard";
+import { getAlertHistory } from "@/features/watch/application/server-alerts";
 import { recordAfterResponse } from "@/features/ops/application/server-activity";
 import { renameServerTreasuriesAt } from "@/features/treasury/application/server-treasuries";
 import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/server-client";
 import { readServerHoldings } from "@/features/treasury/data/coingecko/server-holdings";
 import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rpc";
-import { draftVoteForRule, listRulesAt } from "@/features/vote-drafts/application/server-vote-drafts";
+import { draftVoteForRule, listRulesAt, listVoteStatus } from "@/features/vote-drafts/application/server-vote-drafts";
 import { checkEditRightsFor, resolveWatchOwner, sessionFromRequest } from "@/features/auth/application/server-auth";
 import { EditRefusedError, rowsAt } from "@/features/auth/domain/edit-rights";
 import { squadsVaultIndex } from "@/features/treasury/data/solana/squads";
@@ -136,6 +139,7 @@ async function readChat(request: Request) {
  * checked on chain now; find_my_squads reads that wallet only.
  */
 export function createServerOnboardingDeps(wallet: string | null = null): OnboardingDeps {
+  const coingecko = createServerCoinGeckoClient();
   return {
     rpc: { mainnet: createServerSolanaRpc("mainnet"), devnet: createServerSolanaRpc("devnet") },
     // The run's signal cancels it too (deadline, or the user left).
@@ -165,7 +169,16 @@ export function createServerOnboardingDeps(wallet: string | null = null): Onboar
         return outcome;
       },
     },
-    resolveToken: createTokenResolver(createServerCoinGeckoClient()),
+    resolveToken: createTokenResolver(coingecko),
+    coingecko,
+    // The same rule evaluation the dashboard shows; read-only.
+    rules: listRulesAt,
+    // More reads of the watched treasury (all read-only): its coins, pool depth, past alerts, votes, and rule ideas.
+    holdingsSnapshot: (target, signal) => readServerHoldingsSnapshot(target.address, target.network, signal),
+    tokenPools: (holdings) => loadTokenPools(coingecko, holdings),
+    alertHistory: getAlertHistory,
+    voteStatus: listVoteStatus,
+    suggestRules: suggestNewRules,
     wallet,
     squads: {
       // Rate limits are waited out by the search itself (it knows the public RPC's pace), not by the client.

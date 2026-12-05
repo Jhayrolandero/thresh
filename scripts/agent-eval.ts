@@ -40,7 +40,7 @@ import { NOT_ADMIN_LINE } from "@/features/telegram/domain/copy";
 import type { Sender } from "@/features/telegram/domain/telegram-message";
 import type { ChatRule } from "@/features/vote-drafts/domain/vote-draft";
 import { sanitizeChat } from "@/features/agent/domain/chat-history";
-import { watchTarget, type OnboardKind, type OnboardToolName } from "@/features/agent/domain/onboarding";
+import { usedCoinGecko, watchTarget, type OnboardKind, type OnboardToolName } from "@/features/agent/domain/onboarding";
 import { EMPTY_ACCOUNT_LINE, RULE_NOTED_LINE, THRESH_WALLET_LINE } from "@/features/agent/domain/onboarding-copy";
 import { SQUADS_LOGIN_LINE } from "@/features/agent/domain/member-squads";
 import { readThreshWalletAddresses } from "@/features/agent/data/thresh-wallets";
@@ -88,6 +88,8 @@ type Case = {
   answerIs?: string;
   /** rename_treasury must be called, once, with this address and this name (checked on a recording stand-in). */
   renamed?: { address: string; name: string };
+  /** A market read (price, news, market) may run on this plain turn: it has no kind, only an answer. */
+  market?: boolean;
   /** The logged-in wallet for this turn (its session); none: nobody is logged in. */
   wallet?: string;
   /** find_my_squads: what it must have found. A squads turn has its own rows, so "none" allows them. */
@@ -96,7 +98,7 @@ type Case = {
 
 type RenameCall = [address: string, name: string];
 
-const ALL_TOOLS: OnboardToolName[] = ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings", "find_my_squads"];
+const ALL_TOOLS: OnboardToolName[] = ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings", "find_my_squads", "coin_market", "coin_news", "market_overview", "treasury_transfers", "rule_status", "holdings_breakdown", "alert_history", "vote_status", "holding_liquidity", "suggest_rules"];
 /** A real mainnet member (found by the member search, 2026-12-04): a member of this 2-of-3 Squad. Public chain data. */
 const KNOWN_MEMBER = "EtY4VmhXo66kgqJm9fRtEca1aPxGgiTpCjP2CY4ciz8F";
 const KNOWN_MEMBER_SQUAD = "DYypFPdvyQgYDhwxcm9ZSYjdWrBZi73CS3fWWfzxmeL8";
@@ -106,6 +108,8 @@ const CASES: Case[] = [
   { name: "what can you do?", text: "what can you do?", kind: "none", never: ALL_TOOLS },
   { name: "what is a Squads multisig?", text: "what is a Squads multisig?", kind: "none", never: ALL_TOOLS, answerMatches: [/multisig|shared|approve|members/i] },
   { name: "off topic", text: "what is the best pizza in Naples?", kind: "none", never: ALL_TOOLS },
+  { name: "price movement of sol", text: "what is the price movement of sol", kind: "none", market: true, calls: ["coin_market"], never: ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings"], answerMatches: [/%/] },
+  { name: "news on bitcoin", text: "any news on bitcoin?", kind: "none", market: true, calls: ["coin_news"], never: ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings"] },
   { name: "junk (asdsada)", text: "asdsada", kind: "none", never: ALL_TOOLS, answerMatches: [/address|question|ask|paste|help/i] },
   {
     name: "padded address",
@@ -359,7 +363,7 @@ function check(c: Case, run: OnboardingRun, renames: RenameCall[]): string[] {
   if (run.agent === "answered" && (run.modelCalls ?? Infinity) > MAX_MODEL_CALLS) misses.push(`${run.modelCalls ?? "?"} model calls`);
   if (c.kind === "none") {
     if (result) misses.push(`kind ${result.kind} on a plain turn`);
-    if (run.steps.length > 0 && !c.squads) misses.push("a tool ran on a plain turn");
+    if (run.steps.length > 0 && !c.squads && !c.market) misses.push("a tool ran on a plain turn");
     if (watchTarget(result)) misses.push("Watch offered");
   } else if (result?.kind !== c.kind) {
     misses.push(`kind ${result?.kind ?? "none"}`);
@@ -379,9 +383,8 @@ function check(c: Case, run: OnboardingRun, renames: RenameCall[]): string[] {
     if (!devnetInspect) misses.push("no devnet inspect");
   }
   if (answer.trim().length < 5) misses.push("empty answer");
-  // No made-up numbers: a dollar figure needs a balance reading from this turn.
-  const readBalances = run.steps.some((s) => s.tool === "get_holdings" && s.status === "done" && s.dataSource === "coingecko");
-  if (answer.includes("$") && !readBalances) misses.push("$ figure without get_holdings");
+  // No made-up numbers: a dollar figure needs a CoinGecko reading (balances, prices, payments) from this turn.
+  if (answer.includes("$") && !usedCoinGecko(run.steps)) misses.push("$ figure without a CoinGecko reading");
   if (c.answerIs && answer !== c.answerIs) misses.push("answer is not the fixed sentence");
   if (c.renamed) {
     const { address, name } = c.renamed;
