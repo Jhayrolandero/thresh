@@ -35,6 +35,21 @@ describe("TreasuryRepository (in-process Postgres, real migration files)", () =>
     expect(row.createdAt).toBeInstanceOf(Date);
   });
 
+  it("linkVault turns a plain wallet row into the Squad's vault, keeps its label, and creates nothing", async () => {
+    await repo.watch({ address: WALLET, network: "mainnet", kind: "wallet", label: "Ops" });
+    expect(await repo.linkVault(WALLET, "mainnet", VAULT)).toBe(true);
+    expect(await repo.get(WALLET, "mainnet")).toMatchObject({ kind: "squads_vault", multisigAddress: VAULT, label: "Ops" });
+
+    expect(await repo.linkVault(WALLET, "devnet", VAULT)).toBe(false);
+    expect(await repo.get(WALLET, "devnet")).toBeNull();
+  });
+
+  it("linkVault leaves a row that is already a Squad vault or multisig alone", async () => {
+    await repo.watch({ address: WALLET, network: "mainnet", kind: "squads_multisig" });
+    expect(await repo.linkVault(WALLET, "mainnet", VAULT)).toBe(false);
+    expect(await repo.get(WALLET, "mainnet")).toMatchObject({ kind: "squads_multisig", multisigAddress: null });
+  });
+
   it("setLabel names one network's row only, and says when nothing is watched", async () => {
     await repo.watch({ address: WALLET, network: "mainnet", kind: "wallet", label: "Ops" });
     await repo.watch({ address: WALLET, network: "devnet", kind: "wallet", label: "Ops" });
@@ -61,6 +76,12 @@ describe("TreasuryRepository (in-process Postgres, real migration files)", () =>
     expect(second.multisigAddress).toBe(VAULT);
     expect(second.label).toBe("Ops"); // not wiped by a watch without a label
     expect(await repo.list()).toHaveLength(1);
+  });
+
+  it("a watch with a null multisig clears a stored link; leaving it out keeps it", async () => {
+    await repo.watch({ address: WALLET, network: "mainnet", kind: "squads_vault", multisigAddress: VAULT });
+    expect((await repo.watch({ address: WALLET, network: "mainnet", kind: "squads_vault" })).multisigAddress).toBe(VAULT);
+    expect(await repo.watch({ address: WALLET, network: "mainnet", kind: "wallet", multisigAddress: null })).toMatchObject({ kind: "wallet", multisigAddress: null });
   });
 
   it("the same address on mainnet and devnet is two rows", async () => {

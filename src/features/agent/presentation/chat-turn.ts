@@ -1,7 +1,10 @@
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
 
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
-import type { ChatVoteCard, OnboardUIMessage } from "./onboard-message";
+import type { SquadsOutcome } from "../domain/member-squads";
+import type { ChatAccess, ChatVoteCard, OnboardUIMessage } from "./onboard-message";
 
 export type TurnPhase = "running" | "done" | "error";
 
@@ -10,6 +13,8 @@ export type ChatTurnState = {
   id: string;
   /** The user's message, as written. */
   text: string;
+  /** The network of the Squad card this message came from; a retry sends it again. */
+  network?: SolanaNetwork;
   steps: OnboardStep[];
   /** The answer as streamed so far (the last text part). */
   streamed: string;
@@ -18,6 +23,10 @@ export type ChatTurnState = {
   rules: OnboardRules | null;
   /** Squads votes drafted (or found open) in this turn, shown as proposal cards. */
   votes?: ChatVoteCard[];
+  /** find_my_squads: the wallet's Squads as cards, or "connect a wallet first". */
+  squads?: SquadsOutcome;
+  /** Whether this visitor may watch what the turn found; no part means no. */
+  access?: ChatAccess;
   phase: TurnPhase;
   startedAt: number;
   finishedAt: number | null;

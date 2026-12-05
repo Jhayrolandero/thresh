@@ -23,7 +23,9 @@
     "e2e:names": "tsx scripts/e2e-names.ts",
     "e2e:telegram": "tsx --conditions=react-server scripts/e2e-telegram.ts",
     "e2e:alerts": "tsx --conditions=react-server scripts/e2e-alerts.ts",
-    "squads:draft-check": "tsx --conditions=react-server scripts/squads-draft-check.ts"
+    "squads:draft-check": "tsx --conditions=react-server scripts/squads-draft-check.ts",
+    "e2e:squad-setup": "tsx --conditions=react-server scripts/e2e-squad-setup.ts",
+    "e2e:login": "tsx --conditions=react-server scripts/e2e-login.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.113",
@@ -31,8 +33,13 @@
     "@ai-sdk/openai-compatible": "^3.0.98",
     "@base-ui/react": "^1.9.0",
     "@neondatabase/serverless": "^1.2.2",
+    "@solana-mobile/wallet-standard-mobile": "^0.7.1",
+    "@solana/wallet-standard-features": "^1.5.0",
     "@solana/web3.js": "^1.99.0",
     "@sqds/multisig": "^2.1.4",
+    "@wallet-standard/app": "^1.1.1",
+    "@wallet-standard/base": "^1.1.1",
+    "@wallet-standard/features": "^1.1.1",
     "ai": "^7.0.188",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

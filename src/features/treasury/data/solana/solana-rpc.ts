@@ -35,10 +35,18 @@ export type RpcTransaction = {
   instructions: RpcInstruction[];
 };
 
+/** One account getProgramAccounts returned: its address and the first ACCOUNT_DATA_SLICE bytes of its data. */
+export type RpcProgramAccount = { pubkey: string; data: Uint8Array };
+
+/** A getProgramAccounts filter: bytes (base58) at an offset of the account data. */
+export type RpcMemcmpFilter = { memcmp: { offset: number; bytes: string } };
+
 /** Every method takes an optional signal: aborting it cancels the request (and any 429 retry). */
 export type SolanaRpc = {
-  /** null when the account does not exist. */
+  /** null when the account does not exist. Data is the first ACCOUNT_DATA_SLICE bytes. */
   getAccountInfo(address: string, signal?: AbortSignal): Promise<RpcAccount | null>;
+  /** The same, with all of the account's data: for decoding a whole Squads member list, which can run past the slice. */
+  getFullAccountInfo(address: string, signal?: AbortSignal): Promise<RpcAccount | null>;
   getSignaturesForAddress(address: string, limit: number, signal?: AbortSignal): Promise<RpcSignature[]>;
   /** null when the RPC no longer has the transaction. */
   getTransaction(signature: string, signal?: AbortSignal): Promise<RpcTransaction | null>;
@@ -46,6 +54,8 @@ export type SolanaRpc = {
   getBalance(address: string, signal?: AbortSignal): Promise<number>;
   /** Token balances by mint, from both token programs; empty accounts are left out. */
   getTokenBalances(owner: string, signal?: AbortSignal): Promise<RpcTokenBalance[]>;
+  /** Accounts of a program that match every filter, with a data slice (see ACCOUNT_DATA_SLICE). */
+  getProgramAccounts(programId: string, filters: RpcMemcmpFilter[], signal?: AbortSignal): Promise<RpcProgramAccount[]>;
 };
 
 export const TOKEN_PROGRAM_IDS = [
@@ -94,6 +104,10 @@ const transactionResult = z
 
 const balanceResult = z.object({ value: z.number() });
 
+const programAccountsResult = z.array(
+  z.object({ pubkey: z.string(), account: z.object({ data: z.tuple([z.string(), z.literal("base64")]) }) }),
+);
+
 const tokenAccount = z.object({
   account: z.object({
     data: z.object({
@@ -119,18 +133,22 @@ export function createSolanaRpc(options: SolanaRpcOptions): SolanaRpc {
   const call = <S extends z.ZodType>(method: string, params: unknown[], schema: S, signal?: AbortSignal) =>
     request(options, { method, params, signal }, schema);
 
+  async function accountInfo(address: string, slice: { offset: number; length: number } | null, signal?: AbortSignal): Promise<RpcAccount | null> {
+    const config = { encoding: "base64", commitment: "confirmed", ...(slice ? { dataSlice: slice } : {}) };
+    const result = await call("getAccountInfo", [address, config], accountInfoResult, signal);
+    const value = result.value;
+    if (!value) return null;
+    const data = Uint8Array.from(Buffer.from(value.data[0], "base64"));
+    return { owner: value.owner, executable: value.executable, lamports: value.lamports, space: value.space ?? data.length, data };
+  }
+
   return {
-    async getAccountInfo(address, signal) {
-      const result = await call(
-        "getAccountInfo",
-        [address, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: ACCOUNT_DATA_SLICE } }],
-        accountInfoResult,
-        signal,
-      );
-      const value = result.value;
-      if (!value) return null;
-      const data = Uint8Array.from(Buffer.from(value.data[0], "base64"));
-      return { owner: value.owner, executable: value.executable, lamports: value.lamports, space: value.space ?? data.length, data };
+    getAccountInfo(address, signal) {
+      return accountInfo(address, { offset: 0, length: ACCOUNT_DATA_SLICE }, signal);
+    },
+
+    getFullAccountInfo(address, signal) {
+      return accountInfo(address, null, signal);
     },
 
     async getSignaturesForAddress(address, limit, signal) {
@@ -172,6 +190,16 @@ export function createSolanaRpc(options: SolanaRpcOptions): SolanaRpc {
         }
       }
       return [...totals.values()].filter((t) => t.amountRaw !== "0");
+    },
+
+    async getProgramAccounts(programId, filters, signal) {
+      const result = await call(
+        "getProgramAccounts",
+        [programId, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: ACCOUNT_DATA_SLICE }, filters }],
+        programAccountsResult,
+        signal,
+      );
+      return result.map((a) => ({ pubkey: a.pubkey, data: Uint8Array.from(Buffer.from(a.account.data[0], "base64")) }));
     },
   };
 }

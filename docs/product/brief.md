@@ -11,21 +11,32 @@ Small groups (DAOs, studios, grant committees) keep shared money in a Squads mul
 An AI agent that watches one Squads treasury, explains what changed using CoinGecko data, and drafts fixes that members vote on in Squads. The agent never moves money. (user, 2026-12-03)
 
 ## MVP scope (user, 2026-12-04)
-1. **Watch a treasury.** Paste a treasury address (no wallet connection). The agent reads balances from CoinGecko and suggests starter rules.
+1. **Watch a treasury.** Paste a treasury address. Anyone can watch, logged in or not (user, 2026-12-05). The agent reads balances from CoinGecko and suggests starter rules. Adding them needs a member wallet (see "Wallet login and edit rights").
 2. **Explain payments out.** Each new payment out gets a short explanation: what, how much, to whom, and whether that address was paid before.
 3. **Price moves + news.** A big move in a held coin is explained with CoinGecko price data and CoinGecko news.
 4. **Rule breaks + draft fix.** When a rule breaks, the agent drafts a Squads proposal on devnet for members to vote on. The vote happens in Squads. On mainnet too, where Thresh is a propose-only member of the Squad: the vote is a Jupiter swap inside the vault (user, 2026-12-04; see "Mainnet votes").
 5. **Telegram: alerts + chat.** A treasury is linked to a Telegram group. The bot posts the alerts above and answers members' questions in the group.
 
 ## Not in the MVP
-- Connect wallet (user, 2026-12-04).
+- ~~Connect wallet (user, 2026-12-04).~~ Replaced (user, 2026-12-04, wallet-login brief): Connect Wallet and Sign In With Solana are in scope; see "Wallet login and edit rights".
 - Learning monthly spending (capability 2) and watching big holders (capability 5) (user, 2026-12-04). So the dashboard drops the runway tile, the big-holders tile, the BONK-holders rule and holder timeline items (user, 2026-12-04).
 - Payments from chat, sub-vaults, member/threshold guard, time locks (our choice: later).
 - ~~Real swaps or any mainnet transaction (user, 2026-12-04).~~ Replaced the same day (user, 2026-12-04): Thresh drafts mainnet votes, and the vote is a swap inside the vault. Still out: anything that moves money out of the vault (send, pay, bridge, withdraw), and Thresh approving or executing a vote (user, 2026-12-04).
 
 ## Screens (design source: high-fidelity boards on the canvas, user 2026-12-04)
 Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
-- **Log in** (HF Log in): not built while local (user, 2026-12-04); Telegram login when deployed.
+- **Log in** (HF Log in): ~~not built while local (user, 2026-12-04); Telegram login when deployed.~~ Replaced by the Connect-wallet artboard (user, 2026-12-04, wallet-login brief).
+
+## Wallet login and edit rights
+- Login: one Connect Wallet button lists every installed Solana wallet (Wallet Standard), then Sign In With Solana sets a signed httpOnly session cookie for 7 days. No money moves (user, 2026-12-04).
+- The login is protected against cross-site requests: the Origin must be this site, the sign-in post must be JSON, and the signed nonce must match a short-lived httpOnly nonce cookie set for the browser that asked for it (Codex review, 2026-12-05).
+- Watching is open to anyone, logged in or not: the onboarding Watch button, the public treasury cards (Jito, Pyth), and viewing the dashboard, rules and alerts (user, 2026-12-05; replaces "changing anything (watch, ...)" in the 2026-12-04 edit-rights decision).
+- Changing anything else needs a member wallet: add, pause or delete a rule, rename, draft a vote, link or unlink Telegram. Checked on chain at the time of the change, cached 5 minutes (user, 2026-12-04).
+- A pasted Squads vault is traced back to its multisig, so that Squad's members can edit it (user, 2026-12-05). The link is saved only after a check: the vault must derive from the multisig (vault index 0 to 3) and the multisig must be a real Squads account on chain (Codex review, 2026-12-05). Where the multisig comes from: the agent's own reading of the address, the stored link, the known multisigs of the public treasuries (Jito, Pyth) (**to confirm**), or the vault's recent Squads transactions (**to confirm**).
+- A plain wallet treasury has no multisig link and stays editable by that wallet only (user, 2026-12-05).
+- Rules ticked at watch time count as a change: a visitor who isn't a member watches with no rules and sees "Anyone can watch. Log in with a member wallet to add rules." (**to confirm**).
+- If a vault has no Squads transactions and no known multisig, it can't be traced: it is watched as a plain address and nobody can edit it until the link is found (**to confirm**).
+- Find my Squads reads each matching Squad account in full before it decodes the member list, so large Squads are not cut off (Codex review, 2026-12-05).
 - **Main page, first visit** (HF Main page): paste an address; public treasury examples (Jito, Pyth) with recorded values labelled with their date.
 - **Agent sets itself up** (HF Agent sets itself up): steps shown as they run, one-line summary, rule cards to tick, start watching.
 - **Dashboard** (HF Dashboard): A2 Bento analytics + rules strip + "What the agent noticed" timeline (user, 2026-12-04).

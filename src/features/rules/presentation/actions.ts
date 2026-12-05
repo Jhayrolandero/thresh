@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { watchHref } from "@/features/agent/domain/onboarding";
+import { checkEditRights, resolveWatchOwner } from "@/features/auth/application/server-auth";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 import { WATCHABLE_KINDS } from "@/features/treasury/domain/watched-treasury";
@@ -33,14 +34,25 @@ function refreshPages() {
   revalidatePath("/", "layout");
 }
 
-/** "Start watching with N rules": save the treasury and the ticked rules, then go to its page. */
+/**
+ * "Watch this treasury" / "Start watching with N rules": save the treasury and the ticked rules, then
+ * go to its page. Watching is open to anyone (user, 2026-12-05); adding rules is a change, so rules
+ * need a member wallet. The page's kind and multisig are only a claim: the server saves the treasury
+ * as a Squads vault only when that link holds on chain (resolveWatchOwner).
+ */
 export async function startWatchingAction(input: unknown): Promise<ActionResult<{ href: string }>> {
   const parsed = target
     .extend({ kind: z.enum(WATCHABLE_KINDS), multisigAddress: address.nullable(), rules: z.array(ruleInput).max(10) })
     .safeParse(input);
   if (!parsed.success) return { ok: false, error: "That treasury or one of its rules is not valid." };
+  const claim = parsed.data.kind === "squads_vault" ? parsed.data.multisigAddress : null;
+  const owner = await resolveWatchOwner(parsed.data, claim);
+  if (parsed.data.rules.length > 0) {
+    const allowed = await checkEditRights(parsed.data, owner);
+    if (!allowed.ok) return allowed;
+  }
   try {
-    await startWatching(ruleRepositories(), parsed.data);
+    await startWatching(ruleRepositories(), { ...parsed.data, ...owner });
   } catch (error) {
     return failure(error, SAVE_FAILED);
   }
@@ -52,6 +64,8 @@ export async function startWatchingAction(input: unknown): Promise<ActionResult<
 export async function compileRuleAction(input: unknown): Promise<ActionResult<CompileResult>> {
   const parsed = target.extend({ text: ruleText }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "Describe the rule in a few words (up to 500 characters)." };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     return { ok: true, data: await compileRuleFor(parsed.data, parsed.data.text) };
   } catch {
@@ -63,6 +77,8 @@ export async function compileRuleAction(input: unknown): Promise<ActionResult<Co
 export async function addRuleAction(input: unknown): Promise<ActionResult<null>> {
   const parsed = target.extend({ text: ruleText, check: z.unknown() }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "That rule is not valid." };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     await addRule(ruleRepositories(), parsed.data, { text: parsed.data.text, check: parsed.data.check, addedBy: "you" });
   } catch (error) {
@@ -75,6 +91,8 @@ export async function addRuleAction(input: unknown): Promise<ActionResult<null>>
 export async function setRuleEnabledAction(input: unknown): Promise<ActionResult<null>> {
   const parsed = target.extend({ id: z.uuid(), enabled: z.boolean() }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "That rule is not valid." };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     await setRuleEnabled(ruleRepositories(), parsed.data, parsed.data.id, parsed.data.enabled);
   } catch (error) {
@@ -87,6 +105,8 @@ export async function setRuleEnabledAction(input: unknown): Promise<ActionResult
 export async function deleteRuleAction(input: unknown): Promise<ActionResult<null>> {
   const parsed = target.extend({ id: z.uuid() }).safeParse(input);
   if (!parsed.success) return { ok: false, error: "That rule is not valid." };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     await deleteRule(ruleRepositories(), parsed.data, parsed.data.id);
   } catch (error) {

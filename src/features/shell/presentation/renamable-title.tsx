@@ -118,7 +118,7 @@ export function RenamableTitle({ address, network, label }: { address: string; n
   );
 }
 
-/** Shown for a treasury that is not watched yet: nothing to rename. */
-export function UnwatchedTitle() {
-  return <h1 className={TITLE}>Unnamed treasury</h1>;
+/** A name that can't be edited here: a treasury not watched yet, or a visitor who isn't a member of its Squad. */
+export function StaticTitle({ children }: { children: string }) {
+  return <h1 className={TITLE}>{children}</h1>;
 }

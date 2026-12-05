@@ -11,6 +11,7 @@ import { fakeRpc } from "../../treasury/data/solana/fake-rpc";
 import { failingModel, scriptedModel } from "../application/scripted-model";
 
 const PYTH_MULTISIG = "F2iVtu542e6BxB2eu224d2jyQ3CCG9zTZvkzMokfDdeW";
+const MEMBER = "EtY4VmhXo66kgqJm9fRtEca1aPxGgiTpCjP2CY4ciz8F";
 
 function deps(): OnboardingDeps {
   const rpc = (files: string[]) => createSolanaRpc({ url: "https://rpc.test", fetch: fakeRpc(files).fetch });
@@ -27,6 +28,7 @@ async function send(
   handler: (request: Request) => Promise<Response>,
   text: string,
   earlier: OnboardUIMessage[] = [],
+  body?: { network: "mainnet" | "devnet" },
 ): Promise<OnboardUIMessage> {
   const transport = new DefaultChatTransport<OnboardUIMessage>({
     api: "/api/onboard",
@@ -38,6 +40,7 @@ async function send(
     messageId: undefined,
     abortSignal: undefined,
     messages: [...earlier, { id: "u-latest", role: "user", parts: [{ type: "text", text }] }],
+    ...(body ? { body } : {}),
   });
   let last: OnboardUIMessage | undefined;
   for await (const message of readUIMessageStream<OnboardUIMessage>({ stream })) last = message;
@@ -45,6 +48,32 @@ async function send(
 }
 
 describe("onboard route handler", () => {
+  it("a Squad card's network travels with the message: a Squad on both networks is checked on the picked one", async () => {
+    const both = () => {
+      const rpc = () => createSolanaRpc({ url: "https://rpc.test", fetch: fakeRpc(["account-pyth-multisig"]).fetch });
+      return { rpc: { mainnet: rpc(), devnet: rpc() }, getHoldings: async () => { throw new Error("no CoinGecko in this test"); } } satisfies OnboardingDeps;
+    };
+    const handler = createOnboardHandler({ deps: both, model: () => failingModel() });
+    const picked = await send(handler, PYTH_MULTISIG, [], { network: "devnet" });
+    const outcome = picked.parts.find((p) => p.type === "data-outcome");
+    expect(outcome?.type === "data-outcome" && outcome.data.result).toMatchObject({ kind: "squads_multisig", network: "devnet" });
+
+    const typed = await send(handler, PYTH_MULTISIG);
+    const typedOutcome = typed.parts.find((p) => p.type === "data-outcome");
+    expect(typedOutcome?.type === "data-outcome" && typedOutcome.data.result).toMatchObject({ network: "mainnet" });
+  });
+
+  it("an unknown network in the body is refused", async () => {
+    const handler = createOnboardHandler({ deps, model: () => failingModel() });
+    const response = await handler(
+      new Request("http://localhost/api/onboard", {
+        method: "POST",
+        body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: PYTH_MULTISIG }] }], network: "testnet" }),
+      }),
+    );
+    expect(response.status).toBe(400);
+  });
+
   it("streams one reconciled step part per tool call, then the outcome", async () => {
     const model = scriptedModel([
       [{ tool: "extract_candidates", input: {} }],
@@ -160,5 +189,63 @@ describe("onboard route handler", () => {
     const handler = createOnboardHandler({ deps, model: () => failingModel() });
     const response = await handler(new Request("http://localhost/api/onboard", { method: "POST", body: "{}" }));
     expect(response.status).toBe(400);
+  });
+
+  it("anyone may watch; whether this visitor may add rules, and the Squad it links to, come from the access check", async () => {
+    const asked: [string | null, string | null][] = [];
+    const model = () =>
+      scriptedModel([
+        [{ tool: "extract_candidates", input: {} }],
+        [{ tool: "inspect_solana_account", input: { address: PYTH_MULTISIG, network: "mainnet" } }],
+        "A Squads multisig, 6 of 8.",
+      ]);
+    const handler = (wallet: string | null) =>
+      createOnboardHandler({
+        deps,
+        model,
+        wallet: () => wallet,
+        access: async (w, watch, claim) => {
+          asked.push([w, claim]);
+          expect(watch).toEqual({ address: "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2", network: "mainnet" });
+          return { canAddRules: w === MEMBER, multisigAddress: claim };
+        },
+      });
+    const access = (message: OnboardUIMessage) => message.parts.find((p) => p.type === "data-access");
+
+    const member = await send(handler(MEMBER), PYTH_MULTISIG);
+    expect(access(member)).toMatchObject({ data: { canWatch: true, canAddRules: true, loggedIn: true, multisigAddress: PYTH_MULTISIG } });
+    const stranger = await send(handler(null), PYTH_MULTISIG);
+    expect(access(stranger)).toMatchObject({ data: { canWatch: true, canAddRules: false, loggedIn: false, multisigAddress: PYTH_MULTISIG } });
+    expect(asked).toEqual([
+      [MEMBER, PYTH_MULTISIG],
+      [null, PYTH_MULTISIG],
+    ]);
+  });
+
+  it("no access check wired: Watch for everyone, rules for nobody", async () => {
+    const model = scriptedModel([
+      [{ tool: "extract_candidates", input: {} }],
+      [{ tool: "inspect_solana_account", input: { address: PYTH_MULTISIG, network: "mainnet" } }],
+      "A Squads multisig, 6 of 8.",
+    ]);
+    const message = await send(createOnboardHandler({ deps, model: () => model }), PYTH_MULTISIG);
+    expect(message.parts.find((p) => p.type === "data-access")).toMatchObject({ data: { canWatch: true, canAddRules: false, loggedIn: false } });
+  });
+
+  it("find my Squads: the data-squads part carries what the search found, for the logged-in wallet only", async () => {
+    const seen: (string | null)[] = [];
+    const squadsDeps = (wallet: string | null): OnboardingDeps => {
+      seen.push(wallet);
+      return {
+        ...deps(),
+        wallet,
+        squads: { search: async () => ({ squads: [], complete: true }), watched: async () => [] },
+      };
+    };
+    const model = scriptedModel([[{ tool: "find_my_squads", input: {} }]]);
+    const message = await send(createOnboardHandler({ deps: squadsDeps, model: () => model, wallet: () => MEMBER }), "find my squads");
+    expect(seen).toEqual([MEMBER]);
+    expect(message.parts.find((p) => p.type === "data-squads")).toMatchObject({ data: { status: "found", wallet: MEMBER, complete: true, squads: [] } });
+    expect(message.parts.find((p) => p.type === "data-access")).toBeUndefined();
   });
 });

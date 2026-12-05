@@ -5,6 +5,7 @@ import type { VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
 
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
+import type { SquadsOutcome } from "../domain/member-squads";
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 
 /**
@@ -20,7 +21,18 @@ export type OnboardDataParts = {
   votes: ChatVoteCard[];
   /** Treasuries renamed this turn: the page refreshes its sidebar and header. */
   renamed: { label: string; networks: SolanaNetwork[] }[];
+  /** find_my_squads: the logged-in wallet's Squads as cards, or "connect a wallet first". */
+  squads: SquadsOutcome;
+  /** Whether this visitor may watch the treasury the turn found (a member of its Squad, or the wallet itself). */
+  access: ChatAccess;
 };
+
+/**
+ * What this visitor may do with what the turn found. Watching is open to anyone (user, 2026-12-05);
+ * adding the suggested rules needs a member wallet. multisigAddress: the Squad the treasury links to
+ * (checked on chain), sent back with Watch so it is saved as that Squad's vault.
+ */
+export type ChatAccess = { canWatch: boolean; canAddRules: boolean; loggedIn: boolean; multisigAddress: string | null };
 
 export type ChatVoteCard = { status: "drafted" | "already_open"; draft: VoteDraft };
 

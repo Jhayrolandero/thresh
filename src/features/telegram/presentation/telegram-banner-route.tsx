@@ -5,6 +5,10 @@ import { connection } from "next/server";
 import { parseNetwork } from "@/features/treasury/domain/network";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 
+import { editAccess, readServerSession } from "@/features/auth/application/server-auth";
+import { createServerDb } from "@/features/treasury/data/db/server-db";
+import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
+
 import { getServerLinkState } from "../application/server-telegram";
 import { readBotUsername } from "../data/telegram-env";
 import { LinkBanner } from "./link-banner";
@@ -40,10 +44,15 @@ export async function TelegramBannerRoute({
       </Message>
     );
   }
+  // Linking or unlinking a group is a change: a member of the treasury's Squad only.
+  const session = await readServerSession();
+  const treasury = await new TreasuryRepository(createServerDb()).get(address, network).catch(() => null);
+  const rights = treasury ? await editAccess(session?.wallet ?? null, treasury) : { canEdit: false, checkFailed: false };
+  const access = { ...rights, loggedIn: session !== null };
   if (state.status === "linked") {
-    return <LinkedBanner address={address} network={network} chatTitle={state.chatTitle} botUsername={readBotUsername()} />;
+    return <LinkedBanner address={address} network={network} chatTitle={state.chatTitle} botUsername={readBotUsername()} {...access} />;
   }
-  return <LinkBanner address={address} network={network} />;
+  return <LinkBanner address={address} network={network} {...access} />;
 }
 
 function Message({ state, children }: { state: string; children: React.ReactNode }) {

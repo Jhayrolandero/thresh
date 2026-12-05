@@ -57,6 +57,13 @@
       "when": 1796399541625,
       "tag": "0007_telegram_actions",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796402384170,
+      "tag": "0008_login_nonces",
+      "breakpoints": true
     }
   ]
 }

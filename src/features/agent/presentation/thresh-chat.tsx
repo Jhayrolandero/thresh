@@ -2,7 +2,10 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { shortenAddress } from "@/features/treasury/domain/solana-address";
+
 import { MAX_CHAT_TEXT } from "../domain/chat-history";
+import type { SquadPick } from "../domain/member-squads";
 import { ChatComposer } from "./chat-composer";
 import { PublicTreasuryCards } from "./public-treasury-cards";
 import { QuickPromptChips } from "./quick-prompt-chips";
@@ -14,7 +17,9 @@ import { useThreshChat } from "./use-thresh-chat";
  * treasuries, chips), then the conversation with Thresh with the composer
  * pinned under it. Any text can be sent; Thresh works out what it is.
  */
-export function ThreshChat({ hero, initialDraft }: { hero: ReactNode; initialDraft?: string }) {
+export type ChatAccount = { wallet: string; walletName: string | null };
+
+export function ThreshChat({ hero, initialDraft, account = null }: { hero: ReactNode; initialDraft?: string; account?: ChatAccount | null }) {
   const chat = useThreshChat();
   const [draft, setDraft] = useState(initialDraft?.slice(0, MAX_CHAT_TEXT) ?? "");
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -22,6 +27,11 @@ export function ThreshChat({ hero, initialDraft }: { hero: ReactNode; initialDra
 
   const send = (text: string) => {
     chat.send(text);
+    setDraft("");
+  };
+  /** "Check this Squad": the address as the message, the card's network beside it so onboarding starts there. */
+  const checkSquad = (squad: SquadPick) => {
+    chat.send(squad.multisig, squad.network);
     setDraft("");
   };
   // Keeps the newest words in view while the answer streams in.
@@ -64,6 +74,7 @@ export function ThreshChat({ hero, initialDraft }: { hero: ReactNode; initialDra
 
   return (
     <div className="mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-5 px-6 py-10">
+      {account && <SignedInPill account={account} />}
       {chat.turns.map((turn, index) => (
         <ThreshTurn
           key={turn.id}
@@ -74,11 +85,22 @@ export function ThreshChat({ hero, initialDraft }: { hero: ReactNode; initialDra
             focusComposer();
           }}
           onCheckAnother={focusComposer}
+          onCheckSquad={checkSquad}
         />
       ))}
       <div className="flex-1" />
       <ChatComposer value={draft} onChange={setDraft} onSend={send} sending={chat.running} textareaRef={composerRef} placeholder={placeholder} autoFocus />
       <div ref={endRef} className="scroll-mb-8" />
+    </div>
+  );
+}
+
+/** Main-squads' "Signed in with [wallet] · [address]" above the conversation. */
+function SignedInPill({ account }: { account: ChatAccount }) {
+  return (
+    <div className="inline-flex h-[26px] items-center gap-2 self-center border border-border px-2.5 font-mono text-[11.5px] text-muted-foreground" data-signed-in="">
+      <span className="size-1.5 rounded-full bg-foreground" aria-hidden />
+      {account.walletName ? `Signed in with ${account.walletName} · ${shortenAddress(account.wallet)}` : `Signed in · ${shortenAddress(account.wallet)}`}
     </div>
   );
 }

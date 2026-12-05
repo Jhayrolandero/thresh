@@ -1,12 +1,10 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { PlusIcon } from "lucide-react";
 import { connection } from "next/server";
 
 import { watchHref } from "@/features/agent/domain/onboarding";
+import { AccountSlot, AccountSlotFallback } from "@/features/auth/presentation/account-slot";
 import { listWatchedTreasuries } from "@/features/rules/application/server-rules";
-import { cn } from "@/lib/utils";
-import { buttonVariants } from "@/components/ui/button";
 
 import { LogoMark } from "./logo-mark";
 import { TreasurySearch } from "./treasury-search";
@@ -24,7 +22,7 @@ async function WatchedSearch() {
   return <TreasurySearch treasuries={treasuries} />;
 }
 
-/** The 48px top bar: logo, search, New treasury. */
+/** The 48px top bar: logo, search, then Connect wallet, or the logged-in wallet and New treasury. */
 export function TopBar() {
   return (
     <header className="flex h-12 shrink-0 items-center gap-6 border-b border-border bg-background px-4">
@@ -37,10 +35,9 @@ export function TopBar() {
           <WatchedSearch />
         </Suspense>
       </div>
-      <Link href="/" className={cn(buttonVariants({ variant: "secondary" }), "h-8 gap-1.5 px-3 text-[13px]")}>
-        <PlusIcon className="size-3.5" strokeWidth={1.75} />
-        New treasury
-      </Link>
+      <Suspense fallback={<AccountSlotFallback />}>
+        <AccountSlot />
+      </Suspense>
     </header>
   );
 }

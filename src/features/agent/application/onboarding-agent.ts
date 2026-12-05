@@ -1,11 +1,14 @@
-import { isStepCount, streamText, type LanguageModel } from "ai";
+import { hasToolCall, isStepCount, streamText, type LanguageModel } from "ai";
 
 import type { CompileResult } from "@/features/rules/application/compile-rule";
+
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 import type { ChatTurn } from "../domain/chat-history";
 import type { ProposedAction } from "../domain/proposed-action";
 import type { OnboardOutcome, OnboardStep } from "../domain/onboarding";
 import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, PINNED_KINDS, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
+import { asksForOwnSquads, squadsReply, type SquadsOutcome } from "../domain/member-squads";
 import { groupInstructions, onboardingInstructions, type GroupScope, type PromptMode } from "./onboarding-prompt";
 import { createOnboardingSession, type ChatRename, type ChatVote, type OnboardingDeps, type OnboardingSession } from "./onboarding-session";
 import { createOnboardingTools } from "./onboarding-tools";
@@ -52,6 +55,11 @@ export type RunOnboardingInput = {
   checksTimeoutMs?: number;
   totalTimeoutMs?: number;
   maxSteps?: number;
+  /**
+   * The network a Squad card was picked on. The latest message's addresses are checked there only
+   * (never the other network), so onboarding starts on the picked card's network.
+   */
+  network?: SolanaNetwork;
   /** The caller going away (e.g. the request's signal): stops the model, the tools and their network calls. */
   abortSignal?: AbortSignal;
 };
@@ -70,6 +78,10 @@ export type OnboardingRun = OnboardOutcome & {
   changeRequested?: boolean;
   /** Model calls (LLM round trips) when the model answered; the eval keeps this at 3 or fewer. */
   modelCalls?: number;
+  /** What find_my_squads found this turn (or that nobody is logged in), for the cards. */
+  squads?: SquadsOutcome;
+  /** For a wallet result: the multisig its Squads activity traced it to as a vault (a claim, checked again before it is saved). */
+  vaultLink?: string;
 };
 
 /**
@@ -95,7 +107,10 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     // A group chat never reads addresses from the message; its words only ground a rule's numbers.
     const texts = input.treasury ? { latest: "", earlier: [input.treasury.address], groundedIn: input.text } : { latest: input.text, earlier };
     const proposing = input.treasury && input.propose ? input.treasury : undefined;
-    const session = createOnboardingSession(texts, depsFor(input, proposing !== undefined), input.onStep, run.signal, proposing);
+    const session = createOnboardingSession(texts, depsFor(input, proposing !== undefined), input.onStep, run.signal, proposing, {
+      callerSignal: input.abortSignal,
+      network: input.network,
+    });
 
     let modelLine: string | null = null;
     let modelCalls: number | undefined;
@@ -116,12 +131,20 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     }
 
     const agent = offline ? "offline" : "answered";
+    // The model is gone but the user asked for their own Squads: the checks look them up anyway.
+    if (offline && session.canFindSquads && !input.treasury && asksForOwnSquads(input.text)) session.findMySquads("checks");
+    // The Squads search runs on its own deadline (the public RPC is slow), not the run's.
+    const squads = await session.squadsOutcome();
     const steps = session.steps();
     const ruleProposals = session.proposals();
     const votes = session.votes();
     const renamed = session.renamed();
     const actions = session.actions();
     const changeRequested = session.changeRequested();
+    if (squads) {
+      // The answer is decided by what the search found, never by the model's wording.
+      return { result: null, agent, reply: squadsReply(squads), squads, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
+    }
     if (session.candidates.length === 0 && steps.length === 0) {
       // A plain question: no tool ran, so there is no kind, only the answer.
       return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
@@ -133,7 +156,8 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     // Kinds with a decided sentence (nothing here, Thresh's own wallet) never use the model's wording.
     const checksAddedEvidence = steps.some((step) => step.by === "checks");
     const summary = (!offline && !checksAddedEvidence && !PINNED_KINDS.has(classification.kind) && modelLine) || summarizeResult(classification);
-    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
+    const vaultLink = classification.kind === "wallet" && classification.address ? session.vaultLinkOf(classification.address) : null;
+    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(vaultLink ? { vaultLink } : {}) };
   } finally {
     clearTimeout(totalTimer);
     unlink();
@@ -152,7 +176,8 @@ function depsFor(input: RunOnboardingInput, proposing: boolean): OnboardingDeps 
   if (!input.treasury) return input.deps;
   const listRules = input.deps.votes?.listRules;
   const votes = proposing && listRules ? { listRules, draft: () => Promise.reject(new Error("a group chat only proposes votes")) } : undefined;
-  return { ...input.deps, votes, rename: undefined };
+  // A group chat has no logged-in wallet and no "my Squads".
+  return { ...input.deps, votes, rename: undefined, squads: undefined, wallet: null };
 }
 
 /** The tools for the one "check" turn: the model calls them together, in parallel, for a candidate. */
@@ -166,6 +191,8 @@ const LIST_RULES_TOOL = "list_rules";
 const DRAFT_VOTE_TOOL = "draft_vote";
 /** A group chat's other proposal tool: pause, resume or delete a rule list_rules returned. */
 const CHANGE_RULE_TOOL = "change_rule";
+/** The logged-in wallet's Squads: the page shows the result, so the model stops after calling it. */
+const FIND_SQUADS_TOOL = "find_my_squads";
 /** Model calls spent finding and checking an address before the answer. */
 const FORCED_STEPS = 2;
 
@@ -181,14 +208,18 @@ async function askModel(
   const renameTools: (typeof RENAME_TOOL)[] = session.canRename ? [RENAME_TOOL] : [];
   const compileTools: (typeof RULE_TOOL)[] = session.proposing ? [RULE_TOOL] : [];
   const changeTools: (typeof CHANGE_RULE_TOOL)[] = session.proposing ? [CHANGE_RULE_TOOL] : [];
+  const squadsTools: (typeof FIND_SQUADS_TOOL)[] = session.canFindSquads ? [FIND_SQUADS_TOOL] : [];
   const mode: PromptMode = forced > 0 ? "address" : session.hasAddresses ? "follow_up" : "chat";
   const result = streamText({
     model: input.model(),
-    instructions: input.treasury ? groupInstructions(input.treasury, { propose: input.propose }) : onboardingInstructions(mode, { votes: session.canDraftVotes, rename: session.canRename }),
+    instructions: input.treasury
+      ? groupInstructions(input.treasury, { propose: input.propose })
+      : onboardingInstructions(mode, { votes: session.canDraftVotes, rename: session.canRename, squads: session.canFindSquads }),
     // The user's text goes here only, never into the instructions.
     messages: [...(input.history ?? []).map((turn) => ({ role: turn.role, content: turn.text })), { role: "user" as const, content: input.text }],
-    tools: session.hasAddresses ? createOnboardingTools(session) : undefined,
-    stopWhen: isStepCount(input.maxSteps ?? ONBOARDING_MAX_STEPS),
+    // No address anywhere: the only active tool is find_my_squads (when wired); see prepareStep.
+    tools: session.hasAddresses || session.canFindSquads ? createOnboardingTools(session) : undefined,
+    stopWhen: [isStepCount(input.maxSteps ?? ONBOARDING_MAX_STEPS), hasToolCall(FIND_SQUADS_TOOL)],
     prepareStep: ({ stepNumber }) => {
       if (forced > 0) {
         // Turn 1 finds the candidates; turn 2 must check one (all three tools at once); turn 3 answers.
@@ -196,11 +227,11 @@ async function askModel(
         if (stepNumber === 1) return { toolChoice: "required", activeTools: [...CHECK_TOOLS, RULE_TOOL, ...renameTools] };
         return undefined;
       }
-      if (!session.hasAddresses) return undefined;
+      if (!session.hasAddresses) return { activeTools: squadsTools };
       // A follow-up about an address from earlier: one optional round of checks (or its rules), then the
       // answer; after list_rules, one optional draft_vote before the answer.
       // A proposing group chat may also compile a rule in its first call, and act on a listed rule in its second.
-      if (stepNumber === 0) return { activeTools: [...CHECK_TOOLS, ...listTools, ...renameTools, ...compileTools] };
+      if (stepNumber === 0) return { activeTools: [...CHECK_TOOLS, ...listTools, ...renameTools, ...compileTools, ...squadsTools] };
       if (stepNumber === 1 && session.hasListedRules()) return { activeTools: [DRAFT_VOTE_TOOL, ...changeTools] };
       return { toolChoice: "none" };
     },

@@ -46,7 +46,7 @@ Slug: treasury-steward · Parent issue: none yet · Size: light · Stage: 2
   - To confirm: whether serving a public app from a personal ChatGPT subscription is allowed by OpenAI's terms (assumed not; fine for local dev and recording the demo).
 
 ## MVP scope (user, 2026-12-04)
-- No connect wallet: paste a treasury address to watch.
+- ~~No connect wallet: paste a treasury address to watch.~~ Replaced: Connect Wallet + Sign In With Solana (user, 2026-12-04, wallet-login brief). Watching stays open to anyone (user, 2026-12-05).
 - Telegram bot: alerts + chat in a linked group; votes stay in Squads.
 - MVP: watch a treasury, explain payments out, price moves + news, rule breaks + draft fix. Not in MVP: learning monthly spending, watching big holders.
 - Local only for now.
@@ -63,7 +63,8 @@ Slug: treasury-steward · Parent issue: none yet · Size: light · Stage: 2
 
 ## Build decisions (user, 2026-12-04)
 - Dashboard keeps MVP scope: no runway tile, no big-holders tile, no holder alerts for now.
-- No login while local; HF login screen waits for deploy.
+- ~~No login while local; HF login screen waits for deploy.~~ Replaced by wallet login (user, 2026-12-04, wallet-login brief).
+- Edit rights (user, 2026-12-05): watching and viewing are open to anyone; rule changes, rename, votes and Telegram link/unlink need a member wallet. A pasted vault is traced to its Squad. Details in brief.md, "Wallet login and edit rights".
 - Git: branch + commit per ticket, push to Jhayrolandero/treasury-steward, issues + PRs on the board.
 - Judges: demo video + setup guide; no CoinGecko-only mode. (Superseded below: the listing also asks for a live link and a public repo.)
 

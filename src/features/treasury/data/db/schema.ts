@@ -100,6 +100,22 @@ export const telegramActions = pgTable(
   (t) => [index("telegram_actions_treasury_id_idx").on(t.treasuryId)],
 );
 
+/**
+ * A one-use sign-in nonce (auth feature). The wallet signs the message built from it, its issued-at
+ * time and the domain it was issued for; verifying claims it with one UPDATE (used_at), before expires_at.
+ */
+export const loginNonces = pgTable(
+  "login_nonces",
+  {
+    nonce: text("nonce").primaryKey(),
+    domain: text("domain").notNull(),
+    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (t) => [index("login_nonces_expires_at_idx").on(t.expiresAt)],
+);
+
 export const SQUAD_DRAFT_STATUSES = ["pending", "submitted", "failed"] as const;
 
 /**

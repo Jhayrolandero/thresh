@@ -9,7 +9,7 @@ import { useTreasuryStatus } from "@/features/treasury/presentation/use-treasury
 
 import { CopyAddressButton } from "./copy-address-button";
 import { initialsOf } from "./initials";
-import { RenamableTitle, UnwatchedTitle } from "./renamable-title";
+import { RenamableTitle, StaticTitle } from "./renamable-title";
 import { useNow } from "./use-now-seconds";
 
 const TAG = "inline-flex h-5 items-center gap-1 border border-line-2 px-1.5 font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase";
@@ -26,7 +26,16 @@ function ago(seconds: number): string {
  * Picks the name for the page's ?network= (layouts do not get search params). The Squads proof takes
  * several RPC calls, so it is asked for after the page loads; Read-only shows at once.
  */
-export function TreasuryIdentity({ address, labels }: { address: string; labels: Partial<Record<SolanaNetwork, string>> }) {
+export function TreasuryIdentity({
+  address,
+  labels,
+  editable = {},
+}: {
+  address: string;
+  labels: Partial<Record<SolanaNetwork, string>>;
+  /** Networks where this visitor may rename the treasury (a member of its Squad). */
+  editable?: Partial<Record<SolanaNetwork, boolean>>;
+}) {
   const network = parseNetwork(useSearchParams().get("network") ?? undefined);
   const label = labels[network];
   const status = useTreasuryStatus(address, network);
@@ -39,7 +48,11 @@ export function TreasuryIdentity({ address, labels }: { address: string; labels:
         <span className="bg-primary px-1 py-px font-mono text-[15px] font-medium text-primary-foreground">{initialsOf(label ?? "Unnamed treasury")}</span>
       </div>
       <div className="flex min-w-0 flex-col gap-1.5">
-        {label ? <RenamableTitle key={`${network}:${label}`} address={address} network={network} label={label} /> : <UnwatchedTitle />}
+        {label && editable[network] ? (
+          <RenamableTitle key={`${network}:${label}`} address={address} network={network} label={label} />
+        ) : (
+          <StaticTitle>{label ?? "Unnamed treasury"}</StaticTitle>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <CopyAddressButton address={address} />
           {status?.squads && (

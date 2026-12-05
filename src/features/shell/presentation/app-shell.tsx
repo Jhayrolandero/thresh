@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { WalletLoginProvider } from "@/features/auth/presentation/wallet-login-provider";
 import { watchIntervalMs, watchIntervalPhrase } from "@/features/watch/domain/watch-interval";
 
 import { AppSidebar } from "./app-sidebar";
@@ -11,6 +12,7 @@ import { TopBar } from "./top-bar";
 export function AppShell({ children }: { children: ReactNode }) {
   return (
     <ShellStateProvider>
+      <WalletLoginProvider>
       <div className="flex min-h-screen flex-col">
         <TopBar />
         <div className="flex min-h-0 flex-1 flex-wrap items-stretch">
@@ -21,6 +23,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
         <StatusBar pace={watchIntervalPhrase(watchIntervalMs(process.env.WATCH_INTERVAL_MS))} />
       </div>
+      </WalletLoginProvider>
     </ShellStateProvider>
   );
 }

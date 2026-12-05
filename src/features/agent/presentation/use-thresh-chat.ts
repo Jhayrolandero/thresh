@@ -4,6 +4,8 @@ import { DefaultChatTransport, readUIMessageStream } from "ai";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+
 import { toRequestMessages, type ChatTurnState } from "./chat-turn";
 import { ONBOARD_API_PATH, type OnboardUIMessage } from "./onboard-message";
 
@@ -23,14 +25,14 @@ export function useThreshChat() {
 
   const running = turns.at(-1)?.phase === "running";
 
-  /** Runs one turn after `base`, the turns that stay. */
-  const run = useCallback(async (text: string, base: ChatTurnState[]) => {
+  /** Runs one turn after `base`, the turns that stay. `network`: a Squad card's network, sent beside the text. */
+  const run = useCallback(async (text: string, base: ChatTurnState[], network?: SolanaNetwork) => {
     controller.current?.abort();
     const current = new AbortController();
     controller.current = current;
     const id = `turn-${(counter.current += 1)}`;
     const patch = (change: Partial<ChatTurnState>) => setTurns((all) => all.map((t) => (t.id === id ? { ...t, ...change } : t)));
-    setTurns([...base, { id, text, steps: [], streamed: "", outcome: null, rules: null, phase: "running", startedAt: Date.now(), finishedAt: null }]);
+    setTurns([...base, { id, text, ...(network ? { network } : {}), steps: [], streamed: "", outcome: null, rules: null, phase: "running", startedAt: Date.now(), finishedAt: null }]);
 
     try {
       const transport = new DefaultChatTransport<OnboardUIMessage>({ api: ONBOARD_API_PATH });
@@ -40,6 +42,7 @@ export function useThreshChat() {
         messageId: undefined,
         abortSignal: current.signal,
         messages: toRequestMessages(base, text),
+        ...(network ? { body: { network } } : {}),
       });
       let answered = false;
       let renamed = false;
@@ -50,10 +53,14 @@ export function useThreshChat() {
         answered = outcome !== null;
         const rulesPart = message.parts.find((part) => part.type === "data-rules");
         const votesPart = message.parts.find((part) => part.type === "data-votes");
+        const squadsPart = message.parts.find((part) => part.type === "data-squads");
+        const accessPart = message.parts.find((part) => part.type === "data-access");
         renamed ||= message.parts.some((part) => part.type === "data-renamed");
         patch({
           rules: rulesPart?.type === "data-rules" ? rulesPart.data : null,
           votes: votesPart?.type === "data-votes" ? votesPart.data : undefined,
+          squads: squadsPart?.type === "data-squads" ? squadsPart.data : undefined,
+          access: accessPart?.type === "data-access" ? accessPart.data : undefined,
           steps: message.parts.flatMap((part) => (part.type === "data-step" ? [part.data] : [])),
           streamed: message.parts.findLast((part) => part.type === "text")?.text ?? "",
           outcome,
@@ -70,9 +77,9 @@ export function useThreshChat() {
   }, [router]);
 
   const send = useCallback(
-    (text: string) => {
+    (text: string, network?: SolanaNetwork) => {
       if (!text.trim() || running) return;
-      void run(text, turns);
+      void run(text, turns, network);
     },
     [run, running, turns],
   );
@@ -81,7 +88,7 @@ export function useThreshChat() {
   const retry = useCallback(() => {
     const last = turns.at(-1);
     if (!last || last.phase === "running") return;
-    void run(last.text, turns.slice(0, -1));
+    void run(last.text, turns.slice(0, -1), last.network);
   }, [run, turns]);
 
   return { turns, running, send, retry };

@@ -5,8 +5,8 @@ import type { HoldingsSummary } from "@/features/treasury/domain/holding";
 import type { PublicTreasury } from "@/features/treasury/domain/public-treasuries";
 
 const TREASURIES: PublicTreasury[] = [
-  { id: "a", name: "A", initials: "AA", address: "addr-a" },
-  { id: "b", name: "B", initials: "BB", address: "addr-b" },
+  { id: "a", name: "A", initials: "AA", address: "addr-a", multisig: "ms-a" },
+  { id: "b", name: "B", initials: "BB", address: "addr-b", multisig: "ms-b" },
 ];
 
 function setup(failing: string[] = []) {

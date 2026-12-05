@@ -1,7 +1,9 @@
 /**
  * End-to-end check of rules in headless Chrome (the system Chrome, driven by
  * playwright-core), against a running dev server and the real database:
- *   1. onboard the Pyth ops vault with a rule in the message: rule cards appear
+ *   0. logs in as the member of the devnet test Squad (E2E_SQUAD_MULTISIG, a real signature
+ *      with the e2e key): only a member may watch it or change its rules
+ *   1. onboard the test Squad with a rule in the message: rule cards appear
  *      under Thresh's answer, the member's own rule first ("from your message")
  *   2. untick one starter card, "Start watching with N rules" -> /t/<address>
  *   3. the sidebar lists the treasury (current one highlighted)
@@ -9,9 +11,8 @@
  *   5. "+ Add a rule" in free text: a rule needing data Thresh doesn't read is
  *      explained, not saved; a supported one shows "I'll check that …", Save adds the row
  *   6. turn one rule off, delete another
- * Finally removes the test treasury (its rules go with it), so the real
- * database stays clean. Refuses to run when the Pyth ops vault is already
- * watched (it would delete it). Screenshots go to .qa/rules (or --shots=<dir>).
+ * Removes the test treasury (its rules go with it) before and after, so the real
+ * database stays clean. Screenshots go to .qa/rules (or --shots=<dir>).
  * Exits 1 on any failure; prints error names only.
  * Run: pnpm e2e:rules http://localhost:3400 [--shots=<dir>]
  * Chrome path: CHROME_PATH, else the macOS default install.
@@ -26,7 +27,8 @@ import { chromium, type Locator, type Page } from "playwright-core";
 
 import * as schema from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
-import { PYTH_OPS_VAULT } from "@/features/treasury/domain/public-treasuries";
+
+import { e2eSquad, logInAs } from "./e2e-wallet";
 
 config({ quiet: true });
 
@@ -69,13 +71,13 @@ const ruleTexts = (page: Page) => page.locator("[data-rule-row] [data-rule-text]
 async function main() {
   if (!baseUrl) fail("usage: pnpm e2e:rules <dev server URL, e.g. http://localhost:3400> [--shots=<dir>]");
   const repo = repository();
-  if (await repo.get(PYTH_OPS_VAULT, "mainnet")) {
-    fail("the Pyth ops vault is already watched in this database; this check would delete it. Remove it first.");
-  }
+  await repo.remove(squad.vault, "devnet");
   const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || DEFAULT_CHROME, headless: true });
   const pageErrors: string[] = [];
   try {
-    const page = await browser.newPage({ viewport: { width: 1360, height: 1000 } });
+    const context = await browser.newContext({ viewport: { width: 1360, height: 1000 } });
+    await logInAs(context, baseUrl, squad.member);
+    const page = await context.newPage();
     page.on("pageerror", (error) => pageErrors.push(error.name));
     const kept = await onboard(page);
     await sidebar(page);
@@ -86,17 +88,19 @@ async function main() {
     if (pageErrors.length) fail(`page errors: ${pageErrors.join(", ")}`);
   } finally {
     await browser.close();
-    const removed = await repo.remove(PYTH_OPS_VAULT, "mainnet");
+    const removed = await repo.remove(squad.vault, "devnet");
     console.log(`cleanup: test treasury ${removed ? "removed" : "was not saved"}`);
   }
   console.log("e2e:rules passed");
 }
 
-/** Home page -> Pyth ops + a rule -> rule cards -> untick a starter -> Start watching. Returns the rules kept. */
+const squad = e2eSquad();
+
+/** Home page -> the test Squad + a rule -> rule cards -> untick a starter -> Start watching. Returns the rules kept. */
 async function onboard(page: Page): Promise<string[]> {
   await page.goto(new URL("/", baseUrl).href, { waitUntil: "networkidle" });
   const composer = page.getByLabel("Message Thresh");
-  await composer.fill(`watch ${PYTH_OPS_VAULT}, ${MESSAGE_RULE}`);
+  await composer.fill(`watch ${squad.multisig}, ${MESSAGE_RULE}`);
   await composer.press("Enter");
   const cards = page.locator("[data-rule-card]");
   await cards.first().waitFor({ timeout: CARDS_TIMEOUT_MS });
@@ -124,20 +128,20 @@ async function onboard(page: Page): Promise<string[]> {
   await start.waitFor({ timeout: 5000 });
   console.log(`ok  unticked "${names[first]}": ${await start.innerText()}`);
   await start.click();
-  await page.waitForURL((url) => url.pathname === `/t/${PYTH_OPS_VAULT}`, { timeout: PAGE_TIMEOUT_MS });
+  await page.waitForURL((url) => url.pathname === `/t/${squad.vault}`, { timeout: PAGE_TIMEOUT_MS });
   console.log(`ok  landed on ${new URL(page.url()).pathname}`);
   return kept;
 }
 
 async function sidebar(page: Page) {
-  const link = page.getByRole("list", { name: "Watched treasuries" }).getByRole("link", { name: /Pyth operations/ });
+  const link = page.getByRole("list", { name: "Your treasuries" }).locator('a[aria-current="page"]');
   await link.waitFor({ timeout: PAGE_TIMEOUT_MS });
   if ((await link.getAttribute("aria-current")) !== "page") fail("sidebar: the treasury is not highlighted");
   // The title streams in after the shell (it reads the label from the database).
   const heading = page.getByRole("heading", { level: 1 }).first();
   await page.waitForFunction(() => (document.querySelector("h1")?.textContent ?? "").trim().length > 0, undefined, { timeout: PAGE_TIMEOUT_MS });
   const title = await heading.innerText();
-  if (title !== "Pyth operations") fail(`header: title is "${title}"`);
+  if (!(await link.innerText()).includes(title)) fail(`header: title "${title}" is not the sidebar's name`);
   console.log(`ok  sidebar lists "${(await link.innerText()).replace(/\s+/g, " ")}"; header "${title}"`);
   await page.waitForFunction(() => document.querySelectorAll('[data-state="loading"]').length === 0, undefined, { timeout: PAGE_TIMEOUT_MS });
   await shot(page, "2-sidebar-with-treasury");

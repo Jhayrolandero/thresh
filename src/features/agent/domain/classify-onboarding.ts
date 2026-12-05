@@ -1,5 +1,5 @@
 import type { AddressCandidate } from "@/features/treasury/domain/address-candidates";
-import type { AccountInspection } from "@/features/treasury/domain/solana-account";
+import type { AccountInspection, SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 import type { OnboardResult } from "./onboarding";
 
@@ -9,6 +9,11 @@ export type OnboardEvidence = {
   inspections: AccountInspection[];
   /** Thresh's own wallets: an address in here is classified from the address alone. */
   own?: ReadonlySet<string>;
+  /**
+   * The network the user picked (a Squad card): each candidate is decided from that network's
+   * account alone, with no fallback to the other one.
+   */
+  pinnedNetwork?: SolanaNetwork;
 };
 
 export type Classification = Omit<OnboardResult, "summary">;
@@ -32,7 +37,9 @@ export function classifyOnboarding(evidence: OnboardEvidence): Classification | 
 
   const decisions = evidence.candidates.map((candidate): Classification | null => {
     if (evidence.own?.has(candidate.address)) return { kind: "thresh_wallet", address: candidate.address, network: "mainnet" };
-    const found = decideCandidate(candidate.address, evidence.inspections);
+    const found = evidence.pinnedNetwork
+      ? (inspectionOn(evidence.inspections, candidate.address, evidence.pinnedNetwork) ?? null)
+      : decideCandidate(candidate.address, evidence.inspections);
     return found && toClassification(found);
   });
   const watchable = decisions.find((d) => d !== null && WATCHABLE.has(d.kind));
@@ -44,7 +51,7 @@ export function classifyOnboarding(evidence: OnboardEvidence): Classification | 
 /** For a null classification: devnet_unreachable when a candidate is empty on mainnet with no devnet answer. */
 export function undecidedReason(evidence: OnboardEvidence): UndecidedReason {
   const devnetMissing = evidence.candidates.some(({ address }) => {
-    if (evidence.own?.has(address)) return false;
+    if (evidence.own?.has(address) || evidence.pinnedNetwork) return false;
     const mainnet = inspectionOn(evidence.inspections, address, "mainnet");
     return mainnet?.kind === "empty_account" && !inspectionOn(evidence.inspections, address, "devnet");
   });

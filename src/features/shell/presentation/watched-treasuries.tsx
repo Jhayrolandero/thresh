@@ -1,5 +1,7 @@
-import { Suspense } from "react";
+import { Suspense, type ReactNode } from "react";
 import { connection } from "next/server";
+
+import { canEditWatched, readServerSession } from "@/features/auth/application/server-auth";
 
 import { watchHref } from "@/features/agent/domain/onboarding";
 import { brokenRuleCount, listWatchedTreasuries } from "@/features/rules/application/server-rules";
@@ -10,23 +12,67 @@ import { SidebarTreasuryLink } from "./sidebar-treasury-link";
 
 const NOTE = "px-3 py-2 text-[13px] leading-normal text-muted-foreground";
 
-/** The sidebar's treasuries, from the database, newest first. Each broken-rule badge streams in on its own. */
+export function SidebarHeading({ children, className }: { children: ReactNode; className?: string }) {
+  return <h2 className={`px-3 pb-3 font-mono text-[11px] font-normal tracking-[0.08em] text-dim uppercase ${className ?? ""}`}>{children}</h2>;
+}
+
+/**
+ * The sidebar's treasuries, from the database, newest first. Logged in: "Your treasuries" first
+ * (watched treasuries whose Squad lists the wallet as a member, on chain, or the wallet itself),
+ * then the rest. Each broken-rule badge streams in on its own.
+ */
 export async function WatchedTreasuries() {
   await connection();
   let watched: WatchedTreasury[];
   try {
     watched = await listWatchedTreasuries();
   } catch {
-    return <p className={NOTE}>Couldn&apos;t load your treasuries.</p>;
+    return (
+      <>
+        <SidebarHeading>Treasuries</SidebarHeading>
+        <p className={NOTE}>Couldn&apos;t load your treasuries.</p>
+      </>
+    );
   }
-  if (watched.length === 0) return <p className={NOTE}>Nothing watched yet. Paste an address to start.</p>;
+  if (watched.length === 0) {
+    return (
+      <>
+        <SidebarHeading>Treasuries</SidebarHeading>
+        <p className={NOTE}>Nothing watched yet. Paste an address to start.</p>
+      </>
+    );
+  }
+  const session = await readServerSession();
+  const wallet = session?.wallet ?? null;
+  const mine = wallet ? await Promise.all(watched.map((t) => canEditWatched(wallet, t))) : watched.map(() => false);
+  const yours = watched.filter((_, i) => mine[i]);
+  const rest = watched.filter((_, i) => !mine[i]);
   return (
-    <ul className="flex flex-col gap-0.5" aria-label="Watched treasuries">
-      {watched.map((t) => {
-        const label = t.label ?? "Unnamed treasury";
+    <>
+      {yours.length > 0 && (
+        <>
+          <SidebarHeading>Your treasuries</SidebarHeading>
+          <TreasuryList label="Your treasuries" treasuries={yours} />
+        </>
+      )}
+      {rest.length > 0 && (
+        <>
+          <SidebarHeading className={yours.length > 0 ? "pt-6" : undefined}>Treasuries</SidebarHeading>
+          <TreasuryList label="Watched treasuries" treasuries={rest} />
+        </>
+      )}
+    </>
+  );
+}
+
+function TreasuryList({ label, treasuries }: { label: string; treasuries: WatchedTreasury[] }) {
+  return (
+    <ul className="flex flex-col gap-0.5" aria-label={label}>
+      {treasuries.map((t) => {
+        const name = t.label ?? "Unnamed treasury";
         return (
           <li key={t.id}>
-            <SidebarTreasuryLink href={watchHref(t)} address={t.address} network={t.network} label={label} initials={initialsOf(label)}>
+            <SidebarTreasuryLink href={watchHref(t)} address={t.address} network={t.network} label={name} initials={initialsOf(name)}>
               <Suspense fallback={null}>
                 <BrokenBadge treasury={t} />
               </Suspense>

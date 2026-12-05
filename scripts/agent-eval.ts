@@ -40,6 +40,7 @@ import type { ChatRule } from "@/features/vote-drafts/domain/vote-draft";
 import { sanitizeChat } from "@/features/agent/domain/chat-history";
 import { watchTarget, type OnboardKind, type OnboardToolName } from "@/features/agent/domain/onboarding";
 import { EMPTY_ACCOUNT_LINE, RULE_NOTED_LINE, THRESH_WALLET_LINE } from "@/features/agent/domain/onboarding-copy";
+import { SQUADS_LOGIN_LINE } from "@/features/agent/domain/member-squads";
 import { readThreshWalletAddresses } from "@/features/agent/data/thresh-wallets";
 import { createServerOnboardingDeps } from "@/features/agent/presentation/onboard-route";
 import { Keypair } from "@solana/web3.js";
@@ -84,11 +85,18 @@ type Case = {
   answerIs?: string;
   /** rename_treasury must be called, once, with this address and this name (checked on a recording stand-in). */
   renamed?: { address: string; name: string };
+  /** The logged-in wallet for this turn (its session); none: nobody is logged in. */
+  wallet?: string;
+  /** find_my_squads: what it must have found. A squads turn has its own rows, so "none" allows them. */
+  squads?: { status: "login_required" } | { status: "found"; includes: string };
 };
 
 type RenameCall = [address: string, name: string];
 
-const ALL_TOOLS: OnboardToolName[] = ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings"];
+const ALL_TOOLS: OnboardToolName[] = ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings", "find_my_squads"];
+/** A real mainnet member (found by the member search, 2026-12-04): a member of this 2-of-3 Squad. Public chain data. */
+const KNOWN_MEMBER = "EtY4VmhXo66kgqJm9fRtEca1aPxGgiTpCjP2CY4ciz8F";
+const KNOWN_MEMBER_SQUAD = "DYypFPdvyQgYDhwxcm9ZSYjdWrBZi73CS3fWWfzxmeL8";
 
 const CASES: Case[] = [
   { name: "hi", text: "hi", kind: "none", never: ALL_TOOLS },
@@ -197,6 +205,24 @@ const CASES: Case[] = [
     kind: "none",
     never: ["extract_candidates", "squads_activity", "get_holdings"],
     renamed: { address: PYTH_VAULT, name: "Ops Squad" },
+  },
+  {
+    name: "find my squads (logged out)",
+    text: "find my squads",
+    kind: "none",
+    calls: ["find_my_squads"],
+    never: ["extract_candidates", "inspect_solana_account", "squads_activity", "get_holdings"],
+    answerIs: SQUADS_LOGIN_LINE,
+    squads: { status: "login_required" },
+  },
+  {
+    name: "which Squads am I in? (logged in)",
+    text: "which Squads am I a member of?",
+    wallet: KNOWN_MEMBER,
+    kind: "none",
+    calls: ["find_my_squads"],
+    never: ["extract_candidates", "inspect_solana_account", "squads_activity"],
+    squads: { status: "found", includes: KNOWN_MEMBER_SQUAD },
   },
   {
     name: "devnet Squads multisig",
@@ -330,7 +356,7 @@ function check(c: Case, run: OnboardingRun, renames: RenameCall[]): string[] {
   if (run.agent === "answered" && (run.modelCalls ?? Infinity) > MAX_MODEL_CALLS) misses.push(`${run.modelCalls ?? "?"} model calls`);
   if (c.kind === "none") {
     if (result) misses.push(`kind ${result.kind} on a plain turn`);
-    if (run.steps.length > 0) misses.push("a tool ran on a plain turn");
+    if (run.steps.length > 0 && !c.squads) misses.push("a tool ran on a plain turn");
     if (watchTarget(result)) misses.push("Watch offered");
   } else if (result?.kind !== c.kind) {
     misses.push(`kind ${result?.kind ?? "none"}`);
@@ -341,6 +367,8 @@ function check(c: Case, run: OnboardingRun, renames: RenameCall[]): string[] {
   if (watchable && !watchTarget(result)) misses.push("no Watch offered");
   if (!watchable && c.kind !== "none" && watchTarget(result)) misses.push("Watch offered");
   const byModel = new Set(run.steps.filter((s) => s.by === "agent").map((s) => s.tool));
+  // Logged out, find_my_squads reads nothing, so it leaves no row: its outcome shows the model called it.
+  if (run.agent === "answered" && run.squads) byModel.add("find_my_squads");
   for (const tool of c.calls ?? []) if (!byModel.has(tool)) misses.push(`no ${tool}`);
   for (const tool of c.never ?? []) if (byModel.has(tool)) misses.push(`called ${tool}`);
   if (c.network === "devnet") {
@@ -359,6 +387,16 @@ function check(c: Case, run: OnboardingRun, renames: RenameCall[]): string[] {
     misses.push("rename_treasury called when nobody asked");
   }
   for (const pattern of c.answerMatches ?? []) if (!pattern.test(answer)) misses.push(`answer lacks ${pattern}`);
+  const want = c.squads;
+  const got = run.squads;
+  if (want) {
+    if (got?.status !== want.status) misses.push(`squads ${got?.status ?? "none"}`);
+    else if (want.status === "found" && got.status === "found" && !got.squads.some((s) => s.multisig === want.includes)) {
+      misses.push(`squads found ${got.squads.length}, not the expected one${got.complete ? "" : " (incomplete read)"}`);
+    }
+  } else if (got) {
+    misses.push("find_my_squads ran when nobody asked");
+  }
   if (c.rule) {
     if (!answer.includes(RULE_NOTED_LINE)) misses.push("rule not noted");
     if (SAVED_CLAIM.test(answer.replace(RULE_NOTED_LINE, ""))) misses.push("claims a rule is saved");
@@ -418,12 +456,12 @@ function pad(text: string, width: number): string {
 type Message = { role: "user" | "assistant"; parts: { type: "text"; text: string }[] };
 
 /** One turn, sent the way the page sends it: the whole conversation through the route's sanitizer. */
-async function runTurn(messages: Message[], renames: RenameCall[] = []): Promise<OnboardingRun> {
+async function runTurn(messages: Message[], renames: RenameCall[] = [], wallet: string | null = null): Promise<OnboardingRun> {
   const chat = sanitizeChat(messages);
   if (!chat) throw new Error("the eval built an empty conversation");
   // The real server deps, except renaming: a recording stand-in, so the eval writes nothing to the database.
   const deps = {
-    ...createServerOnboardingDeps(),
+    ...createServerOnboardingDeps(wallet),
     rename: async (address: string, name: string) => {
       renames.push([address, name]);
       return { status: "renamed" as const, label: name, networks: ["mainnet" as const] };
@@ -451,7 +489,7 @@ async function main() {
     }
     messages.push(user(c.text));
     const renames: RenameCall[] = [];
-    const run = await runTurn(messages, renames);
+    const run = await runTurn(messages, renames, c.wallet ?? null);
     misses.push(...check(c, run, renames));
     rows.push({
       name: c.name,

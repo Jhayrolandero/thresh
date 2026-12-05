@@ -12,8 +12,9 @@ export const SOLANA_RPC_TIMEOUT_MS = 8000;
  * platform fetch with a timeout. A caller's signal (passed per call) also
  * cancels the request. Server-only via solana-env.
  */
-export function createServerSolanaRpc(network: SolanaNetwork, env: Env = process.env): SolanaRpc {
+export function createServerSolanaRpc(network: SolanaNetwork, env: Env = process.env, options: { rateLimitRetries?: number } = {}): SolanaRpc {
   return createSolanaRpc({
+    ...options,
     url: readSolanaRpcUrl(network, env),
     fetch: (url, init) => {
       const timeout = AbortSignal.timeout(SOLANA_RPC_TIMEOUT_MS);

@@ -80,6 +80,7 @@ export function createOnboardingTools(session: OnboardingSession) {
       },
     }),
 
+    ...(session.canFindSquads ? createSquadsTools(session) : {}),
     ...(session.canDraftVotes ? voteTools(session) : {}),
     ...(session.canRename ? renameTools(session) : {}),
     ...(session.proposing && session.canDraftVotes ? changeRuleTools(session) : {}),
@@ -88,6 +89,18 @@ export function createOnboardingTools(session: OnboardingSession) {
       description: "Count and total USD value of coins, from CoinGecko. Call it in the same step as inspect_solana_account, with the same candidate address: it waits for the inspection, then reads a wallet's own balances or a squads_multisig's vault balances (the result's address is the one read). Other kinds, and devnet (CoinGecko has no devnet data), return \"skipped\", which is expected.",
       inputSchema: z.object({ address: addressInput }),
       execute: ({ address }) => safely(() => session.holdings(address, "agent")),
+    }),
+  };
+}
+
+/** "Fetch my Squads": the only tool a chat with no address gets. Uses the logged-in wallet, never an address from the conversation. */
+export function createSquadsTools(session: OnboardingSession) {
+  return {
+    find_my_squads: tool({
+      description:
+        'Finds the Squads multisigs the logged-in user\'s wallet is a member of, on mainnet and devnet, from the chain. Takes no input: it uses the wallet the user logged in with, never an address from the conversation. Call it when the user asks for their own Squads, multisigs or treasuries ("fetch my squads", "which Squads am I in", "I want to monitor one of my squads"). The page shows the result: cards to pick from, or a Connect wallet button when nobody is logged in. After calling it, write nothing.',
+      inputSchema: z.object({}),
+      execute: async () => session.findMySquads("agent"),
     }),
   };
 }

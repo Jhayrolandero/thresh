@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 
+import { checkEditRights } from "@/features/auth/application/server-auth";
 import type { ActionResult } from "@/features/rules/presentation/actions";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
@@ -16,6 +17,8 @@ const input = z.object({ address: z.string().refine(isSolanaAddress), network: z
 export async function draftVoteAction(raw: unknown): Promise<ActionResult<DraftOutcome>> {
   const parsed = input.safeParse(raw);
   if (!parsed.success) return { ok: false, error: "That rule is not valid." };
+  const allowed = await checkEditRights(parsed.data);
+  if (!allowed.ok) return allowed;
   try {
     return { ok: true, data: await draftVoteForRule(parsed.data, parsed.data.ruleId) };
   } catch (error) {

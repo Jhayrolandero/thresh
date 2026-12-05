@@ -17,7 +17,8 @@ export class TreasuryRepository {
 
   /**
    * Watch a treasury, or refresh it when (address, network) is already watched.
-   * A second watch keeps the stored label and multisig when the new input has none.
+   * A second watch keeps the stored label when the new input has none, and the stored multisig when
+   * the input leaves it out (undefined); a null multisig clears it (a link that no longer holds).
    */
   async watch(input: WatchInput): Promise<WatchedTreasury> {
     const [row] = await this.db
@@ -33,7 +34,7 @@ export class TreasuryRepository {
         target: [treasuries.address, treasuries.network],
         set: {
           kind: input.kind,
-          multisigAddress: sql`coalesce(excluded.multisig_address, ${treasuries.multisigAddress})`,
+          multisigAddress: input.multisigAddress === undefined ? sql`${treasuries.multisigAddress}` : input.multisigAddress,
           label: sql`coalesce(excluded.label, ${treasuries.label})`,
         },
       })
@@ -73,6 +74,20 @@ export class TreasuryRepository {
   async setLabel(address: string, network: SolanaNetwork, label: string): Promise<WatchedTreasury | null> {
     const [row] = await this.db.update(treasuries).set({ label }).where(sameTreasury(address, network)).returning();
     return row ?? null;
+  }
+
+  /**
+   * Saves a verified Squad link on a row stored as a plain wallet: it becomes that Squad's vault.
+   * Update only: it never creates a row and never changes a label or a row of another kind.
+   * Returns whether a row was updated.
+   */
+  async linkVault(address: string, network: SolanaNetwork, multisigAddress: string): Promise<boolean> {
+    const updated = await this.db
+      .update(treasuries)
+      .set({ kind: "squads_vault", multisigAddress })
+      .where(and(sameTreasury(address, network), eq(treasuries.kind, "wallet")))
+      .returning({ id: treasuries.id });
+    return updated.length > 0;
   }
 
   /** Stop watching. Returns whether a row was removed. */
