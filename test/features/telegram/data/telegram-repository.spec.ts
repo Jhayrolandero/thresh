@@ -93,23 +93,32 @@ describe("TelegramRepository (in-process Postgres, real migration files)", () =>
       const link = await repo.link({ treasuryId: pyth, chatId: SUPERGROUP, chatTitle: "Studio team", now: at(0) });
       expect(link).toEqual({ treasuryId: pyth, chatId: SUPERGROUP, chatTitle: "Studio team", linkedAt: at(0) });
       expect(await repo.findByTreasury(pyth)).toEqual(link);
-      expect(await repo.findByChat(SUPERGROUP)).toEqual(link);
+      expect(await repo.listByChat(SUPERGROUP)).toEqual([link]);
       expect(await repo.findByTreasury(other)).toBeNull();
-      expect(await repo.findByChat(-5)).toBeNull();
+      expect(await repo.listByChat(-5)).toEqual([]);
     });
 
     it("one group per treasury: linking again replaces the group", async () => {
       await repo.link({ treasuryId: pyth, chatId: -1, chatTitle: "Old group", now: at(0) });
       await repo.link({ treasuryId: pyth, chatId: -2, chatTitle: "New group", now: at(5) });
       expect(await repo.findByTreasury(pyth)).toMatchObject({ chatId: -2, chatTitle: "New group" });
-      expect(await repo.findByChat(-1)).toBeNull();
+      expect(await repo.listByChat(-1)).toEqual([]);
       expect(await db.select().from(telegramLinks)).toHaveLength(1);
     });
 
-    it("a group on two treasuries answers for the newest link", async () => {
-      await repo.link({ treasuryId: pyth, chatId: -1, chatTitle: "Group", now: at(0) });
+    it("a group may follow several treasuries: linking one more keeps the others, the first linked first", async () => {
       await repo.link({ treasuryId: other, chatId: -1, chatTitle: "Group", now: at(5) });
-      expect((await repo.findByChat(-1))?.treasuryId).toBe(other);
+      await repo.link({ treasuryId: pyth, chatId: -1, chatTitle: "Group", now: at(0) });
+      expect((await repo.listByChat(-1)).map((l) => l.treasuryId)).toEqual([pyth, other]);
+      expect(await repo.findByTreasury(pyth)).toMatchObject({ chatId: -1 });
+    });
+
+    it("moving one treasury to another group leaves the group's other treasuries", async () => {
+      await repo.link({ treasuryId: pyth, chatId: -1, chatTitle: "Group", now: at(0) });
+      await repo.link({ treasuryId: other, chatId: -1, chatTitle: "Group", now: at(1) });
+      await repo.link({ treasuryId: pyth, chatId: -2, chatTitle: "Elsewhere", now: at(2) });
+      expect((await repo.listByChat(-1)).map((l) => l.treasuryId)).toEqual([other]);
+      expect((await repo.listByChat(-2)).map((l) => l.treasuryId)).toEqual([pyth]);
     });
 
     it("unlink removes the link and says whether there was one", async () => {

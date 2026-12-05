@@ -362,13 +362,21 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       expect(await rules()).toEqual([]);
     });
 
-    it("does not save when the group was linked to another treasury since", async () => {
+    it("does not save when the treasury moved to another group since", async () => {
+      const buttons = await propose(proposes(stableRuleAction()));
+      await database.telegram.link({ treasuryId, chatId: -1009, chatTitle: "Elsewhere", now: new Date(T0 + 1000) });
+      await handleCallback(tap(buttons.save));
+      expect(api.answers.at(-1)).toMatchObject({ text: UNLINKED_TAP_LINE });
+      expect(await rules()).toEqual([]);
+    });
+
+    it("still saves when another treasury was linked to the group since: any of the treasury's links counts", async () => {
       const buttons = await propose(proposes(stableRuleAction()));
       const other = await database.treasuries.watch({ address: "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc", network: "devnet", kind: "wallet" });
       await database.telegram.link({ treasuryId: other.id, chatId: CHAT, chatTitle: "Studio team", now: new Date(T0 + 1000) });
       await handleCallback(tap(buttons.save));
-      expect(api.answers.at(-1)).toMatchObject({ text: UNLINKED_TAP_LINE });
-      expect(await rules()).toEqual([]);
+      await settle();
+      expect(await rules()).toHaveLength(1);
       expect(await database.rules.listByTreasury(other.id)).toEqual([]);
     });
   });

@@ -3,12 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import type { OnboardingRun, RunOnboardingInput } from "@/features/agent/application/onboarding-agent";
 import type { OnboardStep } from "@/features/agent/domain/onboarding";
 import { CHAT_EMPTY_LINE } from "@/features/agent/domain/onboarding-copy";
-import { createAskThresh } from "@/features/telegram/application/ask-thresh";
+import { createAskThresh, type GroupAnswer, type GroupQuestion } from "@/features/telegram/application/ask-thresh";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 
 import { WALLET, stableRuleAction } from "./fakes";
 
-const QUESTION = { text: "what do we hold?", treasury: { address: WALLET, network: "mainnet" as const } };
+const TREASURY = { id: "11111111-1111-4111-8111-111111111111", label: "Studio treasury", address: WALLET, network: "mainnet" as const };
+const QUESTION = { text: "what do we hold?", treasuries: [TREASURY] };
 const holdingsStep = (over: Partial<OnboardStep>): OnboardStep => ({
   id: "holdings:mainnet:x",
   tool: "get_holdings",
@@ -22,14 +23,15 @@ const holdingsStep = (over: Partial<OnboardStep>): OnboardStep => ({
 function asker(run: Partial<OnboardingRun>) {
   const runFn = vi.fn<(input: RunOnboardingInput) => Promise<OnboardingRun>>(async () => ({ result: null, agent: "answered", steps: [], ruleProposals: [], ...run }));
   const runInput = { deps: {} as RunOnboardingInput["deps"], model: () => ({}) as ReturnType<RunOnboardingInput["model"]> };
-  return { runFn, ask: createAskThresh({ run: runFn, runInput }) };
+  // One treasury in the question is never a choice.
+  return { runFn, ask: createAskThresh({ run: runFn, runInput }) as (question: GroupQuestion) => Promise<GroupAnswer> };
 }
 
 describe("createAskThresh", () => {
   it("runs Thresh scoped to the treasury and sends the answer", async () => {
     const { runFn, ask } = asker({ reply: "A multisig needs several approvals." });
-    expect(await ask(QUESTION)).toEqual({ text: "A multisig needs several approvals.", actions: [], notes: [], changeRequested: false });
-    expect(runFn.mock.calls[0][0]).toMatchObject({ text: "what do we hold?", treasury: QUESTION.treasury, history: [], propose: true });
+    expect(await ask(QUESTION)).toEqual({ text: "A multisig needs several approvals.", actions: [], notes: [], changeRequested: false, treasuryId: TREASURY.id });
+    expect(runFn.mock.calls[0][0]).toMatchObject({ text: "what do we hold?", treasury: { address: WALLET, network: "mainnet" }, history: [], propose: true });
   });
 
   it("adds the CoinGecko credit when a CoinGecko reading was part of the run", async () => {
@@ -62,7 +64,7 @@ describe("createAskThresh", () => {
 
     it("passes the agent's proposals on, with the model's words kept apart", async () => {
       const { ask } = asker({ reply: "Here's the rule.", actions: [rule, rename] });
-      expect(await ask(QUESTION)).toEqual({ text: "Here's the rule.", actions: [rule, rename], notes: [], changeRequested: true });
+      expect(await ask(QUESTION)).toEqual({ text: "Here's the rule.", actions: [rule, rename], notes: [], changeRequested: true, treasuryId: TREASURY.id });
     });
 
     it("explains rules it could not use, in the checker's words, next to the ones it could", async () => {
@@ -77,14 +79,80 @@ describe("createAskThresh", () => {
     it("drops a rule that names a coin the treasury does not hold, and says why instead of the model's words", async () => {
       const bonk = { ...rule, text: "keep BONK under 10%", check: { version: 1, mode: "all", terms: [{ type: "metric", signal: "coin_share", coin: "BONK", op: "<=", threshold: 10 }] } as never };
       const runFn = vi.fn(async () => ({ result: null, agent: "answered" as const, steps: [], ruleProposals: [], reply: "Here's the rule.", actions: [bonk] }));
-      const ask = createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => new Set(["SOL", "USDC"]) });
-      expect(await ask(QUESTION)).toEqual({ text: "Not added: \"keep BONK under 10%\". This treasury doesn't hold BONK, so there is nothing to check.", actions: [], notes: [], changeRequested: true });
+      const ask = createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => new Set(["SOL", "USDC"]) }) as (question: GroupQuestion) => Promise<GroupAnswer>;
+      expect(await ask(QUESTION)).toEqual({ text: "Not added: \"keep BONK under 10%\". This treasury doesn't hold BONK, so there is nothing to check.", actions: [], notes: [], changeRequested: true, treasuryId: TREASURY.id });
     });
 
     it("keeps a rule when the holdings can't be read, as the web does", async () => {
       const runFn = vi.fn(async () => ({ result: null, agent: "answered" as const, steps: [], ruleProposals: [], reply: "ok", actions: [rule] }));
-      const ask = createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => Promise.reject(new Error("CoinGecko down")) });
+      const ask = createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => Promise.reject(new Error("CoinGecko down")) }) as (question: GroupQuestion) => Promise<GroupAnswer>;
       expect((await ask(QUESTION)).actions).toEqual([rule]);
+    });
+  });
+
+  describe("a group with several treasuries", () => {
+    const OPS = { id: "22222222-2222-4222-8222-222222222222", label: "Ops Squad", address: "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc", network: "devnet" as const };
+    const BOTH = { text: "keep 30% in stablecoins", treasuries: [TREASURY, OPS] };
+    function chooser(positions: number[] | Error) {
+      const resolve = vi.fn(async () => {
+        if (positions instanceof Error) throw positions;
+        return positions;
+      });
+      const runFn = vi.fn<(input: RunOnboardingInput) => Promise<OnboardingRun>>(async () => ({ result: null, agent: "answered", steps: [], ruleProposals: [], reply: "ok" }));
+      const ask = createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, resolve });
+      return { resolve, runFn, ask };
+    }
+
+    it("one clear pick: runs Thresh for that treasury only, and the answer says which", async () => {
+      const { runFn, ask, resolve } = chooser([1]);
+      expect(await ask(BOTH)).toMatchObject({ text: "ok", treasuryId: OPS.id });
+      expect(runFn.mock.calls[0][0].treasury).toEqual({ address: OPS.address, network: "devnet" });
+      expect(resolve.mock.calls[0]).toEqual([expect.objectContaining({ text: "keep 30% in stablecoins", treasuries: [expect.objectContaining({ name: "Studio treasury" }), expect.objectContaining({ name: "Ops Squad", network: "devnet" })] })]);
+    });
+
+    it("several likely treasuries: asks which, in the model's order, and runs nothing", async () => {
+      const { runFn, ask } = chooser([1, 0]);
+      expect(await ask(BOTH)).toEqual({ choose: [OPS.id, TREASURY.id] });
+      expect(runFn).not.toHaveBeenCalled();
+    });
+
+    it("no pick, or a model that is gone: asks about every treasury rather than guess", async () => {
+      expect(await chooser([]).ask(BOTH)).toEqual({ choose: [TREASURY.id, OPS.id] });
+      expect(await chooser(new Error("offline")).ask(BOTH)).toEqual({ choose: [TREASURY.id, OPS.id] });
+    });
+
+    it("the treasury of the alert replied to settles it with no model call", async () => {
+      const { runFn, ask, resolve } = chooser([0, 1]);
+      expect(await ask({ ...BOTH, repliedTo: "[Ops Squad] a payment", repliedToTreasuryId: OPS.id })).toMatchObject({ treasuryId: OPS.id });
+      expect(resolve).not.toHaveBeenCalled();
+      expect(runFn).toHaveBeenCalledTimes(1);
+    });
+
+    it("a lookup that names a treasury outside the question is ignored", async () => {
+      const { ask } = chooser([0, 1]);
+      expect(await ask({ ...BOTH, repliedToTreasuryId: "33333333-3333-4333-8333-333333333333" })).toEqual({ choose: [TREASURY.id, OPS.id] });
+    });
+
+    it("offers at most eight buttons", async () => {
+      const many = Array.from({ length: 10 }, (_, i) => ({ ...OPS, id: `00000000-0000-4000-8000-00000000000${i}`.slice(0, 36), label: `T${i}` }));
+      const { ask } = chooser([]);
+      const outcome = await ask({ text: "hi", treasuries: many });
+      expect("choose" in outcome && outcome.choose).toHaveLength(8);
+    });
+
+    it("a treasury's coins go to the model's list when they can be read, and never hold it up when they can't", async () => {
+      const resolve = vi.fn(async () => [0]);
+      const runFn = vi.fn(async () => ({ result: null, agent: "answered" as const, steps: [], ruleProposals: [], reply: "ok" }));
+      const mainnet = { ...TREASURY };
+      const ask = createAskThresh({
+        run: runFn,
+        runInput: { deps: {} as never, model: (() => ({})) as never },
+        resolve,
+        heldCoins: async (t) => (t.address === WALLET ? new Set(["SOL", "USDC"]) : Promise.reject(new Error("down"))),
+      });
+      await ask({ text: "how much SOL?", treasuries: [mainnet, OPS] });
+      const [call] = resolve.mock.calls[0] as unknown as [{ treasuries: { coins?: string[] }[] }];
+      expect(call.treasuries.map((t) => t.coins)).toEqual([["SOL", "USDC"], undefined]);
     });
   });
 });

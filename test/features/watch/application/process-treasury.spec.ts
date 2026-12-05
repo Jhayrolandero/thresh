@@ -21,6 +21,7 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
   let clock = NOW;
   let owners = 0;
   const alerts = memoryAlertStore(() => clock);
+  let groupSize = 1;
   const posts: { chatId: number; text: string }[] = [];
   const post = vi.fn(async (chatId: number, text: string) => {
     posts.push({ chatId, text });
@@ -33,7 +34,7 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
     news: vi.fn(async () => [{ title: "Solana upgrade ships early", sourceName: "CoinDesk" }]),
     vote: vi.fn(async () => ({ status: "drafted" as const, squadDraftId: "draft-1" })),
     explain: createExplainer(null),
-    telegram: { groupOf: async () => (current.chat === undefined ? -100123 : current.chat), post },
+    telegram: { groupOf: async () => (current.chat === undefined ? -100123 : current.chat), groupSize: async () => groupSize, post },
     voteUrl: async (id) => `https://explorer.solana.com/tx/${id}?cluster=devnet`,
     appBaseUrl: "http://localhost:3100",
     now: () => clock,
@@ -41,7 +42,7 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
     leaseTtlMs: 120_000,
   };
   const run = () => createTreasuryProcessor(deps)(treasury, live);
-  return { current, state, alerts, posts, post, deps, run, tick: (ms: number) => void (clock += ms) };
+  return { current, state, alerts, posts, post, deps, run, groupSize: (n: number) => void (groupSize = n), tick: (ms: number) => void (clock += ms) };
 }
 
 describe("processing a treasury", () => {
@@ -62,6 +63,26 @@ describe("processing a treasury", () => {
     expect(h.posts[0].text).toContain("4,000 USDC went to 7Gk2…9vQp.");
     expect(h.posts[0].text).toContain("Data by CoinGecko API");
     expect(h.posts[0].text).toContain("http://localhost:3100/t/VAULT/alerts?network=devnet");
+  });
+
+  it("names the treasury in the first line when its group follows several treasuries, and only then", async () => {
+    h.current.world = world({ payments: [pay("a", "2026-12-03T00:00:00Z")] });
+    await h.run();
+    h.tick(300_000);
+    h.groupSize(2);
+    h.current.world = world({ payments: [pay("b", "2026-12-04T09:58:00Z"), pay("a", "2026-12-03T00:00:00Z")] });
+    await h.run();
+    expect(h.posts[0].text.split("\n")[0]).toBe("[Treasury VAULT]");
+    expect(h.posts[0].text).toContain("4,000 USDC went to 7Gk2…9vQp.");
+  });
+
+  it("a group with one treasury gets the alert as before", async () => {
+    h.current.world = world({ payments: [pay("a", "2026-12-03T00:00:00Z")] });
+    await h.run();
+    h.tick(300_000);
+    h.current.world = world({ payments: [pay("b", "2026-12-04T09:58:00Z"), pay("a", "2026-12-03T00:00:00Z")] });
+    await h.run();
+    expect(h.posts[0].text.startsWith("[")).toBe(false);
   });
 
   it("alerts when a rule breaks, once, drafts a vote and links it", async () => {

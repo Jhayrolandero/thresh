@@ -56,6 +56,16 @@ describe("alerts and watch state (in-process Postgres, real migration files)", (
     expect(await db.select().from(alerts)).toHaveLength(3);
   });
 
+  it("finds the treasury whose alert was posted as a Telegram message, among the given treasuries", async () => {
+    const t = await seed();
+    const [stored] = await alertRepo.insertNew(t.id, [item("a")]);
+    await alertRepo.markPosted(stored.id, 4242);
+    expect(await alertRepo.treasuryOfPost(4242, [t.id])).toBe(t.id);
+    expect(await alertRepo.treasuryOfPost(4242, ["00000000-0000-4000-8000-000000000000"])).toBeNull();
+    expect(await alertRepo.treasuryOfPost(4242, [])).toBeNull();
+    expect(await alertRepo.treasuryOfPost(1, [t.id])).toBeNull();
+  });
+
   it("lists alerts newest first with the draft vote they link to", async () => {
     const t = await seed();
     const drafts = new SquadDraftRepository(db);

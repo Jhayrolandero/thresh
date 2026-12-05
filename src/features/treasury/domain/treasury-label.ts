@@ -13,5 +13,8 @@ export function parseLabel(raw: unknown): string | null {
 /** What an unknown address is called until its watcher renames it. */
 export const fallbackLabel = (address: string) => `Treasury ${shortenAddress(address)}`;
 
+/** What a treasury is called wherever it is shown: its label, else the fallback. */
+export const treasuryLabel = (treasury: { label: string | null; address: string }) => treasury.label ?? fallbackLabel(treasury.address);
+
 /** The label a treasury gets when it is first watched: its public name when it is a known one, else the fallback. */
 export const defaultLabel = (address: string) => publicTreasuryName(address) ?? fallbackLabel(address);

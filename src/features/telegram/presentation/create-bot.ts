@@ -29,7 +29,7 @@ export function toIncoming(message: TextMessage): IncomingMessage {
       length: entity.length,
       userId: entity.type === "text_mention" ? entity.user.id : undefined,
     })),
-    replyTo: replyTo ? { fromUserId: replyTo.from?.id, text: replyTo.text } : undefined,
+    replyTo: replyTo ? { fromUserId: replyTo.from?.id, messageId: replyTo.message_id, text: replyTo.text } : undefined,
   };
 }
 
@@ -59,6 +59,15 @@ function toApi(api: Context["api"]): TelegramApi {
       });
       return sent.message_id;
     },
+    async sendChoices(chatId, text, options) {
+      const sent = await api.sendMessage(chatId, text, {
+        reply_parameters: options.replyToMessageId ? { message_id: options.replyToMessageId, allow_sending_without_reply: true } : undefined,
+        link_preview_options: { is_disabled: true },
+        // One button to a row: treasury names can be long.
+        reply_markup: { inline_keyboard: options.choices.map((choice) => [{ text: choice.label, callback_data: choice.data }]) },
+      });
+      return sent.message_id;
+    },
     async editMessage(chatId, messageId, text) {
       // No reply_markup: editing without one takes the buttons away.
       await api.editMessageText(chatId, messageId, text, { link_preview_options: { is_disabled: true } });
@@ -83,7 +92,10 @@ export type BotHandlers = { message: MessageHandler; callback: CallbackHandler }
 export function toCallback(query: NonNullable<Context["callbackQuery"]>): IncomingCallback | null {
   const message = query.message;
   if (!message || query.data === undefined) return null;
-  return { id: query.id, chatId: message.chat.id, messageId: message.message_id, data: query.data, from: toSender(query.from) };
+  // Telegram sends the message the bot's message answers along with the tap (the question a treasury button continues).
+  const original = "reply_to_message" in message ? message.reply_to_message : undefined;
+  const request = original && "text" in original && typeof original.text === "string" ? toIncoming({ ...original, chat: message.chat, text: original.text } as TextMessage) : undefined;
+  return { id: query.id, chatId: message.chat.id, messageId: message.message_id, data: query.data, from: toSender(query.from), request };
 }
 
 /**

@@ -64,6 +64,20 @@ export class AlertRepository implements AlertStore {
     await this.db.update(alerts).set({ telegramStatus: status }).where(eq(alerts.id, id));
   }
 
+  /**
+   * The treasury whose alert was posted as this Telegram message, among the given ones (message ids
+   * are per chat, and the caller knows which treasuries the chat follows); null when none.
+   */
+  async treasuryOfPost(messageId: number, treasuryIds: readonly string[]): Promise<string | null> {
+    if (treasuryIds.length === 0) return null;
+    const [row] = await this.db
+      .select({ treasuryId: alerts.treasuryId })
+      .from(alerts)
+      .where(and(eq(alerts.telegramMessageId, messageId), eq(alerts.telegramStatus, "posted"), inArray(alerts.treasuryId, [...treasuryIds])))
+      .limit(1);
+    return row?.treasuryId ?? null;
+  }
+
   /** The link to a stored draft vote on Solana Explorer (on its treasury's network); null when the draft is gone. */
   async draftUrl(squadDraftId: string): Promise<string | null> {
     const [row] = await this.db

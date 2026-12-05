@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
 
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 import { proposedActionSchema } from "@/features/agent/domain/proposed-action";
@@ -57,7 +57,7 @@ export class TelegramRepository {
     return row ?? null;
   }
 
-  /** Links a treasury to a group, replacing the group it had. */
+  /** Links a treasury to a group, replacing the group it had; the group's other treasuries stay linked. */
   async link(input: { treasuryId: string; chatId: number; chatTitle: string; now: Date }): Promise<TelegramLink> {
     const [row] = await this.db
       .insert(telegramLinks)
@@ -75,15 +75,10 @@ export class TelegramRepository {
     return row ? toLink(row) : null;
   }
 
-  /** The treasury a group talks about. The schema allows a group on two treasuries; the newest link wins. */
-  async findByChat(chatId: number): Promise<TelegramLink | null> {
-    const [row] = await this.db
-      .select()
-      .from(telegramLinks)
-      .where(eq(telegramLinks.chatId, chatId))
-      .orderBy(desc(telegramLinks.linkedAt))
-      .limit(1);
-    return row ? toLink(row) : null;
+  /** Every treasury a group follows, the one linked first first. A group may follow any number; a treasury posts to one group. */
+  async listByChat(chatId: number): Promise<TelegramLink[]> {
+    const rows = await this.db.select().from(telegramLinks).where(eq(telegramLinks.chatId, chatId)).orderBy(asc(telegramLinks.linkedAt), asc(telegramLinks.id));
+    return rows.map(toLink);
   }
 
   /** Stores a proposed change, waiting for an admin's tap. */

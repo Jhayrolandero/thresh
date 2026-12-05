@@ -19,7 +19,7 @@ export type IncomingMessage = {
   /** Who wrote it; absent for a message sent on behalf of a channel or the group itself. */
   from?: Sender;
   /** The message this one answers, when it is a reply. */
-  replyTo?: { fromUserId?: number; text?: string };
+  replyTo?: { fromUserId?: number; messageId?: number; text?: string };
 };
 
 /** A tap on one of the bot's inline buttons. */
@@ -31,6 +31,11 @@ export type IncomingCallback = {
   messageId: number;
   data: string;
   from: Sender;
+  /**
+   * The message the bot message with the button answers (the member's original question), as Telegram
+   * delivers it with the tap. Absent when that message is gone. The treasury buttons continue it.
+   */
+  request?: IncomingMessage;
 };
 
 export type BotIdentity = { id: number; username: string };

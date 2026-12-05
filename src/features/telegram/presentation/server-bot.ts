@@ -11,6 +11,7 @@ import { getCachedSources } from "@/features/treasury/application/server-dashboa
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { recordActivity } from "@/features/ops/application/server-activity";
+import { AlertRepository } from "@/features/watch/data/alert-repository";
 import { draftVoteForRule } from "@/features/vote-drafts/application/server-vote-drafts";
 
 import { createAskThresh, type HeldCoins } from "../application/ask-thresh";
@@ -40,10 +41,21 @@ export function createServerBot(): Bot {
     heldCoins,
   });
   const executeDeps = { manage: { treasuries, rules: new RuleRepository(db) }, treasuries, draftVote: draftVoteForRule, record: recordActivity };
+  const alerts = new AlertRepository(db);
   return createBot(readBotToken(), {
-    build: (api, bot) => ({
-      message: createMessageHandler({ bot, api, telegram, treasuries, ask, limiter, now: Date.now, record: recordActivity }),
-      callback: createCallbackHandler({ api, telegram, treasuries, execute: (target, action, by) => executeAction(executeDeps, target, action, by), now: Date.now }),
-    }),
+    build: (api, bot) => {
+      const message = createMessageHandler({ bot, api, telegram, treasuries, ask, alerts, limiter, now: Date.now, record: recordActivity });
+      return {
+        message,
+        callback: createCallbackHandler({
+          api,
+          telegram,
+          treasuries,
+          execute: (target, action, by) => executeAction(executeDeps, target, action, by),
+          resume: message.resume,
+          now: Date.now,
+        }),
+      };
+    },
   });
 }
