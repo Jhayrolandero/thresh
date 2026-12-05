@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { starterRules } from "@/features/rules/domain/starter-rules";
+import { defaultPick, starterCandidates, starterRules } from "@/features/rules/domain/starter-rules";
 import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
 
 import { coin, snapshot } from "./snapshot-builder";
@@ -55,6 +55,26 @@ describe("starterRules", () => {
   it("no holdings: the rules that need none", () => {
     expect(texts(NO_HOLDINGS)).toEqual(["Flag payments to new addresses over $2,500", "Tell us when a coin drops 15% in a day", "Flag any payment above $10,000"]);
     expect(texts(snapshot({}))).toEqual(texts(NO_HOLDINGS));
+  });
+
+  it("the pool: every candidate that applies, with a stable id that names the rule and never a coin", () => {
+    const pool = starterCandidates(JITO_LIKE);
+    expect(pool.map((c) => [c.id, c.family])).toEqual([
+      ["mix-cap-40", "Mix"],
+      ["mix-top-limit", "Mix"],
+      ["stable-floor", "Stablecoins"],
+      ["price-top-24h", "Price"],
+      ["price-top-7d", "Price"],
+      ["pay-new-payee", "Payments"],
+      ["pay-large", "Payments"],
+    ]);
+    expect(new Set(pool.map((c) => c.id)).size).toBe(pool.length);
+    expect(starterCandidates(withTotal(JITO_LIKE, 1_000_000)).map((c) => c.id)).toEqual(pool.map((c) => c.id));
+  });
+
+  it("starterRules is the default pick of the pool; no holdings: no pool", () => {
+    expect(starterRules(JITO_LIKE).map((r) => r.text)).toEqual(defaultPick(starterCandidates(JITO_LIKE)).map((c) => c.text));
+    expect(starterCandidates(NO_HOLDINGS)).toEqual([]);
   });
 
   it("is deterministic: the same snapshot twice gives the same rules", () => {

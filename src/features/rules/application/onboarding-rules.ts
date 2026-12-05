@@ -4,7 +4,7 @@ import { evaluateCheck, type RuleCheck } from "../domain/evaluate";
 import { sameCheck, type RuleAuthor } from "../domain/rule";
 import type { Family } from "../domain/signals";
 import type { RuleSnapshot } from "../domain/snapshot";
-import { starterRules } from "../domain/starter-rules";
+import type { StarterRule } from "../domain/starter-rules";
 import { compiledOrRejected, type CompileResult } from "./compile-rule";
 
 /** One rule card under Thresh's answer: tick it to save it with the treasury. */
@@ -59,21 +59,21 @@ function heldCoins(snapshot: RuleSnapshot): ReadonlySet<string> | null {
 /**
  * Pure: the cards after a watchable result. The member's own rules first
  * ("from your message", checked again against the coins the treasury holds),
- * then the starter rules that say something different.
+ * then the given starter rules that say something different.
  */
-export function buildOnboardRules(snapshot: RuleSnapshot, proposals: readonly CompileResult[]): OnboardRules {
+export function buildOnboardRules(snapshot: RuleSnapshot, proposals: readonly CompileResult[], starters: readonly StarterRule[]): OnboardRules {
   const held = heldCoins(snapshot);
   const own = proposals.map((p, i) => {
     const checked = p.status === "compiled" ? compiledOrRejected(p.text, p.check, { sourceText: null, heldCoins: held, tradeIgnored: p.note !== null }) : p;
     return toCard(`message-${i}`, checked, "you", true, snapshot);
   });
   const ownChecks = own.flatMap((c) => (c.check ? [c.check] : []));
-  const starters = starterRules(snapshot)
+  const starterCards = starters
     .filter((s) => !ownChecks.some((check) => sameCheck(check, s.check)))
     .map((s, i) =>
       toCard(`starter-${i}`, compiledOrRejected(s.text, s.check, { sourceText: s.text, heldCoins: held, tradeIgnored: false }), "thresh", false, snapshot),
     );
-  return { status: "ok", allocation: allocationOf(snapshot), cards: [...own, ...starters], fetchedAt: snapshot.fetchedAt };
+  return { status: "ok", allocation: allocationOf(snapshot), cards: [...own, ...starterCards], fetchedAt: snapshot.fetchedAt };
 }
 
 function toCard(key: string, result: CompileResult, addedBy: RuleAuthor, fromMessage: boolean, snapshot: RuleSnapshot): RuleCard {

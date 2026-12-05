@@ -5,7 +5,8 @@ import type { RuleSnapshot, SnapshotCoin, SnapshotHoldings } from "./snapshot";
 
 export type StarterRule = { text: string; check: Check };
 
-type Candidate = StarterRule & { family: Family };
+/** One rule of the pool the starter rules are chosen from. The id is stable (it names the rule, never a coin), so a picker can refer to it. */
+export type StarterCandidate = StarterRule & { id: string; family: Family };
 
 const MAX_RULES = 4;
 
@@ -60,60 +61,60 @@ function fitOf(holdings: SnapshotHoldings): Fit {
   };
 }
 
-function mixCandidates({ top }: Fit): Candidate[] {
+function mixCandidates({ top }: Fit): StarterCandidate[] {
   if (!top) return [];
-  const out: Candidate[] = [];
+  const out: StarterCandidate[] = [];
   // Broken now on purpose when it applies: it flags the concentration.
-  if (top.sharePct > 40) out.push({ family: "Mix", text: "No single coin above 40% of the treasury", check: coinShareAtMost(ANY_COIN, 40) });
+  if (top.sharePct > 40) out.push({ id: "mix-cap-40", family: "Mix", text: "No single coin above 40% of the treasury", check: coinShareAtMost(ANY_COIN, 40) });
   if (top.sharePct >= 25) {
     const limit = Math.min(95, ceilTo5(top.sharePct) + 5);
-    out.push({ family: "Mix", text: `Keep ${top.symbol} at or below ${limit}% of the treasury`, check: coinShareAtMost(top.symbol, limit) });
+    out.push({ id: "mix-top-limit", family: "Mix", text: `Keep ${top.symbol} at or below ${limit}% of the treasury`, check: coinShareAtMost(top.symbol, limit) });
   }
   return out;
 }
 
-function stablecoinCandidates({ stableSharePct, topStable }: Fit): Candidate[] {
-  const out: Candidate[] = [];
+function stablecoinCandidates({ stableSharePct, topStable }: Fit): StarterCandidate[] {
+  const out: StarterCandidate[] = [];
   if (stableSharePct < 30) {
-    out.push({ family: "Stablecoins", text: "Keep at least 30% in stablecoins", check: stableShareAtLeast(30) });
+    out.push({ id: "stable-floor", family: "Stablecoins", text: "Keep at least 30% in stablecoins", check: stableShareAtLeast(30) });
   } else {
     const floor = Math.max(10, floorTo5(stableSharePct - 10));
-    out.push({ family: "Stablecoins", text: `Keep at least ${floor}% in stablecoins`, check: stableShareAtLeast(floor) });
+    out.push({ id: "stable-floor", family: "Stablecoins", text: `Keep at least ${floor}% in stablecoins`, check: stableShareAtLeast(floor) });
   }
   // Depeg watch.
   if (topStable && topStable.sharePct >= 5) {
-    out.push({ family: "Stablecoins", text: `Tell us if ${topStable.symbol} drops 2% in a day`, check: coinDrop(topStable.symbol, "24h", 2) });
+    out.push({ id: "stable-depeg", family: "Stablecoins", text: `Tell us if ${topStable.symbol} drops 2% in a day`, check: coinDrop(topStable.symbol, "24h", 2) });
   }
   return out;
 }
 
-function priceCandidates({ top, nonStableCount }: Fit): Candidate[] {
-  const out: Candidate[] = [];
+function priceCandidates({ top, nonStableCount }: Fit): StarterCandidate[] {
+  const out: StarterCandidate[] = [];
   if (top) {
-    out.push({ family: "Price", text: `Tell us if ${top.symbol} drops 10% in a day`, check: coinDrop(top.symbol, "24h", 10) });
-    out.push({ family: "Price", text: `Tell us if ${top.symbol} falls 25% in a week`, check: coinDrop(top.symbol, "7d", 25) });
+    out.push({ id: "price-top-24h", family: "Price", text: `Tell us if ${top.symbol} drops 10% in a day`, check: coinDrop(top.symbol, "24h", 10) });
+    out.push({ id: "price-top-7d", family: "Price", text: `Tell us if ${top.symbol} falls 25% in a week`, check: coinDrop(top.symbol, "7d", 25) });
   }
-  if (nonStableCount >= 3) out.push({ family: "Price", text: "Tell us when a coin drops 15% in a day", check: coinDrop(ANY_COIN, "24h", 15) });
+  if (nonStableCount >= 3) out.push({ id: "price-any-24h", family: "Price", text: "Tell us when a coin drops 15% in a day", check: coinDrop(ANY_COIN, "24h", 15) });
   return out;
 }
 
-function paymentCandidates({ totalValueUsd }: Fit): Candidate[] {
+function paymentCandidates({ totalValueUsd }: Fit): StarterCandidate[] {
   if (totalValueUsd === null) return [];
   const newPayee = clamp(niceNumber(totalValueUsd * 0.01), 500, 250_000);
   const big = clamp(niceNumber(totalValueUsd * 0.05), 1_000, 1_000_000);
   return [
-    { family: "Payments", text: `Flag payments to new addresses over ${formatUsd(newPayee)}`, check: newPayeeOver(newPayee) },
-    { family: "Payments", text: `Flag any payment above ${formatUsd(big)}`, check: paymentOver(big) },
+    { id: "pay-new-payee", family: "Payments", text: `Flag payments to new addresses over ${formatUsd(newPayee)}`, check: newPayeeOver(newPayee) },
+    { id: "pay-large", family: "Payments", text: `Flag any payment above ${formatUsd(big)}`, check: paymentOver(big) },
   ];
 }
 
 /** Every candidate that applies, in priority order. */
-function candidatePool(fit: Fit): Candidate[] {
+function candidatePool(fit: Fit): StarterCandidate[] {
   return [...mixCandidates(fit), ...stablecoinCandidates(fit), ...priceCandidates(fit), ...paymentCandidates(fit)];
 }
 
 /** The first candidate of each family, then the rest in pool order to fill up; returned in pool order. */
-function pick(pool: Candidate[]): Candidate[] {
+export function defaultPick(pool: readonly StarterCandidate[]): StarterCandidate[] {
   const families = new Set<Family>();
   const chosen = new Set<number>();
   pool.forEach((c, i) => {
@@ -125,14 +126,29 @@ function pick(pool: Candidate[]): Candidate[] {
   return pool.filter((_, i) => chosen.has(i)).slice(0, MAX_RULES);
 }
 
+const hasHoldings = (snapshot: RuleSnapshot) => snapshot.holdings.status === "ok" && snapshot.holdings.data.coins.length > 0;
+
+/** How many starter rules are shown. */
+export const STARTER_COUNT = MAX_RULES;
+
+/**
+ * Every starter rule that applies to this treasury, in priority order: the
+ * pool the shown ones are chosen from. Empty when the holdings are unknown or
+ * empty (starterRules gives the rules that need none).
+ */
+export function starterCandidates(snapshot: RuleSnapshot): StarterCandidate[] {
+  if (snapshot.holdings.status !== "ok" || snapshot.holdings.data.coins.length === 0) return [];
+  return candidatePool(fitOf(snapshot.holdings.data));
+}
+
 /**
  * Up to four starter rules fitted to the treasury: a pool of candidates whose
  * coins and limits come from its own holdings (top coin, stablecoin share,
  * total value), one per family where it can, filled up from the rest.
- * Deterministic: the same snapshot gives the same rules. With no holdings, the
- * three rules that need none.
+ * Deterministic: the same snapshot gives the same rules (the fallback when a
+ * picker varies them). With no holdings, the three rules that need none.
  */
 export function starterRules(snapshot: RuleSnapshot): StarterRule[] {
-  if (snapshot.holdings.status !== "ok" || snapshot.holdings.data.coins.length === 0) return FALLBACK.map((r) => ({ ...r }));
-  return pick(candidatePool(fitOf(snapshot.holdings.data))).map(({ text, check }) => ({ text, check }));
+  if (!hasHoldings(snapshot)) return FALLBACK.map((r) => ({ ...r }));
+  return defaultPick(starterCandidates(snapshot)).map(({ text, check }) => ({ text, check }));
 }
