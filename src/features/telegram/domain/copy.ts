@@ -5,6 +5,10 @@ export function linkedLine(treasuryLabel: string): string {
   return `Linked to ${treasuryLabel}. I'll post payments out, big price moves and broken rules here. Mention me to ask anything. I can't move money.`;
 }
 
+export function alreadyLinkedLine(treasuryLabel: string): string {
+  return `This group is already linked to ${treasuryLabel}. Mention me to ask anything.`;
+}
+
 export const BAD_CODE_LINE =
   "That code didn't work. It may have expired or been used already. Open your treasury's Alerts tab for a fresh one, then send /link and the code here.";
 export const NO_CODE_LINE = "Send /link and the code from your treasury's Alerts tab, like /link 7GK2-4821.";
