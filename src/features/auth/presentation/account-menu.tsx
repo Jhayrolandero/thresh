@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { LogOutIcon } from "lucide-react";
+import { LogOutIcon, ShieldIcon } from "lucide-react";
 
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 
@@ -10,9 +11,9 @@ import { logOut } from "./solana-wallets";
 
 /**
  * The logged-in wallet in the header (Main-squads artboard: a dither square and the short
- * address). Clicking it opens a one-item menu: Log out, which clears the session cookie.
+ * address). Clicking it opens a menu: Admin (operators only, decided on the server) and Log out, which clears the session cookie.
  */
-export function AccountMenu({ wallet }: { wallet: string }) {
+export function AccountMenu({ wallet, admin = false }: { wallet: string; admin?: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -58,6 +59,17 @@ export function AccountMenu({ wallet }: { wallet: string }) {
       </button>
       {open && (
         <div role="menu" className="absolute top-9 right-0 z-40 min-w-40 border border-line-2 bg-card p-1 shadow-[0_12px_32px_rgba(0,0,0,0.6)]">
+          {admin && (
+            <Link
+              href="/admin"
+              role="menuitem"
+              onClick={() => setOpen(false)}
+              className="flex h-8 w-full items-center gap-2 px-2.5 text-left text-[13px] text-muted-foreground hover:bg-raise hover:text-foreground"
+            >
+              <ShieldIcon className="size-3.5" strokeWidth={1.75} aria-hidden />
+              Admin
+            </Link>
+          )}
           <button
             type="button"
             role="menuitem"

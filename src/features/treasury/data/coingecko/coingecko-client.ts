@@ -1,6 +1,7 @@
 import type { z } from "zod";
 
 import type { WalletBalances } from "../../domain/holding";
+import type { KeyInfo } from "../../domain/key-info";
 import type { MarketSummary } from "../../domain/market-summary";
 import type { NewsItem } from "../../domain/news-item";
 import type { PoolDepth } from "../../domain/pool-depth";
@@ -8,6 +9,7 @@ import type { CoinPrice, PricePoint } from "../../domain/price";
 import type { CoinMatch, SolanaToken } from "../../domain/solana-token";
 import type { Transfer } from "../../domain/transfer";
 import type { TrendingCoin } from "../../domain/trending-coin";
+import { keyDto, toKeyInfo } from "./dto/key";
 import {
   globalDto,
   globalMarketCapChartDto,
@@ -100,6 +102,8 @@ export type CoinGeckoClient = {
   getSolanaToken(coinId: string): Promise<SolanaToken | null>;
   /** The coin of a Solana mint; null when CoinGecko doesn't know it (HTTP 404). */
   getSolanaTokenByMint(mint: string): Promise<SolanaToken | null>;
+  /** The key's plan, rate limit and calls used this month (GET /key; Pro API only). */
+  getKeyInfo(): Promise<KeyInfo>;
 };
 
 type Query = Record<string, string | number | undefined>;
@@ -184,6 +188,10 @@ export function createCoinGeckoClient(options: CoinGeckoClientOptions): CoinGeck
         coinDetailDto,
       );
       return toSolanaToken(dto);
+    },
+
+    async getKeyInfo() {
+      return toKeyInfo(await get("/key", {}, keyDto));
     },
 
     async getSolanaTokenByMint(mint) {

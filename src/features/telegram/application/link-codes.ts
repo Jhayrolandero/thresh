@@ -17,7 +17,7 @@ export type IssuedCode = { code: string; expiresAt: number; issuedAt: number };
 const MAX_DRAWS = 5;
 
 /** A fresh code for a watched treasury; null when the treasury is not watched. */
-export async function issueLinkCode(deps: LinkCodeDeps, target: { address: string; network: SolanaNetwork }): Promise<IssuedCode | null> {
+export async function issueLinkCode(deps: LinkCodeDeps, target: { address: string; network: SolanaNetwork }, issuedByWallet: string | null = null): Promise<IssuedCode | null> {
   const treasury = await deps.treasuries.get(target.address, target.network);
   if (!treasury) return null;
   const issuedAt = deps.now();
@@ -25,7 +25,7 @@ export async function issueLinkCode(deps: LinkCodeDeps, target: { address: strin
   for (let draw = 0; draw < MAX_DRAWS; draw += 1) {
     const code = generateLinkCode(deps.random);
     try {
-      await deps.telegram.issueCode({ treasuryId: treasury.id, code, expiresAt: new Date(expiresAt), now: new Date(issuedAt) });
+      await deps.telegram.issueCode({ treasuryId: treasury.id, code, expiresAt: new Date(expiresAt), now: new Date(issuedAt), issuedByWallet });
       return { code, expiresAt, issuedAt };
     } catch (error) {
       if (!(error instanceof LinkCodeTakenError)) throw error;

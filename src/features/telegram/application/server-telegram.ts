@@ -26,8 +26,8 @@ export function getServerLinkState(target: Target): Promise<LinkState> {
 export type ServerLinkCode = { code: string; deepLink: string; command: string; expiresInMs: number };
 
 /** A fresh code and the two ways to use it; null when the treasury is not watched. */
-export async function issueServerLinkCode(target: Target): Promise<ServerLinkCode | null> {
-  const issued = await issueLinkCode({ ...repositories(), now: Date.now, random: (n) => randomBytes(n) }, target);
+export async function issueServerLinkCode(target: Target, issuedByWallet: string | null = null): Promise<ServerLinkCode | null> {
+  const issued = await issueLinkCode({ ...repositories(), now: Date.now, random: (n) => randomBytes(n) }, target, issuedByWallet);
   if (!issued) return null;
   return {
     code: issued.code,

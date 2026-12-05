@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 import type { AskThresh, GroupAnswer } from "@/features/telegram/application/ask-thresh";
+import type { RecordActivity } from "@/features/ops/application/record-activity";
 import { executeAction, type ExecuteDeps } from "@/features/telegram/application/execute-action";
 import { createCallbackHandler } from "@/features/telegram/application/handle-callback";
 import { createMessageHandler } from "@/features/telegram/application/handle-message";
@@ -46,6 +47,7 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
   let ask: ReturnType<typeof vi.fn<AskThresh>>;
   let work: Promise<void>[];
   let draftVote: ReturnType<typeof vi.fn<ExecuteDeps["draftVote"]>>;
+  let record: ReturnType<typeof vi.fn<RecordActivity>>;
   let handleMessage: ReturnType<typeof createMessageHandler>;
   let handleCallback: ReturnType<typeof createCallbackHandler>;
 
@@ -69,6 +71,7 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
     ask = vi.fn<AskThresh>();
     work = [];
     draftVote = vi.fn<ExecuteDeps["draftVote"]>(async () => ({ status: "drafted", draft: DRAFT }));
+    record = vi.fn<RecordActivity>(async () => undefined);
     handleMessage = createMessageHandler({
       bot: { id: 777, username: "thresh_treasury_bot" },
       api,
@@ -79,12 +82,12 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       now: () => clock,
       background: (w) => work.push(w),
     });
-    const executeDeps = { manage: { treasuries: database.treasuries, rules: database.rules }, treasuries: database.treasuries, draftVote };
+    const executeDeps = { manage: { treasuries: database.treasuries, rules: database.rules }, treasuries: database.treasuries, draftVote, record };
     handleCallback = createCallbackHandler({
       api,
       telegram: database.telegram,
       treasuries: database.treasuries,
-      execute: (target, action) => executeAction(executeDeps, target, action),
+      execute: (target, action, by) => executeAction(executeDeps, target, action, by),
       now: () => clock,
       background: (w) => work.push(w),
     });
@@ -163,6 +166,76 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       await settle();
       expect(await rules()).toEqual([]);
       expect(api.edits[0].text).toBe("Couldn't save: That rule's check is not valid.");
+    });
+  });
+
+  describe("the activity log", () => {
+    const target = () => ({ address: WALLET, network: "devnet" });
+
+    it("notes each saved change as done by the Telegram user who tapped Save, on the group's treasury", async () => {
+      const rule = stableRuleAction();
+      const added = await propose(proposes(rule));
+      await handleCallback(tap(added.save, OTHER_ADMIN));
+      await settle();
+      expect(record).toHaveBeenLastCalledWith({ action: "rule_add", detail: rule.text, telegramUserId: OTHER_ADMIN.id, treasury: target() });
+
+      const rename = await propose(proposes({ kind: "rename", label: "Ops Squad" }));
+      await handleCallback(tap(rename.save));
+      await settle();
+      expect(record).toHaveBeenLastCalledWith({ action: "rename", detail: "Ops Squad", telegramUserId: ADMIN.id, treasury: target() });
+
+      const [stored] = await rules();
+      for (const [change, expected] of [
+        [{ kind: "set_rule_enabled", ruleId: stored.id, ruleText: stored.text, enabled: false }, "rule_pause"],
+        [{ kind: "set_rule_enabled", ruleId: stored.id, ruleText: stored.text, enabled: true }, "rule_resume"],
+        [{ kind: "delete_rule", ruleId: stored.id, ruleText: stored.text }, "rule_delete"],
+      ] as const) {
+        const buttons = await propose(proposes(change));
+        await handleCallback(tap(buttons.save));
+        await settle();
+        expect(record).toHaveBeenLastCalledWith(expect.objectContaining({ action: expected, detail: stored.text, telegramUserId: ADMIN.id }));
+      }
+    });
+
+    it("notes a vote only when one was drafted: not one that was already open, not a refused one", async () => {
+      const draft = { kind: "draft_vote", ruleId: "11111111-1111-4111-8111-111111111111", ruleText: "Keep SOL low", network: "devnet" } as const;
+      const first = await propose(proposes(draft));
+      await handleCallback(tap(first.save));
+      await settle();
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenLastCalledWith({ action: "vote_draft", detail: "Keep SOL low", telegramUserId: ADMIN.id, treasury: target() });
+
+      draftVote.mockResolvedValueOnce({ status: "already_open", draft: DRAFT });
+      const open = await propose(proposes(draft));
+      await handleCallback(tap(open.save));
+      await settle();
+      draftVote.mockResolvedValueOnce({ status: "refused", reason: "That rule isn't broken now." });
+      const refused = await propose(proposes(draft));
+      await handleCallback(tap(refused.save));
+      await settle();
+      expect(record).toHaveBeenCalledTimes(1);
+    });
+
+    it("notes nothing for a change that failed, a Cancel, or a tap by a member", async () => {
+      const rule = stableRuleAction();
+      await database.rules.add(treasuryId, [{ text: rule.text, check: rule.check, addedBy: "you" }]);
+      const failed = await propose(proposes(rule));
+      await handleCallback(tap(failed.save));
+      await settle();
+      const cancelled = await propose(proposes({ kind: "rename", label: "Nope" }));
+      await handleCallback(tap(cancelled.cancel));
+      const member = await propose(proposes({ kind: "rename", label: "Nope too" }));
+      await handleCallback(tap(member.save, MEMBER));
+      await settle();
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it("a change is still Saved when the log itself fails", async () => {
+      record.mockRejectedValue(new Error("db down"));
+      const buttons = await propose(proposes({ kind: "rename", label: "Ops Squad" }));
+      await handleCallback(tap(buttons.save));
+      await settle();
+      expect(api.edits[0].text).toMatch(/^Saved by @maya/);
     });
   });
 

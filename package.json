@@ -25,7 +25,8 @@
     "e2e:alerts": "tsx --conditions=react-server scripts/e2e-alerts.ts",
     "squads:draft-check": "tsx --conditions=react-server scripts/squads-draft-check.ts",
     "e2e:squad-setup": "tsx --conditions=react-server scripts/e2e-squad-setup.ts",
-    "e2e:login": "tsx --conditions=react-server scripts/e2e-login.ts"
+    "e2e:login": "tsx --conditions=react-server scripts/e2e-login.ts",
+    "e2e:admin": "tsx --conditions=react-server scripts/e2e-admin.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.113",

@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, index, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, index, integer, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
+import { ACTIVITY_ACTIONS } from "@/features/ops/domain/activity";
 import { RULE_AUTHORS } from "@/features/rules/domain/rule";
 import { ACTION_STATUSES } from "@/features/telegram/domain/pending-action";
 import { ALERT_KINDS, TELEGRAM_STATUSES } from "@/features/watch/domain/alert";
@@ -67,6 +68,8 @@ export const linkCodes = pgTable(
       .references(() => treasuries.id, { onDelete: "cascade" }),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     usedAt: timestamp("used_at", { withTimezone: true }),
+    /** The wallet that asked for the code on the web; null for a code made by a script. Carried to the group's link in the activity log. */
+    issuedByWallet: text("issued_by_wallet"),
   },
   (t) => [index("link_codes_treasury_id_idx").on(t.treasuryId)],
 );
@@ -199,3 +202,31 @@ export const watchState = pgTable("watch_state", {
   leaseUntil: timestamp("lease_until", { withTimezone: true }),
 });
 
+
+/** Every wallet that has logged in (ops feature): first and last time seen and how many logins. */
+export const appUsers = pgTable("app_users", {
+  wallet: text("wallet").primaryKey(),
+  firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  loginCount: integer("login_count").notNull().default(1),
+});
+
+/**
+ * What people did in Thresh, one row per action (ops feature). A web action carries the session
+ * wallet; a Telegram Save tap carries the Telegram user id (and the wallet that issued the group's link
+ * code, for a link). No history before this table was added. A treasury that is removed leaves its events.
+ */
+export const activityEvents = pgTable(
+  "activity_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    wallet: text("wallet"),
+    telegramUserId: bigint("telegram_user_id", { mode: "number" }),
+    action: text("action", { enum: ACTIVITY_ACTIONS }).notNull(),
+    treasuryId: uuid("treasury_id").references(() => treasuries.id, { onDelete: "set null" }),
+    /** What the action was about in words (a rule's text, a new name); never a secret. */
+    detail: text("detail"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("activity_events_created_at_idx").on(t.createdAt), index("activity_events_wallet_idx").on(t.wallet)],
+);

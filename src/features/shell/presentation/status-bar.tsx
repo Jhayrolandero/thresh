@@ -1,11 +1,19 @@
 "use client";
 
+import { usePathname } from "next/navigation";
+import { Suspense } from "react";
 import { DatabaseIcon } from "lucide-react";
 
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 import { useShellState } from "./shell-state";
 
 const CELL = "flex items-center gap-2 px-3.5";
+
+/** Reading the path is a runtime value: it streams in on its own, so the rest of the bar still prerenders. */
+function OperatorCell() {
+  if (usePathname() !== "/admin") return null;
+  return <div className={`${CELL} border-l border-border font-mono text-[11px] text-dim`}>Operator view</div>;
+}
 
 /** The bottom bar: how often Thresh checks, the Sidebar toggle, when prices were read, and the CoinGecko credit. */
 export function StatusBar({ pace }: { pace: string }) {
@@ -29,6 +37,9 @@ export function StatusBar({ pace }: { pace: string }) {
         Sidebar
       </button>
       <div className="flex-1" />
+      <Suspense fallback={null}>
+        <OperatorCell />
+      </Suspense>
       {pricesAsOf !== null && (
         <div className={`${CELL} border-l border-border font-mono text-[11px] text-dim`} data-prices-as-of="">
           Prices as of {new Date(pricesAsOf).toISOString().slice(11, 16)} UTC

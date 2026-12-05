@@ -3,6 +3,8 @@ import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-re
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
+import { recordInBackground, type RecordActivity } from "@/features/ops/application/record-activity";
+
 import type { TelegramRepository } from "../data/telegram-repository";
 import type { ChatLimiter } from "../domain/chat-limiter";
 import {
@@ -55,6 +57,8 @@ export type MessageHandlerDeps = {
   ask: AskThresh;
   limiter: ChatLimiter;
   now: () => number;
+  /** Notes a group link in the activity log (ops feature); absent: nothing is recorded. */
+  record?: RecordActivity;
   /**
    * Where a question's answer runs. A long answer must not hold up the next
    * update (a /link in another group): the default lets it run on its own;
@@ -81,8 +85,8 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
   async function link(message: IncomingMessage, codeText: string) {
     const code = parseLinkCode(codeText);
     if (!code) return reply(message, codeText ? BAD_CODE_LINE : NO_CODE_LINE);
-    const treasuryId = await deps.telegram.redeemCode(code, new Date(deps.now()));
-    const treasury = treasuryId ? await deps.treasuries.getById(treasuryId) : null;
+    const redeemed = await deps.telegram.redeemCode(code, new Date(deps.now()));
+    const treasury = redeemed ? await deps.treasuries.getById(redeemed.treasuryId) : null;
     if (!treasury) {
       // A used code in a group that is already linked (e.g. the "Add to group" start
       // link already redeemed it): say so instead of "that code didn't work".
@@ -100,6 +104,8 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
     } catch {
       return reply(message, LINK_FAILED_LINE);
     }
+    // The wallet that asked for the code on the web, and the Telegram user who sent it to the group.
+    recordInBackground(deps.record, { action: "telegram_link", wallet: redeemed?.issuedByWallet ?? null, telegramUserId: message.from?.id ?? null, treasury: { id: treasury.id } });
     return reply(message, linkedLine(labelOf(treasury)));
   }
 

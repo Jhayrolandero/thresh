@@ -64,6 +64,13 @@
       "when": 1796402384170,
       "tag": "0008_login_nonces",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796446691265,
+      "tag": "0009_groovy_sauron",
+      "breakpoints": true
     }
   ]
 }
