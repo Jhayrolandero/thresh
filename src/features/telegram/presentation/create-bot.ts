@@ -29,7 +29,7 @@ export function toIncoming(message: TextMessage): IncomingMessage {
       length: entity.length,
       userId: entity.type === "text_mention" ? entity.user.id : undefined,
     })),
-    replyTo: replyTo ? { fromUserId: replyTo.from?.id, text: replyTo.text } : undefined,
+    replyTo: replyTo ? { fromUserId: replyTo.from?.id, messageId: replyTo.message_id, text: replyTo.text } : undefined,
   };
 }
 
@@ -58,6 +58,21 @@ function toApi(api: Context["api"]): TelegramApi {
         },
       });
       return sent.message_id;
+    },
+    async sendChoices(chatId, text, options) {
+      const sent = await api.sendMessage(chatId, text, {
+        reply_parameters: options.replyToMessageId ? { message_id: options.replyToMessageId, allow_sending_without_reply: true } : undefined,
+        link_preview_options: { is_disabled: true },
+        // One button to a row: treasury names can be long.
+        reply_markup: { inline_keyboard: options.choices.map((choice) => [{ text: choice.label, callback_data: choice.data }]) },
+      });
+      return sent.message_id;
+    },
+    async editChoices(chatId, messageId, text, choices) {
+      await api.editMessageText(chatId, messageId, text, {
+        link_preview_options: { is_disabled: true },
+        reply_markup: { inline_keyboard: choices.map((choice) => [{ text: choice.label, callback_data: choice.data }]) },
+      });
     },
     async editMessage(chatId, messageId, text) {
       // No reply_markup: editing without one takes the buttons away.

@@ -4,6 +4,7 @@ import { bigint, boolean, index, integer, jsonb, pgEnum, pgTable, text, timestam
 import { ACTIVITY_ACTIONS } from "@/features/ops/domain/activity";
 import { RULE_AUTHORS } from "@/features/rules/domain/rule";
 import { ACTION_STATUSES } from "@/features/telegram/domain/pending-action";
+import { CHOICE_STATUSES } from "@/features/telegram/domain/treasury-choice";
 import { ALERT_KINDS, TELEGRAM_STATUSES } from "@/features/watch/domain/alert";
 
 import { SOLANA_NETWORKS } from "../../domain/solana-account";
@@ -104,6 +105,33 @@ export const telegramActions = pgTable(
 );
 
 /**
+ * A "Which treasury?" question waiting for a tap (telegram feature): the member's request, kept so the tap
+ * continues it exactly (Telegram nests only one reply level, so it can't be read back from the message).
+ * The first treasury tap claims it with one UPDATE (status pending to picked, before expires_at), so two
+ * fast taps give one answer. `treasury_ids` is the likely treasuries, most likely first: a button carries
+ * its position in it, and "More…" pages through it. Not tied to a treasury row: the ids are checked
+ * against the group's links when a button is tapped.
+ */
+export const telegramChoices = pgTable("telegram_choices", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  chatId: bigint("chat_id", { mode: "number" }).notNull(),
+  /** Telegram user id of the member who asked; null when Telegram gave no sender (an anonymous admin). */
+  askedBy: bigint("asked_by", { mode: "number" }),
+  /** The member's message, so the continued request can be answered in its thread. */
+  messageId: bigint("message_id", { mode: "number" }).notNull(),
+  /** The question without the @mention. */
+  text: text("text").notNull(),
+  /** When it replied to one of the bot's messages: that message's text and id. */
+  replyToText: text("reply_to_text"),
+  replyToMessageId: bigint("reply_to_message_id", { mode: "number" }),
+  treasuryIds: jsonb("treasury_ids").notNull(),
+  status: text("status", { enum: CHOICE_STATUSES }).notNull().default("pending"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+});
+
+/**
  * A one-use sign-in nonce (auth feature). The wallet signs the message built from it, its issued-at
  * time and the domain it was issued for; verifying claims it with one UPDATE (used_at), before expires_at.
  */
@@ -177,10 +205,16 @@ export const alerts = pgTable(
     squadDraftId: uuid("squad_draft_id").references(() => squadDrafts.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     telegramMessageId: bigint("telegram_message_id", { mode: "number" }),
+    /** The chat the alert was posted to: message ids are per chat, so a reply is matched on both. Null for alerts posted before this was kept. */
+    telegramChatId: bigint("telegram_chat_id", { mode: "number" }),
     /** Where the alert is on its way to Telegram; the failed tries are counted in the value (see watch/domain/alert.ts). */
     telegramStatus: text("telegram_status", { enum: TELEGRAM_STATUSES }).notNull().default("pending"),
   },
-  (t) => [unique("alerts_dedupe_key_unique").on(t.dedupeKey), index("alerts_treasury_created_idx").on(t.treasuryId, t.createdAt)],
+  (t) => [
+    unique("alerts_dedupe_key_unique").on(t.dedupeKey),
+    index("alerts_treasury_created_idx").on(t.treasuryId, t.createdAt),
+    index("alerts_telegram_post_idx").on(t.telegramChatId, t.telegramMessageId),
+  ],
 );
 
 /** What the watch loop saw last time, per treasury: the baseline the next tick compares with. */

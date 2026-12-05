@@ -9,6 +9,16 @@ export function alreadyLinkedLine(treasuryLabel: string): string {
   return `This group is already linked to ${treasuryLabel}. Mention me to ask anything.`;
 }
 
+/** A group that already follows several treasuries got a used code again. */
+export function alreadyLinkedManyLine(treasuryLabels: readonly string[]): string {
+  return `This group already follows ${treasuryLabels.length} treasuries: ${treasuryLabels.join(", ")}. Mention me to ask anything.`;
+}
+
+/** A group's second (or later) treasury was linked; the first one's line stays linkedLine. */
+export function followsManyLine(treasuryLabel: string, count: number): string {
+  return `Linked to ${treasuryLabel}. This group now follows ${count} treasuries.`;
+}
+
 export const BAD_CODE_LINE =
   "That code didn't work. It may have expired or been used already. Open your treasury's Alerts tab for a fresh one, then send /link and the code here.";
 export const NO_CODE_LINE = "Send /link and the code from your treasury's Alerts tab, like /link 7GK2-4821.";
@@ -27,5 +37,18 @@ export const STALE_BUTTON_LINE = "This request is no longer available.";
 export const HANDLED_LINE = "Already handled.";
 export const EXPIRED_TAP_LINE = "This request expired.";
 export const UNLINKED_TAP_LINE = "This group isn't linked to that treasury any more.";
+export const CHOOSE_TREASURY_LINE = "Which treasury?";
+export const REQUEST_GONE_LINE = "I can't find that question any more. Ask it again.";
+/** What the "Which treasury?" message becomes once a button is tapped (its buttons go). */
+export const pickedTreasuryLine = (treasuryLabel: string): string => `Asking about ${treasuryLabel}.`;
+
+/**
+ * The first line of a proposal, answer, alert or result in a group that follows
+ * several treasuries, so the group always sees which one. A group with one
+ * treasury gets nothing added.
+ */
+export const treasuryHeading = (treasuryLabel: string): string => `[${treasuryLabel}]`;
+export const headed = (heading: string | null, text: string): string => (heading ? `${heading}\n${text}` : text);
+
 export const SAVING_LINE = "Saving…";
 export const CANCELLED_TAP_LINE = "Cancelled.";

@@ -14,13 +14,14 @@ export function alertsTabUrl(baseUrl: string, address: string, network: SolanaNe
 /**
  * What goes to the group, as plain text (no parse mode, so nothing needs escaping):
  * the title, the explanation, the vote (a link, or why there is none), the app
- * link, the source line and the CoinGecko credit.
+ * link, the source line and the CoinGecko credit. A group that follows several
+ * treasuries gets the treasury's name as the first line (heading).
  */
 export function telegramText(
   alert: Pick<NewAlert, "title" | "body" | "source" | "facts">,
-  links: { voteUrl: string | null; alertsUrl: string; voteWarning?: string | null },
+  links: { voteUrl: string | null; alertsUrl: string; voteWarning?: string | null; heading?: string | null },
 ): string {
-  const lines = [alert.title, "", alert.body];
+  const lines = [...(links.heading ? [links.heading] : []), alert.title, "", alert.body];
   const vote = alert.facts.kind === "rule_broken" ? alert.facts.vote : null;
   if (vote && vote.status !== "none" && links.voteUrl) lines.push("", `Review the draft vote${links.voteWarning ? ` (${links.voteWarning})` : ""}: ${links.voteUrl}`);
   else if (vote && vote.status === "none") lines.push("", `No vote was drafted: ${vote.reason}`);

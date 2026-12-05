@@ -20,7 +20,7 @@ export type AlertStore = {
   insertNew(treasuryId: string, items: AlertToStore[]): Promise<StoredAlert[]>;
   /** Alerts of the treasury made since `sinceMs` whose post to Telegram is still to be tried. */
   awaitingPost(treasuryId: string, sinceMs: number): Promise<StoredAlert[]>;
-  markPosted(id: string, messageId: number): Promise<void>;
+  markPosted(id: string, messageId: number, chatId: number): Promise<void>;
   setStatus(id: string, status: TelegramStatus): Promise<void>;
 };
 
@@ -56,12 +56,27 @@ export class AlertRepository implements AlertStore {
       .orderBy(alerts.createdAt);
   }
 
-  async markPosted(id: string, messageId: number): Promise<void> {
-    await this.db.update(alerts).set({ telegramStatus: "posted", telegramMessageId: messageId }).where(eq(alerts.id, id));
+  async markPosted(id: string, messageId: number, chatId: number): Promise<void> {
+    await this.db.update(alerts).set({ telegramStatus: "posted", telegramMessageId: messageId, telegramChatId: chatId }).where(eq(alerts.id, id));
   }
 
   async setStatus(id: string, status: TelegramStatus): Promise<void> {
     await this.db.update(alerts).set({ telegramStatus: status }).where(eq(alerts.id, id));
+  }
+
+  /**
+   * The treasury whose alert was posted as this message of this chat, among the given treasuries (the ones
+   * the chat follows). Message ids are only unique within a chat, so both are matched; an alert posted
+   * before the chat was kept matches nothing (the caller falls back to reading the replied text).
+   */
+  async treasuryOfPost(chatId: number, messageId: number, treasuryIds: readonly string[]): Promise<string | null> {
+    if (treasuryIds.length === 0) return null;
+    const [row] = await this.db
+      .select({ treasuryId: alerts.treasuryId })
+      .from(alerts)
+      .where(and(eq(alerts.telegramChatId, chatId), eq(alerts.telegramMessageId, messageId), eq(alerts.telegramStatus, "posted"), inArray(alerts.treasuryId, [...treasuryIds])))
+      .limit(1);
+    return row?.treasuryId ?? null;
   }
 
   /** The link to a stored draft vote on Solana Explorer (on its treasury's network); null when the draft is gone. */
@@ -112,6 +127,7 @@ export function memoryAlertStore(now: () => number = Date.now): AlertStore & { r
           squadDraftId: a.squadDraftId,
           createdAt: new Date(now()),
           telegramMessageId: null,
+          telegramChatId: null,
           telegramStatus: a.telegramStatus,
         };
         rows.push(row);
@@ -124,8 +140,8 @@ export function memoryAlertStore(now: () => number = Date.now): AlertStore & { r
         .filter((r) => r.treasuryId === treasuryId && RETRY_STATUSES.includes(r.telegramStatus) && r.createdAt.getTime() >= sinceMs)
         .map((r) => ({ ...r }));
     },
-    async markPosted(id, messageId) {
-      set(id, { telegramStatus: "posted", telegramMessageId: messageId });
+    async markPosted(id, messageId, chatId) {
+      set(id, { telegramStatus: "posted", telegramMessageId: messageId, telegramChatId: chatId });
     },
     async setStatus(id, status) {
       set(id, { telegramStatus: status });

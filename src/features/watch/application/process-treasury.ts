@@ -1,6 +1,8 @@
 import type { PaymentOut } from "@/features/treasury/domain/payments";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
+import { treasuryLabel } from "@/features/treasury/domain/treasury-label";
+import { treasuryHeading } from "@/features/telegram/domain/copy";
 import { MAINNET_VOTE_WARNING } from "@/features/vote-drafts/domain/vote-draft";
 
 import type { AlertStore, AlertToStore, StoredAlert } from "../data/alert-repository";
@@ -164,9 +166,11 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
 
     if (chatId !== null) {
       const due = await deps.alerts.awaitingPost(treasury.id, nowMs - NEW_WINDOW_MS);
+      // A group that follows several treasuries sees which one each alert is about.
+      const heading = due.length > 0 && (await deps.telegram.groupSize(chatId).catch(() => 1)) > 1 ? treasuryHeading(treasuryLabel(treasury)) : null;
       for (const alert of due) {
         ctx.assertLive();
-        if (await post(deps, treasury, chatId, alert)) result.posted += 1;
+        if (await post(deps, treasury, chatId, alert, heading)) result.posted += 1;
         else result.postFailed += 1;
       }
     }
@@ -188,15 +192,15 @@ async function withNews(draft: AlertDraft, coin: HeldCoin, news: ProcessDeps["ne
 }
 
 /** Posts one stored alert; the outcome is stored (posted with its message id, or one more failed try). */
-async function post(deps: ProcessDeps, treasury: WatchedTreasury, chatId: number, alert: StoredAlert): Promise<boolean> {
+async function post(deps: ProcessDeps, treasury: WatchedTreasury, chatId: number, alert: StoredAlert, heading: string | null): Promise<boolean> {
   try {
     const voteUrl = alert.squadDraftId ? await deps.voteUrl(alert.squadDraftId) : null;
     const text = telegramText(
       { title: alert.title, body: alert.body, source: alert.source, facts: alert.facts as AlertFacts },
-      { voteUrl, alertsUrl: alertsTabUrl(deps.appBaseUrl, treasury.address, treasury.network), voteWarning: treasury.network === "mainnet" ? MAINNET_VOTE_WARNING : null },
+      { voteUrl, alertsUrl: alertsTabUrl(deps.appBaseUrl, treasury.address, treasury.network), voteWarning: treasury.network === "mainnet" ? MAINNET_VOTE_WARNING : null, heading },
     );
     const messageId = await deps.telegram.post(chatId, text);
-    await deps.alerts.markPosted(alert.id, messageId);
+    await deps.alerts.markPosted(alert.id, messageId, chatId);
     return true;
   } catch {
     await deps.alerts.setStatus(alert.id, afterFailedPost(alert.telegramStatus)).catch(() => undefined);

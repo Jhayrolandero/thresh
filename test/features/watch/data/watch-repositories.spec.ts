@@ -56,6 +56,22 @@ describe("alerts and watch state (in-process Postgres, real migration files)", (
     expect(await db.select().from(alerts)).toHaveLength(3);
   });
 
+  it("finds the treasury whose alert was posted as this message of this chat, among the given treasuries", async () => {
+    const t = await seed();
+    const [stored] = await alertRepo.insertNew(t.id, [item("a")]);
+    await alertRepo.markPosted(stored.id, 4242, -1001);
+    expect(await alertRepo.treasuryOfPost(-1001, 4242, [t.id])).toBe(t.id);
+    expect(await alertRepo.treasuryOfPost(-1001, 4242, ["00000000-0000-4000-8000-000000000000"])).toBeNull();
+    expect(await alertRepo.treasuryOfPost(-1001, 4242, [])).toBeNull();
+    expect(await alertRepo.treasuryOfPost(-1001, 1, [t.id])).toBeNull();
+    // The same message id in another chat is another message: a treasury that moved groups can't claim it.
+    expect(await alertRepo.treasuryOfPost(-2002, 4242, [t.id])).toBeNull();
+    // An alert posted before the chat was kept (null) matches nothing.
+    const [older] = await alertRepo.insertNew(t.id, [item("old")]);
+    await db.update(alerts).set({ telegramStatus: "posted", telegramMessageId: 99 }).where(eq(alerts.id, older.id));
+    expect(await alertRepo.treasuryOfPost(-1001, 99, [t.id])).toBeNull();
+  });
+
   it("lists alerts newest first with the draft vote they link to", async () => {
     const t = await seed();
     const drafts = new SquadDraftRepository(db);
@@ -77,7 +93,7 @@ describe("alerts and watch state (in-process Postgres, real migration files)", (
     const id = (key: string) => stored.find((s) => s.dedupeKey === key)!.id;
     await alertRepo.setStatus(id("b"), "failed_2");
     await alertRepo.setStatus(id("c"), "failed_3");
-    await alertRepo.markPosted(id("d"), 4_000_000_001);
+    await alertRepo.markPosted(id("d"), 4_000_000_001, -1001);
     await alertRepo.setStatus(id("e"), "not_linked");
     const due = await alertRepo.awaitingPost(t.id, Date.now() - 3600_000);
     expect(due.map((a) => a.dedupeKey).sort()).toEqual(["a", "b"]);

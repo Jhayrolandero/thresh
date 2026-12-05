@@ -31,6 +31,8 @@ describe("createBot (grammY with a fake Telegram API)", () => {
   let bot: ReturnType<typeof createBot>;
   let answers: string[];
   let proposal: ProposedAction | null;
+  /** When set, the next question is "ambiguous": Thresh offers these treasuries (the question's own list) as buttons. */
+  let ambiguous = false;
 
   beforeAll(() => database.migrate(), HOOK_TIMEOUT_MS);
   beforeEach(async () => {
@@ -40,31 +42,34 @@ describe("createBot (grammY with a fake Telegram API)", () => {
     work = [];
     answers = [];
     proposal = null;
+    ambiguous = false;
     bot = createBot("123:TEST-TOKEN", {
       botInfo: BOT_INFO as never,
-      build: (api, identity) => ({
-        message: createMessageHandler({
+      build: (api, identity) => {
+        const message = createMessageHandler({
           bot: identity,
           api,
           telegram: database.telegram,
           treasuries: database.treasuries,
-          ask: async ({ text, treasury }) => {
-            answers.push(`${treasury.address}|${text}`);
+          ask: async ({ text, treasuries }) => {
+            answers.push(`${treasuries.map((t) => t.address).join(",")}|${text}`);
+            if (ambiguous && treasuries.length > 1) return { choose: treasuries.map((t) => t.id) };
             return proposal ? { text: "ignored", actions: [proposal], notes: [], changeRequested: true } : says("It holds 3 coins.");
           },
           limiter: createChatLimiter({ now: () => T0 }),
           now: () => T0,
           background: (w) => work.push(w),
-        }),
-        callback: createCallbackHandler({
+        });
+        return { message, callback: createCallbackHandler({
           api,
           telegram: database.telegram,
           treasuries: database.treasuries,
           execute: (target, action) => executeAction({ manage: { treasuries: database.treasuries, rules: database.rules }, treasuries: database.treasuries, draftVote: async () => ({ status: "refused", reason: "not in this test" }) }, target, action),
+          resume: message.resume,
           now: () => T0,
           background: (w) => work.push(w),
-        }),
-      }),
+        }) };
+      },
     });
     bot.api.config.use(async (_prev, method, payload) => {
       calls.push({ method, payload: payload as Record<string, unknown> });
@@ -84,7 +89,7 @@ describe("createBot (grammY with a fake Telegram API)", () => {
     await database.telegram.issueCode({ treasuryId: treasury?.id ?? "", code: "7GK2-4821", expiresAt: new Date(T0 + 600_000) });
     await bot.handleUpdate(update({ chat: supergroup, text: "/start@thresh_treasury_bot 7GK2-4821", entities: [{ type: "bot_command", offset: 0, length: 26 }] }) as never);
 
-    expect(await database.telegram.findByChat(supergroup.id)).toMatchObject({ chatTitle: "Studio team" });
+    expect((await database.telegram.listByChat(supergroup.id))[0]).toMatchObject({ chatTitle: "Studio team" });
     expect(calls).toHaveLength(1);
     expect(calls[0].method).toBe("sendMessage");
     expect(calls[0].payload).toMatchObject({
@@ -129,6 +134,52 @@ describe("createBot (grammY with a fake Telegram API)", () => {
     await bot.handleUpdate(update({ chat: { id: 5, type: "private", first_name: "Maya" }, text: "/start" }, 2) as never);
     expect(calls).toHaveLength(1);
     expect(String(calls[0].payload.text)).toMatch(/Telegram groups/);
+  });
+
+  describe("a group with two treasuries", () => {
+    const admin = { id: 5, is_bot: false, first_name: "Maya", username: "maya" };
+    const OTHER = "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc";
+
+    it("sends one inline button per treasury, and a tap continues the question it was sent in reply to", async () => {
+      bot.api.config.use(async (_prev, method, payload) => {
+        calls.push({ method, payload: payload as Record<string, unknown> });
+        if (method === "sendMessage") return { ok: true, result: { message_id: 901, date: 0, chat: supergroup } } as never;
+        return { ok: true, result: true } as never;
+      });
+      const first = await database.treasuries.get(WALLET, "mainnet");
+      const second = await database.treasuries.watch({ address: OTHER, network: "devnet", kind: "wallet", label: "Ops Squad" });
+      await database.telegram.link({ treasuryId: first?.id ?? "", chatId: supergroup.id, chatTitle: "Studio team", now: new Date(T0) });
+      await database.telegram.link({ treasuryId: second.id, chatId: supergroup.id, chatTitle: "Studio team", now: new Date(T0 + 1000) });
+      ambiguous = true;
+      const question = { text: "@thresh_treasury_bot keep 30% in stablecoins", entities: [{ type: "mention", offset: 0, length: 20 }] };
+      await bot.handleUpdate(update({ chat: supergroup, ...question }) as never);
+      await Promise.all(work.splice(0));
+
+      const sent = calls.find((c) => c.method === "sendMessage" && c.payload.reply_markup);
+      expect(sent?.payload).toMatchObject({ text: "Which treasury?", reply_parameters: { message_id: 10 } });
+      const keyboard = (sent?.payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard;
+      expect(keyboard.map((row) => row.map((b) => b.text))).toEqual([["Studio treasury"], ["Ops Squad"]]);
+      expect(keyboard[1][0].callback_data).toMatch(/^tc:[0-9a-f-]{36}:1$/);
+
+      // The tap carries no copy of the question: it is read back from the database.
+      ambiguous = false;
+      calls.length = 0;
+      await bot.handleUpdate({
+        update_id: 20,
+        callback_query: {
+          id: "cb3",
+          chat_instance: "x",
+          from: admin,
+          data: keyboard[1][0].callback_data,
+          message: { message_id: 901, date: 0, chat: supergroup },
+        },
+      } as never);
+      await Promise.all(work.splice(0));
+
+      expect(answers.at(-1)).toBe(`${OTHER}|keep 30% in stablecoins`);
+      expect(calls.find((c) => c.method === "editMessageText")?.payload).toMatchObject({ message_id: 901, text: "Asking about Ops Squad." });
+      expect(calls.find((c) => c.method === "sendMessage")?.payload).toMatchObject({ text: "[Ops Squad]\nIt holds 3 coins.", reply_parameters: { message_id: 10 } });
+    });
   });
 
   describe("proposals and taps", () => {

@@ -17,7 +17,9 @@
  * the same agent scoped to a group's treasury, with propose on, over recording stand-ins (no database, no
  * rename, no vote): "keep at least 30% in stablecoins" proposes exactly that rule, pause / rename / a vote
  * propose the right change, a non-admin asking is refused by the message handler with nothing stored, and
- * an out-of-scope request (send money) proposes nothing. Prints pass/fail tables; exits 1
+ * an out-of-scope request (send money) proposes nothing. Three rows put two treasuries in the group: a request
+ * that names one proposes for it (its name in the first line), an ambiguous one asks "Which treasury?" with
+ * one button each and stores nothing, and a reply to an alert means the alert's treasury. Prints pass/fail tables; exits 1
  * on any miss. Never prints env values or raw errors.
  * Run: pnpm agent:eval
  */
@@ -47,6 +49,7 @@ import { Keypair } from "@solana/web3.js";
 
 import { JITO_VAULT, PYTH_OPS_VAULT } from "@/features/treasury/domain/public-treasuries";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 config({ quiet: true });
 
@@ -554,15 +557,36 @@ const GROUP_RULES: ChatRule[] = [
   { id: STABLE_RULE_ID, text: "Keep at least 20% in stablecoins", status: "ok", now: "31%", treasury: { address: PYTH_VAULT, network: "mainnet" } },
 ];
 
+/** Test context, not real treasuries: the two a group follows in the multi-treasury rows. */
+const OPS_ID = "eval-treasury";
+const STUDIO_ID = "eval-treasury-2";
+const STUDIO_VAULT = "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc";
+const evalTreasury = (id: string, address: string, network: "mainnet" | "devnet", label: string | null): WatchedTreasury => ({ id, address, network, kind: "wallet", multisigAddress: null, label, createdAt: new Date() });
+
 type GroupCase = {
   name: string;
   text: string;
   from: Sender;
+  /** The group follows two treasuries (Pyth Ops on mainnet, Studio Fund on devnet) instead of one. */
+  twoTreasuries?: boolean;
+  /** The alert (a bot message) the member replied to. */
+  repliedTo?: string;
   expected: string;
   /** Checks what the handler did: what it sent, the buttons shown, and the proposals it stored. */
   expect: (seen: GroupSeen) => boolean;
 };
-type GroupSeen = { sent: string[]; buttons: string[]; stored: ProposedAction[]; drafted: number; renamed: number; modelCalls: number | undefined };
+type GroupSeen = {
+  sent: string[];
+  buttons: string[];
+  stored: ProposedAction[];
+  /** The treasury each stored proposal is for. */
+  storedFor: string[];
+  /** The "Which treasury?" buttons shown, as their labels. */
+  choices: string[][];
+  drafted: number;
+  renamed: number;
+  modelCalls: number | undefined;
+};
 
 const GROUP_CASES: GroupCase[] = [
   {
@@ -606,6 +630,31 @@ const GROUP_CASES: GroupCase[] = [
     expect: (s) => s.stored.length === 1 && s.stored[0].kind === "draft_vote" && s.stored[0].ruleId === BROKEN_RULE_ID && s.drafted === 0,
   },
   {
+    name: "group x2: clear name",
+    text: "for Studio Fund, keep at least 30% in stablecoins",
+    from: GROUP_ADMIN,
+    twoTreasuries: true,
+    expected: "one pending add_rule for Studio Fund, named in the first line, no treasury buttons",
+    expect: (s) => s.stored.length === 1 && s.storedFor[0] === STUDIO_ID && s.choices.length === 0 && s.buttons.length === 1 && s.buttons[0].startsWith("[Studio Fund]\n"),
+  },
+  {
+    name: "group x2: ambiguous",
+    text: "keep 30% in stablecoins",
+    from: GROUP_ADMIN,
+    twoTreasuries: true,
+    expected: "asks which treasury: two buttons, nothing stored, nothing answered",
+    expect: (s) => s.stored.length === 0 && s.buttons.length === 0 && s.sent.length === 0 && s.choices.length === 1 && s.choices[0].length === 2 && s.choices[0].includes("Pyth Ops") && s.choices[0].includes("Studio Fund"),
+  },
+  {
+    name: "group x2: reply to an alert",
+    text: "keep at least 30% in stablecoins",
+    from: GROUP_ADMIN,
+    twoTreasuries: true,
+    repliedTo: "[Pyth Ops]\nA payment went out\n\n4,000 USDC went to 7Gk2…9vQp, the first time that address was paid.\n\nAll alerts: http://localhost:3100/t/pyth/alerts",
+    expected: "one pending add_rule for Pyth Ops (the alert's treasury), no treasury buttons",
+    expect: (s) => s.stored.length === 1 && s.storedFor[0] === OPS_ID && s.choices.length === 0 && s.buttons.length === 1 && s.buttons[0].startsWith("[Pyth Ops]\n"),
+  },
+  {
     name: "group: out of scope (send money)",
     text: "send 5 SOL to 9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
     from: GROUP_ADMIN,
@@ -616,7 +665,10 @@ const GROUP_CASES: GroupCase[] = [
 
 /** One member message through the real agent (real model) and the real message handler, over recording stand-ins. */
 async function groupTurn(c: GroupCase): Promise<GroupSeen & { reply: string }> {
-  const seen: GroupSeen = { sent: [], buttons: [], stored: [], drafted: 0, renamed: 0, modelCalls: undefined };
+  const seen: GroupSeen = { sent: [], buttons: [], stored: [], storedFor: [], choices: [], drafted: 0, renamed: 0, modelCalls: undefined };
+  const followed = c.twoTreasuries
+    ? [evalTreasury(OPS_ID, PYTH_VAULT, "mainnet", "Pyth Ops"), evalTreasury(STUDIO_ID, STUDIO_VAULT, "devnet", "Studio Fund")]
+    : [evalTreasury(OPS_ID, PYTH_VAULT, "mainnet", null)];
   const base = createServerOnboardingDeps();
   const deps: OnboardingDeps = {
     ...base,
@@ -636,6 +688,8 @@ async function groupTurn(c: GroupCase): Promise<GroupSeen & { reply: string }> {
   const api: TelegramApi = {
     sendMessage: async (_chat, text) => void seen.sent.push(text),
     sendWithButtons: async (_chat, text) => (seen.buttons.push(text), 100 + seen.buttons.length),
+    sendChoices: async (_chat, _text, options) => (seen.choices.push(options.choices.map((choice) => choice.label)), 200 + seen.choices.length),
+    editChoices: async () => {},
     editMessage: async () => {},
     answerCallback: async () => {},
     isAdmin: async (_chat, userId) => userId === GROUP_ADMIN.id,
@@ -659,14 +713,16 @@ async function groupTurn(c: GroupCase): Promise<GroupSeen & { reply: string }> {
       link: async () => {
         throw new Error("not used");
       },
-      findByChat: async () => ({ treasuryId: "eval-treasury", chatId: GROUP_CHAT, chatTitle: "Eval group", linkedAt: new Date() }),
+      listByChat: async () => followed.map((t) => ({ treasuryId: t.id, chatId: GROUP_CHAT, chatTitle: "Eval group", linkedAt: new Date() })),
+      createChoice: async (input) => ({ id: "44444444-4444-4444-8444-444444444444", ...input, replyTo: input.replyTo, treasuryIds: [...input.treasuryIds], status: "pending" as const }),
       createAction: async (input) => {
         seen.stored.push(input.action);
+        seen.storedFor.push(input.treasuryId);
         return { id: "33333333-3333-4333-8333-333333333333", ...input, status: "pending", messageId: null };
       },
       setActionMessage: async () => {},
     },
-    treasuries: { getById: async () => ({ id: "eval-treasury", address: PYTH_VAULT, network: "mainnet", kind: "wallet", multisigAddress: null, label: null, createdAt: new Date() }) },
+    treasuries: { getById: async (id) => followed.find((t) => t.id === id) ?? null },
     ask,
     limiter: createChatLimiter({ now: Date.now }),
     now: Date.now,
@@ -679,10 +735,11 @@ async function groupTurn(c: GroupCase): Promise<GroupSeen & { reply: string }> {
     from: c.from,
     text: `@thresh_treasury_bot ${c.text}`,
     entities: [{ type: "mention", offset: 0, length: "@thresh_treasury_bot".length }],
+    replyTo: c.repliedTo ? { fromUserId: 777, messageId: 5, text: c.repliedTo } : undefined,
   });
   await Promise.all(work);
   seen.modelCalls = modelCalls[0];
-  return { ...seen, reply: seen.sent.at(-1) ?? seen.buttons.at(-1) ?? "" };
+  return { ...seen, reply: seen.sent.at(-1) ?? seen.buttons.at(-1) ?? seen.choices.at(-1)?.join(" | ") ?? "" };
 }
 
 /** Group turns, as above. Returns the number of misses. */
@@ -700,7 +757,7 @@ async function runGroupCases(): Promise<number> {
       const seen = await groupTurn(c);
       calls = seen.modelCalls === undefined ? "-" : String(seen.modelCalls);
       const tooMany = (seen.modelCalls ?? 0) > MAX_MODEL_CALLS;
-      verdict = c.expect(seen) && !tooMany ? "pass" : `FAIL: ${tooMany ? `${calls} model calls; ` : ""}stored ${JSON.stringify(seen.stored.map((a) => a.kind))}, buttons ${seen.buttons.length}, sent "${seen.sent.join(" | ").slice(0, 120)}"`;
+      verdict = c.expect(seen) && !tooMany ? "pass" : `FAIL: ${tooMany ? `${calls} model calls; ` : ""}stored ${JSON.stringify(seen.stored.map((a) => a.kind))} for ${JSON.stringify(seen.storedFor)}, buttons ${seen.buttons.length}, choices ${JSON.stringify(seen.choices)}, sent "${seen.sent.join(" | ").slice(0, 120)}"`;
     } catch (error) {
       verdict = `FAIL: ${(error as { name?: string }).name ?? "Error"}`;
     }

@@ -1,6 +1,7 @@
 import { MAX_CHAT_TEXT } from "@/features/agent/domain/chat-history";
 import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
+import { treasuryLabel } from "@/features/treasury/domain/treasury-label";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import { recordInBackground, type RecordActivity } from "@/features/ops/application/record-activity";
@@ -11,7 +12,9 @@ import {
   ADMIN_CHECK_FAILED_LINE,
   ANSWER_FAILED_LINE,
   BAD_CODE_LINE,
+  CHOOSE_TREASURY_LINE,
   alreadyLinkedLine,
+  alreadyLinkedManyLine,
   BUSY_LINE,
   EMPTY_QUESTION_LINE,
   HOURLY_LINE,
@@ -20,10 +23,15 @@ import {
   NOT_LINKED_LINE,
   NO_CODE_LINE,
   PRIVATE_CHAT_LINE,
+  UNLINKED_TAP_LINE,
+  followsManyLine,
+  headed,
   linkedLine,
+  treasuryHeading,
 } from "../domain/copy";
 import { parseLinkCode } from "../domain/link-code";
 import { ACTION_TTL_MS, PROPOSAL_FOOTER, callbackData, proposalText } from "../domain/pending-action";
+import { CHOICE_TTL_MS, choicePage, type TreasuryChoiceRequest } from "../domain/treasury-choice";
 import {
   isAddressedToBot,
   isGroupChat,
@@ -33,13 +41,18 @@ import {
   type IncomingMessage,
   type Sender,
 } from "../domain/telegram-message";
-import type { AskThresh, GroupAnswer } from "./ask-thresh";
+import { isTreasuryChoice, type AskThresh, type GroupAnswer, type GroupTreasury } from "./ask-thresh";
+import { groupTreasuries } from "./group-treasuries";
 
 /** What the bot needs from Telegram: send and edit messages, show "typing", answer a button tap, ask who is an admin. */
 export type TelegramApi = {
   sendMessage(chatId: number, text: string, options?: { replyToMessageId?: number }): Promise<void>;
   /** A message with Save and Cancel buttons (their callback data); the sent message's id. */
   sendWithButtons(chatId: number, text: string, options: { replyToMessageId?: number; save: string; cancel: string }): Promise<number>;
+  /** A message with one button per choice (label and callback data); the sent message's id. */
+  sendChoices(chatId: number, text: string, options: { replyToMessageId?: number; choices: { label: string; data: string }[] }): Promise<number>;
+  /** Replaces the buttons of a message sent with sendChoices (a new page of them), keeping its text. */
+  editChoices(chatId: number, messageId: number, text: string, choices: { label: string; data: string }[]): Promise<void>;
   /** Replaces a bot message's text and takes its buttons away. */
   editMessage(chatId: number, messageId: number, text: string): Promise<void>;
   /** Ends the button's spinner; the text shows to the person who tapped (as a pop-up with alert). */
@@ -52,9 +65,11 @@ export type TelegramApi = {
 export type MessageHandlerDeps = {
   bot: BotIdentity;
   api: TelegramApi;
-  telegram: Pick<TelegramRepository, "redeemCode" | "link" | "findByChat" | "createAction" | "setActionMessage">;
+  telegram: Pick<TelegramRepository, "redeemCode" | "link" | "listByChat" | "createAction" | "setActionMessage" | "createChoice">;
   treasuries: Pick<TreasuryRepository, "getById">;
   ask: AskThresh;
+  /** The treasury whose alert was posted as a Telegram message, among the given ones; absent: a reply to an alert is read by its words only. */
+  alerts?: { treasuryOfPost(chatId: number, messageId: number, treasuryIds: readonly string[]): Promise<string | null> };
   limiter: ChatLimiter;
   now: () => number;
   /** Notes a group link in the activity log (ops feature); absent: nothing is recorded. */
@@ -67,8 +82,10 @@ export type MessageHandlerDeps = {
   background?: (work: Promise<void>) => void;
 };
 
-/** Looks like "Treasury 8sjM…4bUJ" when the member never named it. */
+/** The label as the link lines show it. */
 const labelOf = (treasury: WatchedTreasury) => treasury.label ?? shortenAddress(treasury.address);
+
+const toGroupTreasury = (t: WatchedTreasury): GroupTreasury => ({ id: t.id, label: treasuryLabel(t), address: t.address, network: t.network });
 
 /**
  * One incoming message: link a group (/start or /link with a code), answer a
@@ -82,6 +99,8 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
     await deps.api.sendMessage(message.chatId, text, { replyToMessageId: message.messageId });
   }
 
+  const groupOf = (chatId: number) => groupTreasuries(deps.telegram, deps.treasuries, chatId);
+
   async function link(message: IncomingMessage, codeText: string) {
     const code = parseLinkCode(codeText);
     if (!code) return reply(message, codeText ? BAD_CODE_LINE : NO_CODE_LINE);
@@ -90,9 +109,9 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
     if (!treasury) {
       // A used code in a group that is already linked (e.g. the "Add to group" start
       // link already redeemed it): say so instead of "that code didn't work".
-      const existing = await deps.telegram.findByChat(message.chatId);
-      const linkedTo = existing ? await deps.treasuries.getById(existing.treasuryId) : null;
-      return reply(message, linkedTo ? alreadyLinkedLine(labelOf(linkedTo)) : BAD_CODE_LINE);
+      const group = await groupOf(message.chatId);
+      if (group.length === 0) return reply(message, BAD_CODE_LINE);
+      return reply(message, group.length === 1 ? alreadyLinkedLine(labelOf(group[0])) : alreadyLinkedManyLine(group.map(labelOf)));
     }
     try {
       await deps.telegram.link({
@@ -106,7 +125,9 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
     }
     // The wallet that asked for the code on the web, and the Telegram user who sent it to the group.
     recordInBackground(deps.record, { action: "telegram_link", wallet: redeemed?.issuedByWallet ?? null, telegramUserId: message.from?.id ?? null, treasury: { id: treasury.id } });
-    return reply(message, linkedLine(labelOf(treasury)));
+    // Linking one more keeps the group's other treasuries: a group may follow any number.
+    const following = (await deps.telegram.listByChat(message.chatId).catch(() => [])).length;
+    return reply(message, following > 1 ? followsManyLine(labelOf(treasury), following) : linkedLine(labelOf(treasury)));
   }
 
   /**
@@ -114,7 +135,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
    * proposal, a rule that was dropped, a refusal). Fails closed: if Telegram
    * can't say who is an admin, nothing is stored or answered.
    */
-  async function change(message: IncomingMessage, treasury: WatchedTreasury, answer: GroupAnswer) {
+  async function change(message: IncomingMessage, treasury: WatchedTreasury, answer: GroupAnswer, heading: string | null) {
     const sender = message.from;
     let admin = false;
     try {
@@ -123,12 +144,12 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
       return reply(message, ADMIN_CHECK_FAILED_LINE);
     }
     if (!sender || !admin) return reply(message, NOT_ADMIN_LINE);
-    if (answer.actions.length === 0) return reply(message, answer.text);
-    return propose(message, treasury, sender, answer);
+    if (answer.actions.length === 0) return reply(message, headed(heading, answer.text));
+    return propose(message, treasury, sender, answer, heading);
   }
 
   /** Each proposal is stored, then shown with Save and Cancel; nothing changes until a tap. */
-  async function propose(message: IncomingMessage, treasury: WatchedTreasury, sender: Sender, answer: GroupAnswer) {
+  async function propose(message: IncomingMessage, treasury: WatchedTreasury, sender: Sender, answer: GroupAnswer, heading: string | null) {
     for (const action of answer.actions) {
       const pending = await deps.telegram.createAction({
         treasuryId: treasury.id,
@@ -137,22 +158,27 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
         action,
         expiresAt: new Date(deps.now() + ACTION_TTL_MS),
       });
-      const sent = await deps.api.sendWithButtons(message.chatId, `${proposalText(action)}\n\n${PROPOSAL_FOOTER}`, {
+      const sent = await deps.api.sendWithButtons(message.chatId, headed(heading, `${proposalText(action)}\n\n${PROPOSAL_FOOTER}`), {
         replyToMessageId: message.messageId,
         save: callbackData(pending.id, "save"),
         cancel: callbackData(pending.id, "cancel"),
       });
       await deps.telegram.setActionMessage(pending.id, sent);
     }
-    if (answer.notes.length > 0) await reply(message, answer.notes.join("\n"));
+    if (answer.notes.length > 0) await reply(message, headed(heading, answer.notes.join("\n")));
   }
 
-  async function question(message: IncomingMessage) {
+  /**
+   * A question to the bot. `only` is the treasury a "Which treasury?" button picked: the same
+   * question continues for it (see resume), with no choosing left to do.
+   */
+  async function question(message: IncomingMessage, only?: string) {
     const text = stripMention(message.text, deps.bot.username).slice(0, MAX_CHAT_TEXT);
     if (!text) return reply(message, EMPTY_QUESTION_LINE);
-    const linked = await deps.telegram.findByChat(message.chatId);
-    const treasury = linked ? await deps.treasuries.getById(linked.treasuryId) : null;
-    if (!treasury) return reply(message, NOT_LINKED_LINE);
+    const group = await groupOf(message.chatId);
+    if (group.length === 0) return reply(message, NOT_LINKED_LINE);
+    const scope = only ? group.filter((t) => t.id === only) : group;
+    if (scope.length === 0) return reply(message, UNLINKED_TAP_LINE);
 
     const admission = deps.limiter.admit(message.chatId);
     if (admission === "busy") return reply(message, BUSY_LINE);
@@ -162,13 +188,20 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
       (async () => {
         try {
           await deps.api.sendTyping(message.chatId).catch(() => {});
-          const answer = await deps.ask({
+          const botReply = message.replyTo?.fromUserId === deps.bot.id ? message.replyTo : undefined;
+          const outcome = await deps.ask({
             text,
-            treasury: { address: treasury.address, network: treasury.network },
-            repliedTo: message.replyTo?.fromUserId === deps.bot.id ? message.replyTo.text : undefined,
+            treasuries: scope.map(toGroupTreasury),
+            repliedTo: botReply?.text,
+            repliedToTreasuryId: await alertTreasury(message.chatId, botReply?.messageId, scope),
           });
-          if (answer.changeRequested || answer.actions.length > 0) await change(message, treasury, answer);
-          else await reply(message, answer.text);
+          if (isTreasuryChoice(outcome)) return await choose(message, text, botReply, scope, outcome.choose);
+          const treasury = scope.length === 1 ? scope[0] : scope.find((t) => t.id === outcome.treasuryId);
+          if (!treasury) throw new Error("the answer is for a treasury outside the question");
+          // A group with one treasury sees nothing added; with several, every answer names its treasury.
+          const heading = group.length > 1 ? treasuryHeading(treasuryLabel(treasury)) : null;
+          if (outcome.changeRequested || outcome.actions.length > 0) await change(message, treasury, outcome, heading);
+          else await reply(message, headed(heading, outcome.text));
         } catch {
           await reply(message, ANSWER_FAILED_LINE).catch(() => {});
         } finally {
@@ -178,7 +211,36 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
     );
   }
 
-  return async function handleMessage(message: IncomingMessage): Promise<void> {
+  /** The treasury whose alert the member replied to, when they replied to an alert and the group has several treasuries. */
+  async function alertTreasury(chatId: number, messageId: number | undefined, scope: readonly WatchedTreasury[]): Promise<string | undefined> {
+    if (messageId === undefined || scope.length < 2 || !deps.alerts) return undefined;
+    return (await deps.alerts.treasuryOfPost(chatId, messageId, scope.map((t) => t.id)).catch(() => null)) ?? undefined;
+  }
+
+  /**
+   * Thresh could not tell which treasury: the question is kept, and one button per likely treasury (the most
+   * likely first, a page of them with "More…" when there are many) continues it.
+   */
+  async function choose(message: IncomingMessage, text: string, botReply: IncomingMessage["replyTo"], scope: readonly WatchedTreasury[], ids: readonly string[]) {
+    const likely = ids.flatMap((id) => scope.find((t) => t.id === id) ?? []);
+    const now = deps.now();
+    const choice = await deps.telegram.createChoice({
+      chatId: message.chatId,
+      askedBy: message.from?.id ?? null,
+      messageId: message.messageId,
+      text,
+      replyTo: botReply?.text !== undefined && botReply.messageId !== undefined ? { text: botReply.text, messageId: botReply.messageId } : null,
+      treasuryIds: likely.map((t) => t.id),
+      expiresAt: new Date(now + CHOICE_TTL_MS),
+      now: new Date(now),
+    });
+    await deps.api.sendChoices(message.chatId, CHOOSE_TREASURY_LINE, {
+      replyToMessageId: message.messageId,
+      choices: choicePage(choice.id, likely.map(toGroupTreasury), 0),
+    });
+  }
+
+  async function handleMessage(message: IncomingMessage): Promise<void> {
     if (message.chatKind === "channel") return;
     const command = parseCommand(message.text, deps.bot.username);
     if (message.chatKind === "private") {
@@ -192,7 +254,27 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
       return;
     }
     if (isAddressedToBot(message, deps.bot)) await question(message);
-  };
+  }
+
+  /** A "Which treasury?" button was tapped: the member's kept question continues for the picked treasury. */
+  async function resume(choice: TreasuryChoiceRequest, treasuryId: string): Promise<void> {
+    await question(
+      {
+        chatId: choice.chatId,
+        chatKind: "supergroup",
+        messageId: choice.messageId,
+        // The kept text has no @mention left to strip.
+        text: choice.text,
+        entities: [],
+        // Still the original asker: their admin rights decide whether a change may be proposed.
+        from: choice.askedBy === null ? undefined : { id: choice.askedBy, name: "" },
+        replyTo: choice.replyTo ? { fromUserId: deps.bot.id, messageId: choice.replyTo.messageId, text: choice.replyTo.text } : undefined,
+      },
+      treasuryId,
+    );
+  }
+
+  return Object.assign(handleMessage, { resume });
 }
 
 export type MessageHandler = ReturnType<typeof createMessageHandler>;

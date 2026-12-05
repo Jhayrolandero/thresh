@@ -17,6 +17,10 @@
  * admin's Save adds the rule to the database and the Rules tab shows it; Cancel and a tap after the 10 minutes
  * (the handlers' clock is moved) change nothing; pause and delete by tap follow. The group link the demo
  * treasury had is put back, and every row this adds is removed.
+ * Then the multi-treasury part: a second fake group follows two treasuries (the demo one and the e2e Squad's vault).
+ * An ambiguous request ("which treasury?") shows one button per treasury and saves nothing; tapping the Squad's
+ * button continues the same request, shows Save and Cancel with that treasury's name in the first line, and
+ * Save adds the rule to the Squad's treasury only (database and its Rules tab), not to the demo one.
  * Screenshots go to .qa/telegram (or --shots=<dir>). Cleans up its own rows.
  * Needs DATABASE_URL and the migrated tables (pnpm db:migrate).
  * Run: pnpm e2e:telegram http://localhost:3500 [--shots=<dir>]
@@ -38,13 +42,15 @@ import { createCallbackHandler } from "@/features/telegram/application/handle-ca
 import { createMessageHandler, type TelegramApi } from "@/features/telegram/application/handle-message";
 import { TelegramRepository } from "@/features/telegram/data/telegram-repository";
 import { createChatLimiter } from "@/features/telegram/domain/chat-limiter";
-import { NOT_ADMIN_LINE, NOT_ADMIN_TAP_LINE } from "@/features/telegram/domain/copy";
+import { CHOOSE_TREASURY_LINE, NOT_ADMIN_LINE, NOT_ADMIN_TAP_LINE } from "@/features/telegram/domain/copy";
 import { ACTION_TTL_MS, EXPIRED_TEXT } from "@/features/telegram/domain/pending-action";
+import { parsePickData } from "@/features/telegram/domain/treasury-choice";
 import type { IncomingCallback, IncomingMessage, Sender } from "@/features/telegram/domain/telegram-message";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
-import { linkCodes, telegramActions, telegramLinks } from "@/features/treasury/data/db/schema";
+import { linkCodes, telegramActions, telegramChoices, telegramLinks } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
-import { defaultLabel } from "@/features/treasury/domain/treasury-label";
+import { defaultLabel, treasuryLabel } from "@/features/treasury/domain/treasury-label";
+import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import { e2eSquad, logInAs } from "./e2e-wallet";
 
@@ -55,6 +61,9 @@ const BOT = { id: 9208483264, username: "thresh_treasury_bot" };
 /** The devnet demo treasury (the one the watch loop's e2e uses): a made-up group is linked to it for the actions part. */
 const DEMO_VAULT = "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn";
 const ACTIONS_CHAT = { id: -1009999999992, title: "Actions group (fixture)" };
+/** A made-up group that follows two treasuries (the multi-treasury part). */
+const MULTI_CHAT = { id: -1009999999993, title: "Two treasuries (fixture)" };
+const MULTI_RULE_TEXT = "keep at least 42% in stablecoins";
 const ADMIN: Sender = { id: 910001, username: "maya", name: "Maya" };
 const OTHER_ADMIN: Sender = { id: 910002, name: "Noor Ali" };
 const MEMBER: Sender = { id: 910003, username: "sam", name: "Sam" };
@@ -90,6 +99,7 @@ function fakeTelegram() {
   const admins = new Set([ADMIN.id, OTHER_ADMIN.id]);
   const buttons: { chatId: number; messageId: number; text: string; save: string; cancel: string }[] = [];
   const sent: string[] = [];
+  const choices: { chatId: number; messageId: number; text: string; labels: string[]; data: string[] }[] = [];
   const edits: { messageId: number; text: string }[] = [];
   const answers: { text?: string; alert?: boolean }[] = [];
   let nextMessageId = 5000;
@@ -100,12 +110,18 @@ function fakeTelegram() {
       buttons.push({ chatId, messageId, text, save: options.save, cancel: options.cancel });
       return messageId;
     },
+    editChoices: async () => {},
+    sendChoices: async (chatId, text, options) => {
+      const messageId = nextMessageId++;
+      choices.push({ chatId, messageId, text, labels: options.choices.map((c) => c.label), data: options.choices.map((c) => c.data) });
+      return messageId;
+    },
     editMessage: async (_chat, messageId, text) => void edits.push({ messageId, text }),
     answerCallback: async (_id, text, options) => void answers.push({ text, alert: options?.alert }),
     isAdmin: async (_chat, userId) => admins.has(userId),
     sendTyping: async () => {},
   };
-  return { api, buttons, sent, edits, answers };
+  return { api, buttons, choices, sent, edits, answers };
 }
 
 /** "keep at least N% in stablecoins", compiled the way the agent's compile_rule does (no model: this part is about taps). */
@@ -255,6 +271,106 @@ async function actionsFlow(page: Page, { db, treasuries, telegram, fail }: Parts
   }
 }
 
+async function multiTreasuryFlow(page: Page, { db, treasuries, telegram, fail }: Parts, squad: WatchedTreasury) {
+  console.log("multi-treasury: a fake group that follows the demo treasury and the e2e Squad's vault");
+  const demo = await treasuries.get(DEMO_VAULT, "devnet");
+  if (!demo) return fail("the devnet demo treasury is not watched in this database");
+  if (demo.id === squad.id) return fail("the demo treasury and the e2e Squad's vault are the same treasury");
+  const rules = new RuleRepository(db);
+  const ruleOn = async (treasuryId: string) => (await rules.listByTreasury(treasuryId)).filter((r) => r.text === MULTI_RULE_TEXT);
+  if ((await ruleOn(demo.id)).length + (await ruleOn(squad.id)).length > 0) return fail("a rule from an earlier run is still on a treasury: remove it first");
+
+  // A treasury has one group: whatever each had is put back at the end.
+  const previous = [await telegram.findByTreasury(demo.id), await telegram.findByTreasury(squad.id)];
+  const fake = fakeTelegram();
+  const clock = Date.now();
+  const work: Promise<void>[] = [];
+  const squadName = treasuryLabel(squad);
+  const demoName = treasuryLabel(demo);
+  const handleMessage = createMessageHandler({
+    bot: BOT,
+    api: fake.api,
+    telegram,
+    treasuries,
+    // Thresh stand-in: with two treasuries in the question it can't tell (the Squad's first); with one it proposes the rule for it.
+    ask: async (question) =>
+      question.treasuries.length > 1
+        ? { choose: [squad.id, demo.id] }
+        : { text: "Here you go.", actions: [stableProposal(MULTI_RULE_TEXT, 42)], notes: [], changeRequested: true, treasuryId: question.treasuries[0].id },
+    limiter: createChatLimiter({ now: () => clock }),
+    now: () => clock,
+    background: (w) => work.push(w),
+  });
+  const handleCallback = createCallbackHandler({
+    api: fake.api,
+    telegram,
+    treasuries,
+    execute: (target, action) =>
+      executeAction({ manage: { treasuries, rules }, treasuries, draftVote: async () => ({ status: "refused", reason: "the e2e never drafts a vote" }) }, target, action),
+    resume: handleMessage.resume,
+    now: () => clock,
+    background: (w) => work.push(w),
+  });
+  const settle = async () => void (await Promise.all(work.splice(0)));
+
+  try {
+    await telegram.link({ treasuryId: demo.id, chatId: MULTI_CHAT.id, chatTitle: MULTI_CHAT.title, now: new Date(clock) });
+    await telegram.link({ treasuryId: squad.id, chatId: MULTI_CHAT.id, chatTitle: MULTI_CHAT.title, now: new Date(clock + 1000) });
+    const followed = (await telegram.listByChat(MULTI_CHAT.id)).map((l) => l.treasuryId);
+    if (followed.length !== 2 || !followed.includes(demo.id) || !followed.includes(squad.id)) fail(`the group follows ${followed.length} treasuries after two links`);
+
+    console.log("  an ambiguous request shows one button per treasury and saves nothing");
+    const question: IncomingMessage = {
+      chatId: MULTI_CHAT.id,
+      chatKind: "supergroup",
+      chatTitle: MULTI_CHAT.title,
+      messageId: 300,
+      from: ADMIN,
+      text: `@${BOT.username} ${MULTI_RULE_TEXT}`,
+      entities: [{ type: "mention", offset: 0, length: BOT.username.length + 1 }],
+    };
+    await handleMessage(question);
+    await settle();
+    const asked = fake.choices.at(-1);
+    if (!asked) return fail("an ambiguous request showed no treasury buttons");
+    if (asked.text !== CHOOSE_TREASURY_LINE) fail(`the buttons' message reads "${asked.text}"`);
+    if (asked.labels.join(" | ") !== [squadName, demoName].join(" | ")) fail(`the buttons read "${asked.labels.join(" | ")}", expected "${squadName} | ${demoName}" (most likely first)`);
+    if (fake.buttons.length > 0 || (await ruleOn(squad.id)).length + (await ruleOn(demo.id)).length > 0) fail("an ambiguous request proposed or saved something");
+
+    console.log("  picking the Squad's treasury leads to Save and Cancel for it, named in the first line");
+    const squadButton = asked.data[asked.labels.indexOf(squadName)];
+    if (parsePickData(squadButton)?.position !== 0) fail(`the Squad's button carries "${squadButton}", not the first treasury of the stored list`);
+    // The question is read back from the database (telegram_choices), as Telegram sends nothing but the button.
+    await handleCallback({ id: "pick-1", chatId: MULTI_CHAT.id, messageId: asked.messageId, data: squadButton, from: ADMIN });
+    await settle();
+    if (fake.edits.at(-1)?.text !== `Asking about ${squadName}.`) fail(`the buttons' message became "${fake.edits.at(-1)?.text ?? "nothing"}"`);
+    const proposal = fake.buttons.at(-1);
+    if (!proposal?.text.startsWith(`[${squadName}]\nAdd this rule?\n"${MULTI_RULE_TEXT}"`)) fail(`the proposal reads "${proposal?.text ?? "nothing"}"`);
+    if ((await ruleOn(squad.id)).length > 0) fail("the rule was saved before anyone tapped Save");
+    if (!proposal) return fail("no proposal to tap");
+
+    console.log("  Save adds the rule to the Squad's treasury only, and its Rules tab shows it");
+    await handleCallback({ id: "save-1", chatId: MULTI_CHAT.id, messageId: proposal.messageId, data: proposal.save, from: OTHER_ADMIN });
+    await settle();
+    if ((await ruleOn(squad.id)).length !== 1) fail(`after Save the Squad's treasury has ${(await ruleOn(squad.id)).length} such rules`);
+    if ((await ruleOn(demo.id)).length !== 0) fail("Save put the rule on the other treasury of the group");
+    if (fake.edits.at(-1)?.text !== `[${squadName}]\nSaved by Noor Ali\nAdded: "${MULTI_RULE_TEXT}"`) fail(`the message was edited to "${fake.edits.at(-1)?.text ?? "nothing"}"`);
+    await page.goto(new URL(`/t/${squad.address}/rules?network=devnet`, baseUrl).href, { waitUntil: "domcontentloaded" });
+    await page.getByText(MULTI_RULE_TEXT, { exact: true }).first().waitFor({ timeout: BANNER_TIMEOUT_MS }).catch(() => fail("the Squad's Rules tab does not show the rule saved from Telegram"));
+    await shot(page, "rules-after-telegram-pick");
+    await page.goto(new URL(`/t/${DEMO_VAULT}/rules?network=devnet`, baseUrl).href, { waitUntil: "domcontentloaded" });
+    await page.getByText(/^Showing \d+ of \d+/).first().waitFor({ timeout: BANNER_TIMEOUT_MS }).catch(() => fail("the demo treasury's Rules tab did not render"));
+    if (await page.getByText(MULTI_RULE_TEXT, { exact: true }).count()) fail("the demo treasury's Rules tab shows the rule saved for the Squad's treasury");
+  } finally {
+    for (const treasuryId of [demo.id, squad.id]) for (const rule of await ruleOn(treasuryId)) await rules.remove(treasuryId, rule.id);
+    await db.delete(telegramActions).where(eq(telegramActions.chatId, MULTI_CHAT.id));
+    await db.delete(telegramChoices).where(eq(telegramChoices.chatId, MULTI_CHAT.id));
+    await telegram.unlink(demo.id);
+    await telegram.unlink(squad.id);
+    for (const link of previous) if (link) await telegram.link({ treasuryId: link.treasuryId, chatId: link.chatId, chatTitle: link.chatTitle, now: link.linkedAt });
+  }
+}
+
 async function main() {
   if (!baseUrl) throw new Error("usage: pnpm e2e:telegram <server URL, e.g. http://localhost:3500> [--shots=<dir>]");
   const db = createServerDb();
@@ -354,6 +470,7 @@ async function main() {
     await shot(page, "alerts-unwatched");
 
     await actionsFlow(page, { db, treasuries, telegram, fail });
+    await multiTreasuryFlow(page, { db, treasuries, telegram, fail }, treasury);
 
     if (await page.locator("[data-nextjs-dialog-content], [data-nextjs-dialog-body], [data-nextjs-dialog-overlay], nextjs-portal [role=dialog]").count()) {
       fail("a Next error overlay is showing");

@@ -65,7 +65,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       await newCode();
       await handle(groupMessage({ text: "/link 7GK2-4821" }));
 
-      expect(await database.telegram.findByChat(CHAT)).toMatchObject({ treasuryId, chatTitle: "Studio team" });
+      expect((await database.telegram.listByChat(CHAT))[0]).toMatchObject({ treasuryId, chatTitle: "Studio team" });
       expect(api.sent).toEqual([
         {
           chatId: CHAT,
@@ -103,7 +103,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
     it("/start <code> (what Add to a Telegram group sends) links too, with or without @bot", async () => {
       await newCode();
       await handle(groupMessage({ text: "/start@thresh_treasury_bot 7GK2-4821", chatKind: "group" }));
-      expect(await database.telegram.findByChat(CHAT)).not.toBeNull();
+      expect(await database.telegram.listByChat(CHAT)).toHaveLength(1);
       expect(api.sent[0].text).toMatch(/^Linked to Studio treasury\./);
     });
 
@@ -120,7 +120,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       await handle(groupMessage({ text: "/link 7GK2-4821" }));
       await handle(groupMessage({ chatId: -200, text: "/link 7GK2-4821" }));
       expect(api.sent[1].text).toBe(BAD_CODE_LINE);
-      expect(await database.telegram.findByChat(-200)).toBeNull();
+      expect(await database.telegram.listByChat(-200)).toEqual([]);
     });
 
     it("an expired code and an unknown code get the same friendly line", async () => {
@@ -130,7 +130,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       await handle(groupMessage({ text: "/link ZZZZ-0000" }));
       await handle(groupMessage({ text: "/link not-a-code" }));
       expect(api.sent.map((s) => s.text)).toEqual([BAD_CODE_LINE, BAD_CODE_LINE, BAD_CODE_LINE]);
-      expect(await database.telegram.findByChat(CHAT)).toBeNull();
+      expect(await database.telegram.listByChat(CHAT)).toEqual([]);
     });
 
     it("a used code in the group it already linked says so, not that it didn't work", async () => {
@@ -158,7 +158,7 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
       await newCode("8HM3-5932");
       await handle(groupMessage({ chatId: -300, chatTitle: "New group", text: "/link 8HM3-5932" }));
       expect(await database.telegram.findByTreasury(treasuryId)).toMatchObject({ chatId: -300, chatTitle: "New group" });
-      expect(await database.telegram.findByChat(CHAT)).toBeNull();
+      expect(await database.telegram.listByChat(CHAT)).toEqual([]);
     });
 
     it("in a private chat it explains how to add the bot to a group, and spends no code", async () => {
@@ -190,7 +190,12 @@ describe("the Telegram message handler (real repositories, fake Telegram and fak
     it("answers a mention for the linked treasury, as a reply, with the mention stripped", async () => {
       await handle(mention("what do we hold?"));
       await settle();
-      expect(ask).toHaveBeenCalledWith({ text: "what do we hold?", treasury: { address: WALLET, network: "mainnet" }, repliedTo: undefined });
+      expect(ask).toHaveBeenCalledWith({
+        text: "what do we hold?",
+        treasuries: [{ id: treasuryId, label: "Studio treasury", address: WALLET, network: "mainnet" }],
+        repliedTo: undefined,
+        repliedToTreasuryId: undefined,
+      });
       expect(api.typing).toEqual([CHAT]);
       expect(api.sent).toEqual([{ chatId: CHAT, text: "It holds 3 coins.", replyToMessageId: 42 }]);
     });

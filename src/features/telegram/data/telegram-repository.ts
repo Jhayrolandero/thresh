@@ -1,12 +1,13 @@
-import { and, desc, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, isNull, lte, or } from "drizzle-orm";
 
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 import { proposedActionSchema } from "@/features/agent/domain/proposed-action";
-import { linkCodes, telegramActions, telegramLinks } from "@/features/treasury/data/db/schema";
+import { linkCodes, telegramActions, telegramChoices, telegramLinks } from "@/features/treasury/data/db/schema";
 import type { TreasuryDb } from "@/features/treasury/data/db/treasury-repository";
 
 import type { PendingAction } from "../domain/pending-action";
 import type { TelegramLink } from "../domain/telegram-link";
+import type { TreasuryChoiceRequest } from "../domain/treasury-choice";
 
 export type RedeemedCode = { treasuryId: string; issuedByWallet: string | null };
 
@@ -57,7 +58,7 @@ export class TelegramRepository {
     return row ?? null;
   }
 
-  /** Links a treasury to a group, replacing the group it had. */
+  /** Links a treasury to a group, replacing the group it had; the group's other treasuries stay linked. */
   async link(input: { treasuryId: string; chatId: number; chatTitle: string; now: Date }): Promise<TelegramLink> {
     const [row] = await this.db
       .insert(telegramLinks)
@@ -75,15 +76,10 @@ export class TelegramRepository {
     return row ? toLink(row) : null;
   }
 
-  /** The treasury a group talks about. The schema allows a group on two treasuries; the newest link wins. */
-  async findByChat(chatId: number): Promise<TelegramLink | null> {
-    const [row] = await this.db
-      .select()
-      .from(telegramLinks)
-      .where(eq(telegramLinks.chatId, chatId))
-      .orderBy(desc(telegramLinks.linkedAt))
-      .limit(1);
-    return row ? toLink(row) : null;
+  /** Every treasury a group follows, the one linked first first. A group may follow any number; a treasury posts to one group. */
+  async listByChat(chatId: number): Promise<TelegramLink[]> {
+    const rows = await this.db.select().from(telegramLinks).where(eq(telegramLinks.chatId, chatId)).orderBy(asc(telegramLinks.linkedAt), asc(telegramLinks.id));
+    return rows.map(toLink);
   }
 
   /** Stores a proposed change, waiting for an admin's tap. */
@@ -136,6 +132,56 @@ export class TelegramRepository {
     return rows.length > 0;
   }
 
+  /**
+   * Stores a "Which treasury?" question, waiting for a tap. Sweeps the chat's expired ones first, so the
+   * table does not grow with every ambiguous question.
+   */
+  async createChoice(input: {
+    chatId: number;
+    askedBy: number | null;
+    messageId: number;
+    text: string;
+    replyTo: { text: string; messageId: number } | null;
+    treasuryIds: readonly string[];
+    expiresAt: Date;
+    now: Date;
+  }): Promise<TreasuryChoiceRequest> {
+    await this.db.delete(telegramChoices).where(and(eq(telegramChoices.chatId, input.chatId), lte(telegramChoices.expiresAt, input.now)));
+    const [row] = await this.db
+      .insert(telegramChoices)
+      .values({
+        chatId: input.chatId,
+        askedBy: input.askedBy,
+        messageId: input.messageId,
+        text: input.text,
+        replyToText: input.replyTo?.text ?? null,
+        replyToMessageId: input.replyTo?.messageId ?? null,
+        treasuryIds: [...input.treasuryIds],
+        expiresAt: input.expiresAt,
+      })
+      .returning();
+    return toChoice(row);
+  }
+
+  /** Null when unknown (or swept). Expired and picked ones are returned: the caller says which. */
+  async getChoice(id: string): Promise<TreasuryChoiceRequest | null> {
+    const [row] = await this.db.select().from(telegramChoices).where(eq(telegramChoices.id, id));
+    return row ? toChoice(row) : null;
+  }
+
+  /**
+   * The one tap that counts: moves a pending, unexpired question to "picked" and returns it; null for every
+   * later tap and for an expired one. One statement, so two fast taps cannot both win.
+   */
+  async claimChoice(id: string, now: Date): Promise<TreasuryChoiceRequest | null> {
+    const [row] = await this.db
+      .update(telegramChoices)
+      .set({ status: "picked", resolvedAt: now })
+      .where(and(eq(telegramChoices.id, id), eq(telegramChoices.status, "pending"), gt(telegramChoices.expiresAt, now)))
+      .returning();
+    return row ? toChoice(row) : null;
+  }
+
   /** Whether a link was removed. */
   async unlink(treasuryId: string): Promise<boolean> {
     const removed = await this.db.delete(telegramLinks).where(eq(telegramLinks.treasuryId, treasuryId)).returning({ id: telegramLinks.id });
@@ -145,6 +191,21 @@ export class TelegramRepository {
 
 function toLink(row: typeof telegramLinks.$inferSelect): TelegramLink {
   return { treasuryId: row.treasuryId, chatId: row.chatId, chatTitle: row.chatTitle, linkedAt: row.linkedAt };
+}
+
+function toChoice(row: typeof telegramChoices.$inferSelect): TreasuryChoiceRequest {
+  const ids = Array.isArray(row.treasuryIds) ? row.treasuryIds.filter((id): id is string => typeof id === "string") : [];
+  return {
+    id: row.id,
+    chatId: row.chatId,
+    askedBy: row.askedBy,
+    messageId: row.messageId,
+    text: row.text,
+    replyTo: row.replyToText !== null && row.replyToMessageId !== null ? { text: row.replyToText, messageId: row.replyToMessageId } : null,
+    treasuryIds: ids,
+    status: row.status,
+    expiresAt: row.expiresAt,
+  };
 }
 
 function toAction(row: typeof telegramActions.$inferSelect): PendingAction | null {

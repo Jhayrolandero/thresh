@@ -19,7 +19,7 @@ export type IncomingMessage = {
   /** Who wrote it; absent for a message sent on behalf of a channel or the group itself. */
   from?: Sender;
   /** The message this one answers, when it is a reply. */
-  replyTo?: { fromUserId?: number; text?: string };
+  replyTo?: { fromUserId?: number; messageId?: number; text?: string };
 };
 
 /** A tap on one of the bot's inline buttons. */
