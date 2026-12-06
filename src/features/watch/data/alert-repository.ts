@@ -86,7 +86,8 @@ export class AlertRepository implements AlertStore {
       .from(squadDrafts)
       .innerJoin(treasuries, eq(squadDrafts.treasuryId, treasuries.id))
       .where(eq(squadDrafts.id, squadDraftId));
-    return row ? draftLink(row.signature, row.proposalPda, row.network) : null;
+    // A suggestion no member has created has no proposal yet: its link is its page in the app (see process-treasury).
+    return row && row.proposalPda ? draftLink(row.signature, row.proposalPda, row.network) : null;
   }
 
   /** The treasury's alerts made since `sinceMs`, newest first, at most `limit`: a read for the chat, nothing is changed. */

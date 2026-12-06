@@ -10,6 +10,7 @@ import type { AnswerJob } from "@/features/telegram/domain/answer-job";
 import { CLEARED_OUTCOMES } from "@/features/telegram/domain/answer-progress-state";
 import { ACTION_STATUSES } from "@/features/telegram/domain/pending-action";
 import { CHOICE_KINDS, CHOICE_STATUSES } from "@/features/telegram/domain/treasury-choice";
+import type { PreparedCreate, SuggestionDetails } from "@/features/vote-drafts/domain/vote-suggestion";
 import { ALERT_KINDS, TELEGRAM_STATUSES } from "@/features/watch/domain/alert";
 
 import { SOLANA_NETWORKS } from "../../domain/solana-account";
@@ -268,12 +269,14 @@ export const loginNonces = pgTable(
   (t) => [index("login_nonces_expires_at_idx").on(t.expiresAt)],
 );
 
-export const SQUAD_DRAFT_STATUSES = ["pending", "submitted", "failed"] as const;
+export const SQUAD_DRAFT_STATUSES = ["pending", "submitted", "failed", "suggested", "closed"] as const;
 
 /**
- * A Squads vote Thresh drafted on devnet (vote-drafts feature). The proposal
+ * A Squads vote Thresh drafted (vote-drafts feature). The proposal
  * itself lives on chain; this row ties it to the rule and treasury it was
  * drafted for, so a second draft is not made while one is still open.
+ * A suggestion (status suggested) is a vote Thresh could not create itself: nothing is on chain, so it has no
+ * transaction index or proposal until a member creates it (then it goes pending, then submitted, like a draft).
  */
 export const squadDrafts = pgTable(
   "squad_drafts",
@@ -285,22 +288,32 @@ export const squadDrafts = pgTable(
       .notNull()
       .references(() => treasuries.id, { onDelete: "cascade" }),
     multisig: text("multisig").notNull(),
-    transactionIndex: bigint("transaction_index", { mode: "number" }).notNull(),
-    proposalPda: text("proposal_pda").notNull(),
+    /** Null for a suggestion that no member has created yet (nothing on chain). */
+    transactionIndex: bigint("transaction_index", { mode: "number" }),
+    proposalPda: text("proposal_pda"),
     /** Null until the transaction is sent (and when a landed draft was found on chain without it). */
     signature: text("signature"),
     /**
      * pending: reserved before sending (the expected index and proposal are known), outcome not yet
      * confirmed; submitted: the proposal is on chain; failed: it never landed. Rows from before this
-     * column existed were all submitted.
+     * column existed were all submitted. suggested: Thresh couldn't create it, a member may; closed: its rule
+     * read not broken any more before anyone created it.
      */
     status: text("status", { enum: SQUAD_DRAFT_STATUSES }).notNull().default("submitted"),
+    /** What a suggestion would swap (kept once a member creates it); null for Thresh's own drafts. */
+    suggestion: jsonb("suggestion").$type<SuggestionDetails>(),
+    /** The member wallet that created the proposal from a suggestion; null when Thresh created it. */
+    createdBy: text("created_by"),
+    /** The create transaction last built for a member, until it is signed or expires; null otherwise. */
+    prepared: jsonb("prepared").$type<PreparedCreate>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index("squad_drafts_treasury_rule_idx").on(t.treasuryId, t.ruleId),
     // One draft in flight per rule: a second request cannot reserve while one is pending.
     uniqueIndex("squad_drafts_one_pending_per_rule").on(t.treasuryId, t.ruleId).where(sql`${t.status} = 'pending'`),
+    // One open suggestion per rule.
+    uniqueIndex("squad_drafts_one_suggestion_per_rule").on(t.treasuryId, t.ruleId).where(sql`${t.status} = 'suggested'`),
   ],
 );
 

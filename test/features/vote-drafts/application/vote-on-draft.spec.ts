@@ -17,7 +17,7 @@ const outsider = Keypair.generate();
 const proposer = Keypair.generate();
 
 const found: DraftWithTreasury = {
-  draft: { id: DRAFT_ID, ruleId: null, treasuryId: "t1", multisig: MULTISIG, transactionIndex: 12, proposalPda: "pda", signature: "draftsig", status: "submitted", createdAt: new Date(0) },
+  draft: { id: DRAFT_ID, ruleId: null, treasuryId: "t1", multisig: MULTISIG, transactionIndex: 12, proposalPda: "pda", signature: "draftsig", status: "submitted", createdAt: new Date(0), suggestion: null, createdBy: null, prepared: null },
   treasury: { id: "t1", address: VAULT, network: "devnet", multisigAddress: MULTISIG },
 };
 

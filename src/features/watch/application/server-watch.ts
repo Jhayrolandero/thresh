@@ -17,6 +17,8 @@ import { latestPaymentsOut } from "@/features/treasury/domain/payments";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 import { draftVoteForRule } from "@/features/vote-drafts/application/server-vote-drafts";
 import { SquadDraftRepository } from "@/features/vote-drafts/data/squad-draft-repository";
+import { isSuggestion } from "@/features/vote-drafts/domain/vote-draft";
+import { suggestionSwapLine } from "@/features/vote-drafts/domain/vote-suggestion";
 
 import { AlertRepository } from "../data/alert-repository";
 import { createTelegramPoster } from "../data/telegram-poster";
@@ -77,6 +79,8 @@ async function voteFor(treasury: WatchedTreasury, ruleId: string, drafts: SquadD
   try {
     const outcome = await draftVoteForRule({ address: treasury.address, network: treasury.network }, ruleId);
     if (outcome.status === "refused") return { status: "none", reason: outcome.reason };
+    // Level 1: a suggestion (new or the rule's open one); the alert links its page.
+    if (isSuggestion(outcome)) return { status: "suggested", squadDraftId: outcome.suggestion.suggestionId, swap: suggestionSwapLine(outcome.suggestion) };
     const row = (await drafts.listByTreasury(treasury.id)).find((r) => r.proposalPda === outcome.draft.proposalPda);
     return { status: outcome.status, squadDraftId: row?.id ?? null };
   } catch {
@@ -101,6 +105,9 @@ export function createServerTickDeps(onResult?: (result: TreasuryResult) => void
     news: async (coinId): Promise<Headline[]> =>
       latestNews([{ symbol: coinId, items: await coingecko.getNews({ coinId }) }], HEADLINES_PER_ALERT).map((n) => ({ title: n.title, sourceName: n.sourceName })),
     vote: (treasury, ruleId) => voteFor(treasury, ruleId, drafts),
+    closeSuggestions: async (treasury, ruleIds) => {
+      await drafts.closeSuggestions(treasury.id, ruleIds);
+    },
     explain: createExplainer(narrate),
     switchOffFired: (treasury, ruleIds) => rules.switchOffFired(treasury.id, ruleIds),
     telegram: createTelegramPoster(new TelegramRepository(db)),

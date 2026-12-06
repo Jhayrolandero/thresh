@@ -95,4 +95,98 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
     await treasuryRepo.remove(VAULT, "devnet");
     expect(await drafts.listByTreasury(treasury.id)).toEqual([]);
   });
+
+  const details = {
+    ruleText: "Keep SOL under 40%",
+    now: "SOL 55%",
+    sell: { mint: "11111111111111111111111111111111", symbol: "SOL", decimals: 9, amountRaw: "2294766" },
+    buy: { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", symbol: "USDC", decimals: 6, amountRaw: "137424" },
+    memo: "Thresh draft: ...",
+    quotedAt: 1_765_000_000_000,
+  };
+
+  it("stores a suggestion with no transaction index (the real migration), one open per rule; drafts' reads leave it out", async () => {
+    const { treasury, rule } = await seed();
+    const [a, b] = await Promise.all([
+      drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details }),
+      drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details }),
+    ]);
+    const saved = [a, b].filter((r) => r !== null);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ status: "suggested", transactionIndex: null, proposalPda: null, suggestion: details, createdBy: null, prepared: null });
+    expect(await drafts.openSuggestionForRule(treasury.id, rule.id)).toMatchObject({ id: saved[0]!.id });
+    expect(await drafts.getSuggestion(saved[0]!.id)).toMatchObject({ suggestion: { id: saved[0]!.id }, treasury: { address: VAULT } });
+    expect(await drafts.getWithTreasury(saved[0]!.id)).toBeNull();
+    expect(await drafts.listByTreasury(treasury.id)).toEqual([]);
+    expect(await drafts.latestSubmittedForRule(treasury.id, rule.id)).toBeNull();
+  });
+
+  it("closes the open suggestions of rules that recovered; the next break can suggest again", async () => {
+    const { treasury, rule } = await seed();
+    const first = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
+    expect(await drafts.closeSuggestions(treasury.id, [rule.id])).toBe(1);
+    expect(await drafts.openSuggestionForRule(treasury.id, rule.id)).toBeNull();
+    expect(await drafts.getSuggestion(first!.id)).toMatchObject({ suggestion: { status: "closed" } });
+    expect(await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details })).not.toBeNull();
+  });
+
+  it("a member's create: claimed once (suggested -> pending with the index and the signed transaction's signature), then submitted as a draft created by the member", async () => {
+    const { treasury, rule } = await seed();
+    const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
+    const prepared = { member: "member", transactionIndex: 7, transaction: "tx", expiresAt: 1 };
+    await drafts.savePrepared(row!.id, prepared);
+    expect((await drafts.getSuggestion(row!.id))?.suggestion.prepared).toEqual(prepared);
+    const claim = { transactionIndex: 7, proposalPda: "pda-7", createdBy: "member", signature: "sig-7" };
+    const [x, y] = await Promise.all([drafts.claimForCreate(row!.id, claim), drafts.claimForCreate(row!.id, claim)]);
+    expect([x, y].filter((r) => r !== null)).toHaveLength(1);
+    // The signature is saved with the claim, before anything is sent.
+    expect(await drafts.pendingForRule(treasury.id, rule.id)).toMatchObject({ id: row!.id, createdBy: "member", transactionIndex: 7, signature: "sig-7", prepared });
+    expect(await drafts.markCreateSubmitted(row!.id, "sig-7")).toBe("applied");
+    expect(await drafts.getWithTreasury(row!.id)).toMatchObject({ draft: { status: "submitted", transactionIndex: 7, signature: "sig-7", createdBy: "member", prepared: null, suggestion: details } });
+    expect(await drafts.getSuggestion(row!.id)).toBeNull();
+  });
+
+  it("a member's create that never landed is the rule's suggestion again", async () => {
+    const { treasury, rule } = await seed();
+    const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
+    await drafts.claimForCreate(row!.id, { transactionIndex: 7, proposalPda: "pda-7", createdBy: "member", signature: "sig-7" });
+    expect(await drafts.backToSuggested(row!.id, "sig-7")).toBe("applied");
+    expect(await drafts.openSuggestionForRule(treasury.id, rule.id)).toMatchObject({ id: row!.id, transactionIndex: null, proposalPda: null, createdBy: null, signature: null });
+    // Settling the same attempt again writes nothing.
+    expect(await drafts.backToSuggested(row!.id, "sig-7")).toBe("superseded");
+    expect(await drafts.markCreateSubmitted(row!.id, "sig-7")).toBe("superseded");
+  });
+
+  it("a late settle of a failed attempt never touches the retry: A claimed -> A fails -> B claimed -> A's reset and submit are no-ops -> B settles as submitted", async () => {
+    const { treasury, rule } = await seed();
+    const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
+    const attempt = (signature: string) => ({ transactionIndex: 7, proposalPda: "pda-7", createdBy: "member", signature });
+    expect(await drafts.claimForCreate(row!.id, attempt("sig-A"))).not.toBeNull();
+    expect(await drafts.backToSuggested(row!.id, "sig-A")).toBe("applied");
+    expect(await drafts.claimForCreate(row!.id, attempt("sig-B"))).not.toBeNull();
+    // A settle (or submit's failure path) that read A's attempt before B was claimed lands now.
+    expect(await drafts.backToSuggested(row!.id, "sig-A")).toBe("superseded");
+    expect(await drafts.markCreateSubmitted(row!.id, "sig-A")).toBe("superseded");
+    expect(await drafts.pendingForRule(treasury.id, rule.id)).toMatchObject({ id: row!.id, status: "pending", signature: "sig-B", createdBy: "member" });
+    expect(await drafts.markCreateSubmitted(row!.id, "sig-B")).toBe("applied");
+    expect(await drafts.getWithTreasury(row!.id)).toMatchObject({ draft: { status: "submitted", signature: "sig-B" } });
+  });
+
+  it("a suggestion whose rule is deleted drops out (rule_id becomes null); the treasury's other suggestions still list", async () => {
+    const { treasury, rule } = await seed();
+    const [other] = await ruleRepo.add(treasury.id, [{ text: "Keep USDC over 10%", check: allOf(metric({ signal: "coin_share", coin: "SOL", op: "<", threshold: 50 })), addedBy: "you" }]);
+    const gone = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
+    const kept = await drafts.suggest({ treasuryId: treasury.id, ruleId: other.id, multisig: MULTISIG, suggestion: details });
+    await ruleRepo.remove(treasury.id, rule.id);
+    expect((await drafts.openSuggestions(treasury.id)).map((s) => s.id)).toEqual([kept!.id]);
+    expect(await drafts.getSuggestion(gone!.id)).toBeNull();
+    expect(await drafts.getSuggestion(kept!.id)).not.toBeNull();
+  });
+
+  it("a claim is refused while Thresh's own draft for the rule is pending (one in flight per rule)", async () => {
+    const { treasury, rule } = await seed();
+    const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
+    await drafts.reserve(reservation(treasury.id, rule.id, 2));
+    expect(await drafts.claimForCreate(row!.id, { transactionIndex: 3, proposalPda: "pda-3", createdBy: "member", signature: "sig-3" })).toBeNull();
+  });
 });

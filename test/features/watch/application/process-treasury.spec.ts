@@ -106,6 +106,24 @@ describe("processing a treasury", () => {
     expect(h.posts[0].text.startsWith("[")).toBe(false);
   });
 
+  it("a suggestion (Level 1): the alert says Thresh suggests it and links its page in the app, with no vote buttons", async () => {
+    vi.mocked(h.deps.vote).mockResolvedValue({ status: "suggested", squadDraftId: "sugg-1", swap: "sell 0.01 SOL for ~1.37 USDC inside the vault (Jupiter quote 2026-12-06 10:00 UTC)" });
+    h.current.world = world({ rules: [rule("broken")] });
+    await h.run();
+    expect(h.alerts.rows[0]).toMatchObject({ squadDraftId: "sugg-1", facts: { vote: { status: "suggested" } } });
+    expect(h.posts[0].text).toContain("Thresh suggests: sell 0.01 SOL for ~1.37 USDC inside the vault (Jupiter quote 2026-12-06 10:00 UTC). A member with Propose permission creates it: http://localhost:3100/t/VAULT/votes/sugg-1?network=devnet");
+    expect(h.posts[0].text).not.toContain("Review the draft vote");
+    expect(h.posts[0].buttons ?? []).toEqual([]);
+  });
+
+  it("closes the open suggestions of rules that read ok or close (not broken, not unknown)", async () => {
+    const closeSuggestions = vi.fn(async () => {});
+    h.deps.closeSuggestions = closeSuggestions;
+    h.current.world = world({ rules: [rule("ok", "r-ok"), { ...rule("ok", "r-close"), status: "close" as const }, rule("broken", "r-broken"), rule("unknown", "r-unknown")] });
+    await h.run();
+    expect(closeSuggestions).toHaveBeenCalledWith(expect.objectContaining({ id: "t1" }), ["r-ok", "r-close"]);
+  });
+
   it("alerts when a rule breaks, once, drafts a vote and links it", async () => {
     h.current.world = world({ rules: [rule("broken")] });
     const first = await h.run();

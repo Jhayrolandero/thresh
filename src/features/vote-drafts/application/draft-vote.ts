@@ -11,7 +11,9 @@ import { LAMPORTS_PER_SOL, formatSol, sizeDraft } from "../domain/draft-size";
 import { CANNOT_PROPOSE_LINE, MAINNET_READ_ONLY_LINE, NO_KEY_LINE, checkProposer } from "../domain/proposer-permission";
 import type { HoldingsView } from "../domain/swap-plan";
 import { draftLink, isOpen, squadsProposalUrl, type DraftOutcome, type ProposalState, type VoteDraft } from "../domain/vote-draft";
-import { planMainnetVote } from "./swap-vote";
+import { CREATE_HEADROOM_BYTES, pickFeePayer, suggestsInstead, toVoteSuggestion, type DraftRefusalCode, type SuggestionDetails } from "../domain/vote-suggestion";
+import { fitsMemberCreate } from "../data/squads-chain";
+import { planMainnetVote, type PlannedVote, type RouteFit } from "./swap-vote";
 
 /** The treasury a vote is drafted for: its id, network, watched address (a vault) and the Squads multisig that owns it. */
 export type DraftTreasury = { id: string; network: SolanaNetwork; address: string; multisig: string | null };
@@ -28,12 +30,14 @@ export type DraftDeps = {
   jupiter?: SwapQuoter | null;
   /** Simulates a vote's vault message as members would execute it (mainnet): a route that fails is not used. */
   simulateVault?: (plan: DraftPlan) => Promise<Simulation>;
+  /** The same simulation with a given fee payer (a suggestion's: a funded member of the Squad, never Thresh). */
+  simulateVaultAs?: (plan: DraftPlan, feePayer: string) => Promise<Simulation>;
   /** Reports a draft that landed on chain but whose row could not be marked submitted (it stays pending until settled). */
   onStoreFailure?: (draft: VoteDraft) => void;
   now?: () => number;
 };
 
-export type Availability = { available: true; threshold: number; transactionIndex: number } | { available: false; reason: string };
+export type Availability = { available: true; threshold: number; transactionIndex: number } | { available: false; reason: string; code: DraftRefusalCode };
 
 /** Drafts only ever go to vault 0, the treasury's main vault. */
 const VAULT_INDEX = 0;
@@ -60,33 +64,34 @@ export const IN_FLIGHT_LINE = "A vote for this rule is being drafted right now. 
 export async function checkDraftAvailability(deps: Pick<DraftDeps, "reader" | "sender">, treasury: DraftTreasury): Promise<Availability> {
   const result = await checkSquad(deps, treasury);
   if (result.available || treasury.network !== "mainnet") return result;
-  return { available: false, reason: `${MAINNET_READ_ONLY_LINE}. ${result.reason}` };
+  return { ...result, reason: `${MAINNET_READ_ONLY_LINE}. ${result.reason}` };
 }
 
 async function checkSquad(deps: Pick<DraftDeps, "reader" | "sender">, treasury: DraftTreasury): Promise<Availability> {
-  if (!treasury.multisig) return { available: false, reason: `${CANNOT_PROPOSE_LINE}: this treasury is not a Squads vault.` };
+  if (!treasury.multisig) return { available: false, code: "other", reason: `${CANNOT_PROPOSE_LINE}: this treasury is not a Squads vault.` };
   // The vote acts on vault 0: only draft when that is the treasury being watched.
-  if (deriveSquadsVault(treasury.multisig, VAULT_INDEX) !== treasury.address) return { available: false, reason: NOT_MAIN_VAULT_LINE };
-  if (!deps.sender) return { available: false, reason: NO_KEY_LINE };
+  if (deriveSquadsVault(treasury.multisig, VAULT_INDEX) !== treasury.address) return { available: false, code: "other", reason: NOT_MAIN_VAULT_LINE };
+  if (!deps.sender) return { available: false, code: "no_key", reason: NO_KEY_LINE };
   const state = await deps.reader.readMultisig(treasury.multisig);
-  if (!state) return { available: false, reason: `${CANNOT_PROPOSE_LINE}: no Squads v4 multisig was found on ${treasury.network}.` };
+  if (!state) return { available: false, code: "other", reason: `${CANNOT_PROPOSE_LINE}: no Squads v4 multisig was found on ${treasury.network}.` };
   const proposer = checkProposer(state.members, deps.sender.proposer);
-  if (!proposer.ok) return { available: false, reason: proposer.reason };
+  if (!proposer.ok) return { available: false, code: proposer.code, reason: proposer.reason };
   return { available: true, threshold: state.threshold, transactionIndex: state.transactionIndex };
 }
 
-type Ready = { ok: true; availability: Extract<Availability, { available: true }>; multisig: string; sender: DraftSender } | { ok: false; reason: string };
+type Ready = { ok: true; availability: Extract<Availability, { available: true }>; multisig: string; sender: DraftSender } | { ok: false; reason: string; code: DraftRefusalCode };
 
 /** Availability, then (mainnet) the proposer's balance: it pays the rent and fees. */
 async function ready(deps: DraftDeps, treasury: DraftTreasury): Promise<Ready> {
   const availability = await checkDraftAvailability(deps, treasury);
-  if (!availability.available) return { ok: false, reason: availability.reason };
+  if (!availability.available) return { ok: false, reason: availability.reason, code: availability.code };
   const sender = deps.sender as DraftSender;
   if (treasury.network === "mainnet") {
     const lamports = await deps.reader.lamports(sender.proposer);
     if (lamports < MIN_MAINNET_PROPOSER_LAMPORTS) {
       return {
         ok: false,
+        code: "low_balance",
         reason: `Thresh's mainnet key holds ${formatSol(lamports)}, under the ${formatSol(MIN_MAINNET_PROPOSER_LAMPORTS)} it needs for proposal rent and fees. Top it up to draft votes.`,
       };
     }
@@ -142,12 +147,11 @@ export async function previewDraft(deps: DraftDeps, treasury: DraftTreasury, rul
  */
 export async function draftVote(deps: DraftDeps, treasury: DraftTreasury, rule: BrokenRuleInput, holdings: HoldingsView | null = null): Promise<DraftOutcome> {
   const check = await ready(deps, treasury);
-  if (!check.ok) return { status: "refused", reason: check.reason };
+  if (!check.ok) return suggestsInstead(check.code, treasury.network) ? suggestVote(deps, treasury, rule, holdings, check.reason) : { status: "refused", reason: check.reason };
   const { availability, multisig, sender } = check;
 
   if (rule.ruleId) {
-    const pending = await deps.store.pendingForRule(treasury.id, rule.ruleId);
-    if (pending && (await settlePending(deps, sender.proposer, pending)) === "in_flight") return { status: "refused", reason: IN_FLIGHT_LINE };
+    if (await pendingBlocks(deps, sender.proposer, treasury.id, rule.ruleId)) return { status: "refused", reason: IN_FLIGHT_LINE };
     const previous = await deps.store.latestSubmittedForRule(treasury.id, rule.ruleId);
     if (previous) {
       const proposal = await deps.reader.readProposal(previous.multisig, previous.transactionIndex);
@@ -156,6 +160,10 @@ export async function draftVote(deps: DraftDeps, treasury: DraftTreasury, rule: 
         return { status: "already_open", draft: fromStored(previous, { threshold: availability.threshold, proposal, network: treasury.network, vault: treasury.address, memo }) };
       }
     }
+    // A suggestion made while Thresh couldn't create votes (e.g. before its key was topped up) is still creatable by a
+    // member: it counts as the rule's open vote, so two swaps for one rule can't both be made (Level 1).
+    const suggested = await deps.store.openSuggestionForRule(treasury.id, rule.ruleId);
+    if (suggested) return { status: "already_open", suggestion: toVoteSuggestion(suggested, treasury) };
   }
 
   const transactionIndex = availability.transactionIndex + 1;
@@ -191,6 +199,70 @@ export async function draftVote(deps: DraftDeps, treasury: DraftTreasury, rule: 
   return { status: "drafted", draft };
 }
 
+/** A member's create (Level 1) must fit one transaction with room for the wallet's own instructions, never a buffer. */
+export const MEMBER_ROUTE_FIT: RouteFit = { fits: (plan) => fitsMemberCreate(plan, CREATE_HEADROOM_BYTES), buffer: false };
+
+const NO_SUGGESTION_SWAP = (why: string) => `Thresh found no swap to suggest instead: ${why}`;
+
+/**
+ * Level 1 (brief, 2026-12-06): Thresh would draft this vote but can't create it on chain (its key is not a
+ * propose-only member, this server has no key for the network, or its key is under the mainnet minimum), so it saves
+ * a suggestion instead. Nothing goes on chain and no Thresh key is used; a member with Propose permission creates it.
+ * The swap is planned and simulated from the vault as a draft's is (the simulated fee paid by the Squad's member with
+ * the most SOL), and it must fit a member's one create transaction with headroom. One open suggestion per rule: while
+ * it is open (its rule still broken: the watch closes it once the rule reads not broken) it is returned unchanged as
+ * already_open, as is a proposal a member created from it while that is still open. A memo-only plan stays refused.
+ */
+async function suggestVote(deps: DraftDeps, treasury: DraftTreasury, rule: BrokenRuleInput, holdings: HoldingsView | null, why: string): Promise<DraftOutcome> {
+  const refuse = (more?: string): DraftOutcome => ({ status: "refused", reason: more ? `${why} ${more}` : why });
+  if (!rule.ruleId || !treasury.multisig) return refuse();
+  const ruleId = rule.ruleId;
+  const multisig = treasury.multisig;
+  const state = await deps.reader.readMultisig(multisig);
+  if (!state) return refuse();
+
+  // A member's create still in flight, or a proposal created from a suggestion that is still open.
+  if (await pendingBlocks(deps, deps.sender?.proposer ?? null, treasury.id, ruleId)) return { status: "refused", reason: IN_FLIGHT_LINE };
+  const previous = await deps.store.latestSubmittedForRule(treasury.id, ruleId);
+  if (previous) {
+    const proposal = await deps.reader.readProposal(previous.multisig, previous.transactionIndex);
+    if (proposal && isOpen(proposal.status)) {
+      const memo = await deps.reader.vaultMemo(previous.multisig, previous.transactionIndex).catch(() => null);
+      return { status: "already_open", draft: fromStored(previous, { threshold: state.threshold, proposal, network: treasury.network, vault: treasury.address, memo }) };
+    }
+  }
+  const open = await deps.store.openSuggestionForRule(treasury.id, ruleId);
+  if (open) return { status: "already_open", suggestion: toVoteSuggestion(open, treasury) };
+
+  if (!deps.jupiter) return refuse(NO_SUGGESTION_SWAP("this server can't reach Jupiter."));
+  const balances = await Promise.all(state.members.map(async (m) => ({ key: m.key, lamports: await deps.reader.lamports(m.key) })));
+  const feePayer = pickFeePayer(balances);
+  const simulateAs = deps.simulateVaultAs;
+  const planned = await planMainnetVote(
+    {
+      jupiter: deps.jupiter,
+      reader: deps.reader,
+      simulateVault: feePayer && simulateAs ? (plan) => simulateAs(plan, feePayer) : undefined,
+      now: deps.now ?? Date.now,
+    },
+    { multisig, vault: deriveSquadsVault(multisig, VAULT_INDEX), vaultIndex: VAULT_INDEX, rule, holdings },
+    MEMBER_ROUTE_FIT,
+  );
+  if (!planned.trade || !planned.swap) return refuse(NO_SUGGESTION_SWAP(planned.noSwap ?? "no route was found."));
+
+  const row = await deps.store.suggest({ treasuryId: treasury.id, ruleId, multisig, suggestion: suggestionDetails(rule, planned) });
+  if (row) return { status: "suggested", suggestion: toVoteSuggestion(row, treasury) };
+  // Another request saved one first: that one is the rule's suggestion.
+  const first = await deps.store.openSuggestionForRule(treasury.id, ruleId);
+  return first ? { status: "already_open", suggestion: toVoteSuggestion(first, treasury) } : { status: "refused", reason: IN_FLIGHT_LINE };
+}
+
+function suggestionDetails(rule: BrokenRuleInput, planned: PlannedVote): SuggestionDetails {
+  const trade = planned.trade as NonNullable<PlannedVote["trade"]>;
+  const side = (s: typeof trade.sell) => ({ mint: s.mint, symbol: s.symbol, decimals: s.decimals, amountRaw: s.amountRaw.toString() });
+  return { ruleText: rule.ruleText, now: rule.now, sell: side(trade.sell), buy: side(trade.buy), memo: planned.plan.memo, quotedAt: planned.swap?.quotedAt ?? 0 };
+}
+
 /**
  * Sends, records the signature, confirms. A draft refused at send or failed
  * on chain frees the rule (marked failed). Anything uncertain (not confirmed
@@ -217,18 +289,22 @@ async function sendAndConfirm(deps: DraftDeps, sender: DraftSender, reservation:
   return signature;
 }
 
+export type PendingOutcome = "landed" | "failed" | "in_flight" | "superseded";
+
 /**
- * A pending draft's outcome, from chain: "landed" when the proposal at its
- * expected index exists and Thresh created that transaction (marked
- * submitted); "failed" when the index went to someone else, or nothing landed
- * and the send has expired (marked failed); otherwise still "in_flight".
- * A chain read that fails throws: no second draft on a guess.
+ * A pending draft's outcome, from chain: "landed" when it is on chain (marked submitted); "failed" when it never
+ * landed and can't any more; otherwise still "in_flight". A member's create is settled by its own signature
+ * (settleMemberCreate). Thresh's draft lands when the proposal at its expected index exists and Thresh created that
+ * transaction; it fails when the index went to someone else, or nothing landed and the send has expired (marked failed).
+ * A chain read that fails throws: no second draft on a guess. "superseded": a member's attempt that was settled, or
+ * replaced by a later attempt, meanwhile (nothing written).
  */
-export async function settlePending(deps: Pick<DraftDeps, "reader" | "store" | "now">, proposer: string, pending: StoredDraft): Promise<"landed" | "failed" | "in_flight"> {
+export async function settlePending(deps: Pick<DraftDeps, "reader" | "store" | "now">, proposer: string | null, pending: StoredDraft): Promise<PendingOutcome> {
+  if (pending.createdBy) return settleMemberCreate(deps, pending);
   const proposal = await deps.reader.readProposal(pending.multisig, pending.transactionIndex);
   if (proposal) {
     const creator = await deps.reader.transactionCreator(pending.multisig, pending.transactionIndex);
-    if (creator === proposer) {
+    if (proposer !== null && creator === proposer) {
       await deps.store.markSubmitted(pending.id);
       return "landed";
     }
@@ -241,6 +317,38 @@ export async function settlePending(deps: Pick<DraftDeps, "reader" | "store" | "
     return "failed";
   }
   return "in_flight";
+}
+
+/**
+ * A member's create is recorded only when the exact transaction the member signed (its signature, saved before it was
+ * sent) is confirmed successful: whatever else sits at the reserved index (another proposal, even one the same member
+ * made elsewhere) is never recorded as this suggestion. Its failure on chain, or no landing once its blockhash can no
+ * longer land (signed over the prepared build's blockhash, so timed from that build's expiry), makes the row the
+ * rule's suggestion again.
+ */
+async function settleMemberCreate(deps: Pick<DraftDeps, "reader" | "store" | "now">, pending: StoredDraft): Promise<PendingOutcome> {
+  const signature = pending.signature;
+  // A row claimed without a signature can't be settled by one; claims always carry it (CreateClaim).
+  if (!signature) return "in_flight";
+  const status = await deps.reader.signatureStatus(signature);
+  // Every write names this attempt's signature, so a late settle never touches a later attempt on the same row.
+  if (status === "ok") return (await deps.store.markCreateSubmitted(pending.id, signature)) === "applied" ? "landed" : "superseded";
+  const now = deps.now ?? Date.now;
+  const since = pending.prepared?.expiresAt ?? pending.createdAt.getTime();
+  if (status === "failed" || now() - since > PENDING_EXPIRY_MS) return (await deps.store.backToSuggested(pending.id, signature)) === "applied" ? "failed" : "superseded";
+  return "in_flight";
+}
+
+/**
+ * Whether the rule's pending row (if any) still blocks another vote once settled from chain. A superseded settle means
+ * the row moved on meanwhile: it blocks only if it is pending again (a later attempt, in flight).
+ */
+async function pendingBlocks(deps: Pick<DraftDeps, "reader" | "store" | "now">, proposer: string | null, treasuryId: string, ruleId: string): Promise<boolean> {
+  const pending = await deps.store.pendingForRule(treasuryId, ruleId);
+  if (!pending) return false;
+  const outcome = await settlePending(deps, proposer, pending);
+  if (outcome === "superseded") return (await deps.store.pendingForRule(treasuryId, ruleId)) !== null;
+  return outcome === "in_flight";
 }
 
 /** A read-back that fails leaves the proposal unknown rather than failing a draft that landed. */

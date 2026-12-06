@@ -47,7 +47,7 @@ export const NEW_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const isNewAlert = (createdAtMs: number, nowMs: number): boolean => nowMs - createdAtMs < NEW_WINDOW_MS;
 
 /** The vote a rule alert links to, or why there is none. The link itself comes from the draft row. */
-export type VoteFact = { status: "drafted" | "already_open" } | { status: "none"; reason: string };
+export type VoteFact = { status: "drafted" | "already_open" } | { status: "suggested"; swap: string } | { status: "none"; reason: string };
 
 /** Facts are what the explanation may use: every number in the text must come from here. Values are written the way a member reads them. */
 export type PaymentFacts = {

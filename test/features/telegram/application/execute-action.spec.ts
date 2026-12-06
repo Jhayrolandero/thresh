@@ -110,3 +110,36 @@ describe("the vote reply in Telegram", () => {
     expect(line).toBe(["A vote for this rule is already open (proposal 2, 0 of 2 votes)", "Keep SOL under 40%", BASE.explorerUrl].join("\n"));
   });
 });
+
+describe("the reply for a suggestion (Level 1: Thresh can't create it on chain)", () => {
+  const SUGGESTION = {
+    suggestionId: "5d2b1c7e-1f2a-4b3c-8d4e-5f6a7b8c9d0e",
+    ruleId: "11111111-1111-4111-8111-111111111111",
+    network: "mainnet" as const,
+    multisig: WALLET,
+    vault: WALLET,
+    sell: "0.01474 SOL",
+    receive: "0.86619 USDC",
+    quotedAt: Date.UTC(2026, 11, 6, 4, 30),
+    memo: "memo",
+    path: `/t/${WALLET}/votes/5d2b1c7e-1f2a-4b3c-8d4e-5f6a7b8c9d0e`,
+  };
+
+  it("says Thresh suggests, the swap, who creates it with the link, and the mainnet warning; no vote buttons, nothing logged as drafted", async () => {
+    const d = { ...deps({ status: "suggested", suggestion: SUGGESTION }), voteLinks: { appBaseUrl: "https://thresh.example/", miniAppUrl: "https://t.me/bot/app" } };
+    const reply = await executeAction(d, { address: WALLET, network: "mainnet" }, voteAction("mainnet"));
+    expect(reply.line).toBe(
+      [
+        `Thresh suggests: sell 0.01474 SOL for ~0.86619 USDC inside the vault (Jupiter quote 2026-12-06 04:30 UTC). A member with Propose permission creates it: https://thresh.example${SUGGESTION.path}`,
+        "mainnet · approving trades real funds inside the vault",
+      ].join("\n"),
+    );
+    expect(reply.line).not.toMatch(/drafted/i);
+    expect(reply.buttons).toEqual([]);
+  });
+
+  it("an open suggestion asked for again gets the same words", async () => {
+    const line = await run({ status: "already_open", suggestion: SUGGESTION }, "mainnet");
+    expect(line).toMatch(/^Thresh suggests: sell 0\.01474 SOL/);
+  });
+});

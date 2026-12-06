@@ -22,7 +22,8 @@ import type { MemberSquadSearch } from "@/features/treasury/data/solana/member-s
 import { deriveSquadsVault } from "@/features/treasury/data/solana/squads";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { squadRole } from "@/features/treasury/domain/squad-role";
-import type { ChatRule, DraftOutcome } from "@/features/vote-drafts/domain/vote-draft";
+import { isSuggestion, type ChatRule, type DraftOutcome } from "@/features/vote-drafts/domain/vote-draft";
+import { suggestionSwapLine } from "@/features/vote-drafts/domain/vote-suggestion";
 
 import { createMarketReads, type MarketClient } from "./market-reads";
 import { createTreasuryReads, type TreasuryReadDeps, type TreasuryTarget } from "./treasury-reads";
@@ -240,6 +241,8 @@ export function createOnboardingSession(
   /** Rules list_rules returned this turn, by id: the only ids draft_vote accepts. */
   const listedRules = new Map<string, ChatRule>();
   const votes: ChatVote[] = [];
+  /** Suggestions made this message (Level 1): they count toward one vote per message, with no proposal card. */
+  let suggested = 0;
   /** Changes proposed this turn (group chat), in the order the model sent them. */
   const actions: ProposedAction[] = [];
   /** Which tool read the rules this turn: list_rules is the change flow's, so once it ran, the member's ask is not left unanswered (see mayLeaveUnchanged). */
@@ -530,7 +533,7 @@ export function createOnboardingSession(
     const rule = listedRules.get(ruleId);
     if (!deps.votes || !rule) return { refused: CHANGE_REFUSALS.voteNeedsListedRule };
     if (proposing) return proposeVote(rule);
-    if (votes.length > 0) return { refused: CHANGE_REFUSALS.oneVotePerMessage };
+    if (votes.length + suggested > 0) return { refused: CHANGE_REFUSALS.oneVotePerMessage };
     let outcome: DraftOutcome;
     const votesDep = deps.votes;
     try {
@@ -546,6 +549,16 @@ export function createOnboardingSession(
       return { error: error instanceof DraftTransactionError ? `Drafting failed on ${rule.treasury.network}: ${error.message}` : "Drafting failed (network or database). Do not say a vote exists." };
     }
     if (outcome.status === "refused") return { status: "refused", reason: outcome.reason };
+    if (isSuggestion(outcome)) {
+      suggested += 1;
+      const { suggestion } = outcome;
+      return {
+        status: outcome.status === "already_open" ? "already_suggested" : "suggested",
+        network: suggestion.network,
+        suggests: suggestionSwapLine(suggestion),
+        note: "Nothing is on chain: Thresh can't create this vote on this Squads itself, so it suggests it. A member with Propose permission creates it from the suggestion card on the treasury's Rules tab with their own wallet (they pay a small deposit and the fee). Say \"Thresh suggests\", never that Thresh drafted a vote. Do not write links or addresses.",
+      };
+    }
     votes.push(outcome);
     const { draft } = outcome;
     return {

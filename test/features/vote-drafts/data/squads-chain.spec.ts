@@ -11,6 +11,13 @@ import {
   MEMO_PROGRAM_ID,
   buildBufferedDraft,
   buildDraftTransaction,
+  buildMemberCreateTransaction,
+  createUnitsFor,
+  CREATE_COMPUTE_UNITS,
+  draftTransactionSize as oneCreateSize,
+  fitsMemberCreate,
+  measureMemberCreate,
+  memberCreateSize,
   draftTransactionSize,
   fitsOneTransaction,
   MAX_TRANSACTION_ACCOUNTS,
@@ -225,5 +232,52 @@ describe("executeTransactionShape: what members must send to execute the vote", 
 
   it("a route with too many accounts does not, even though a buffer could create it (synthetic: 70 extra accounts)", () => {
     expect(executeTransactionShape(swapPlan(70)).accounts).toBeGreaterThan(MAX_TRANSACTION_ACCOUNTS);
+  });
+});
+
+describe("a member's create (Level 1)", () => {
+  const member = Keypair.generate().publicKey;
+
+  it("sets a compute unit limit, then creates the vault transaction and proposal with the member as creator and rent payer", () => {
+    const tx = buildMemberCreateTransaction(swapPlan(), member, BLOCKHASH, 70_000);
+    const keys = tx.message.staticAccountKeys;
+    expect(keys[0].equals(member)).toBe(true);
+    expect(tx.message.compiledInstructions).toHaveLength(3);
+    const [budget, create, proposal] = tx.message.compiledInstructions;
+    expect(keys[budget.programIdIndex].toBase58()).toBe("ComputeBudget111111111111111111111111111111");
+    expect(keys[create.accountKeyIndexes[2]].equals(member) && keys[create.accountKeyIndexes[3]].equals(member)).toBe(true);
+    expect(keys[proposal.accountKeyIndexes[2]].equals(member) && keys[proposal.accountKeyIndexes[3]].equals(member)).toBe(true);
+    expect(keys[proposal.accountKeyIndexes[1]].toBase58()).toBe(deriveSquadsProposal(CHECK_MULTISIG, 2));
+  });
+
+  it("measures its size with the budget instruction, and fits only with the headroom left free", () => {
+    const size = memberCreateSize(swapPlan());
+    expect(size).toBeGreaterThan(oneCreateSize(swapPlan()));
+    expect(fitsMemberCreate(swapPlan(), 0)).toBe(size <= MAX_TRANSACTION_BYTES);
+    expect(fitsMemberCreate(swapPlan(), MAX_TRANSACTION_BYTES - size)).toBe(true);
+    expect(fitsMemberCreate(swapPlan(), MAX_TRANSACTION_BYTES - size + 1)).toBe(false);
+  });
+
+  it("asks for the measured compute units + 20%, never more than the default", () => {
+    expect(createUnitsFor(57_343)).toBe(68_812);
+    expect(createUnitsFor(null)).toBe(CREATE_COMPUTE_UNITS);
+    expect(createUnitsFor(10_000_000)).toBe(CREATE_COMPUTE_UNITS);
+  });
+
+  it("measures what the member pays: the two new accounts' rent from the simulation, plus the message fee; sends nothing", async () => {
+    const calls: unknown[] = [];
+    const connection = {
+      getLatestBlockhash: async () => ({ blockhash: BLOCKHASH, lastValidBlockHeight: 1 }),
+      simulateTransaction: async (_tx: VersionedTransaction, config: unknown) => {
+        calls.push(config);
+        return { context: { slot: 1 }, value: { err: null, logs: [], unitsConsumed: 57_343, accounts: [{ lamports: 5_000_000 }, { lamports: 2_320_280 }] } };
+      },
+      getFeeForMessage: async () => ({ context: { slot: 1 }, value: 5_000 }),
+    } as unknown as Pick<Connection, "getLatestBlockhash" | "simulateTransaction" | "getFeeForMessage">;
+    const measured = await measureMemberCreate(connection, swapPlan(), member);
+    expect(measured.costLamports).toBe(7_325_280);
+    expect(measured.simulation).toMatchObject({ ok: true, unitsConsumed: 57_343 });
+    expect(calls[0]).toMatchObject({ sigVerify: false, replaceRecentBlockhash: true });
+    expect(measured.bytes).toBe(measured.transaction.serialize().length);
   });
 });

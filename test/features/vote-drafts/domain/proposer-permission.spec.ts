@@ -41,4 +41,10 @@ describe("checkProposer", () => {
     const result = checkProposer(demoMembers(), "AQLXbkYSS4epcwgmh7MLMjxN8C6bNsds7tLYZfwu5dQx");
     expect(!result.ok && result.reason).toBe(`${CANNOT_PROPOSE_LINE}: Thresh is not a member of this Squads.`);
   });
+
+  it("gives each refusal a code: only not-a-member and no-Propose become a suggestion (Level 1), never a key that can vote", () => {
+    expect(checkProposer([], PROPOSER)).toMatchObject({ ok: false, code: "not_member" });
+    expect(checkProposer([{ key: PROPOSER, permissions: 2 }], PROPOSER)).toMatchObject({ ok: false, code: "no_propose" });
+    expect(checkProposer([{ key: PROPOSER, permissions: 1 | 2 }], PROPOSER)).toMatchObject({ ok: false, code: "can_vote" });
+  });
 });

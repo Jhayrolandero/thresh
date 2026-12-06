@@ -1,6 +1,6 @@
 import "server-only";
 
-import { Connection } from "@solana/web3.js";
+import { Connection, PublicKey } from "@solana/web3.js";
 
 import { getServerTreasuryRules } from "@/features/rules/application/server-rules";
 import { ruleSnapshotFrom } from "@/features/rules/application/rule-snapshot";
@@ -19,8 +19,9 @@ import { SquadDraftRepository } from "../data/squad-draft-repository";
 import { createDraftSender, createSquadsReader, proposerKeypair, simulateVaultMessage } from "../data/squads-chain";
 import { noKeyReason } from "../domain/proposer-permission";
 import { isOpen, type ChatRule, type DraftOutcome, type VoteDraft } from "../domain/vote-draft";
+import { suggestsInstead, toVoteSuggestion, type VoteSuggestion } from "../domain/vote-suggestion";
 import { brokenRuleInput } from "./broken-rule-source";
-import { checkDraftAvailability, draftVote, fromStored, settlePending, type Availability, type DraftDeps, type DraftTreasury } from "./draft-vote";
+import { checkDraftAvailability, draftVote, fromStored, settlePending, type DraftDeps, type DraftTreasury } from "./draft-vote";
 import { holdingsView } from "./holdings-view";
 import { readVoteStatus, type VoteStatusResult } from "./vote-status";
 
@@ -46,6 +47,8 @@ function serverDeps(network: SolanaNetwork): DraftDeps & { store: SquadDraftRepo
     jupiter: network === "mainnet" ? createJupiterClient({ fetch }) : null,
     // Thresh's funded key pays the simulated fee; the vault stays the signer of its own instructions.
     simulateVault: proposer ? (plan) => simulateVaultMessage(connection, plan, proposer.publicKey) : undefined,
+    // A suggestion's simulation: a funded member of the Squad stands in as fee payer (never a Thresh key).
+    simulateVaultAs: (plan, feePayer) => simulateVaultMessage(connection, plan, new PublicKey(feePayer)),
     onStoreFailure: (draft) => console.error(`squad draft not marked submitted (stays pending): ${draft.proposalPda}`),
   };
 }
@@ -53,19 +56,39 @@ function serverDeps(network: SolanaNetwork): DraftDeps & { store: SquadDraftRepo
 /**
  * The refusal for drafting a vote on this network when this server has no proposer key for it (the same key read
  * serverDeps sends with); null when it has one. The chat and the picker refuse with it before anything is posted.
+ * Mainnet never refuses here: without a key Thresh suggests the vote instead (Level 1), and draftVote decides.
  */
 export function voteRefusalFor(network: SolanaNetwork): string | null {
-  return readProposerSecret(network) ? null : noKeyReason(network);
+  return network === "mainnet" || readProposerSecret(network) ? null : noKeyReason(network);
 }
 
 const toDraftTreasury = (t: WatchedTreasury): DraftTreasury => ({ id: t.id, network: t.network, address: t.address, multisig: t.multisigAddress });
 
+/** Whether the Rules tab offers "Draft a vote": Thresh drafts it ("draft"), or suggests it for a member to create ("suggest", Level 1). */
+export type DraftingAvailability = { available: true; threshold: number; mode: "draft" | "suggest" } | { available: false; reason: string };
+
 /** Whether the Rules tab offers "Draft a vote" for this treasury (devnet or mainnet), and why not. Never throws. */
-export async function getDraftAvailability(treasury: WatchedTreasury): Promise<Availability> {
+export async function getDraftAvailability(treasury: WatchedTreasury): Promise<DraftingAvailability> {
   try {
-    return await checkDraftAvailability(serverDeps(treasury.network), toDraftTreasury(treasury));
+    const deps = serverDeps(treasury.network);
+    const availability = await checkDraftAvailability(deps, toDraftTreasury(treasury));
+    if (availability.available) return { available: true, threshold: availability.threshold, mode: "draft" };
+    if (!suggestsInstead(availability.code, treasury.network) || !treasury.multisigAddress) return { available: false, reason: availability.reason };
+    const state = await deps.reader.readMultisig(treasury.multisigAddress);
+    return state ? { available: true, threshold: state.threshold, mode: "suggest" } : { available: false, reason: availability.reason };
   } catch {
     return { available: false, reason: readFailedLine(treasury.network) };
+  }
+}
+
+/** The open suggestions for these rules (nothing on chain yet), by rule id. Empty when none or when the database could not be read. */
+export async function getOpenSuggestions(treasury: WatchedTreasury, ruleIds: string[]): Promise<Record<string, VoteSuggestion>> {
+  if (ruleIds.length === 0) return {};
+  try {
+    const rows = await new SquadDraftRepository(createServerDb()).openSuggestions(treasury.id);
+    return Object.fromEntries(rows.filter((r) => ruleIds.includes(r.ruleId)).map((r) => [r.ruleId, toVoteSuggestion(r, treasury)]));
+  } catch {
+    return {};
   }
 }
 
@@ -84,7 +107,8 @@ export async function getOpenDrafts(treasury: WatchedTreasury, ruleIds: string[]
       ruleIds.map(async (ruleId) => {
         const mine = rows.filter((r) => r.ruleId === ruleId);
         const pending = mine.find((r) => r.status === "pending");
-        const landed = pending && deps.sender && (await settlePending(deps, deps.sender.proposer, pending)) === "landed" ? pending : null;
+        // A member's create settles against the member's wallet, Thresh's draft against Thresh's key.
+        const landed = pending && (pending.createdBy || deps.sender) && (await settlePending(deps, deps.sender?.proposer ?? null, pending)) === "landed" ? pending : null;
         const row = landed ?? mine.find((r) => r.status === "submitted");
         if (!row) return null;
         const proposal = await deps.reader.readProposal(row.multisig, row.transactionIndex);

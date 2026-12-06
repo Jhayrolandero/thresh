@@ -8,7 +8,8 @@ import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-re
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors";
 import { formatSol } from "@/features/vote-drafts/domain/draft-size";
-import { MAINNET_VOTE_WARNING, STALE_QUOTE_LINE, draftLink, type DraftOutcome, type VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
+import { MAINNET_VOTE_WARNING, STALE_QUOTE_LINE, draftLink, isSuggestion, type DraftOutcome, type VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
+import { suggestionMessage } from "@/features/vote-drafts/domain/vote-suggestion";
 
 import { voteButtons, type UrlButton, type VoteLinkConfig } from "../domain/vote-buttons";
 
@@ -73,6 +74,7 @@ async function run(deps: ExecuteDeps, target: TreasuryTarget, action: ProposedAc
       return { line: `Treasury renamed to "${action.label}"`, buttons: [], event: { action: "rename", detail: detailOf(action.label) } };
     case "draft_vote": {
       const outcome = await deps.draftVote(target, action.ruleId);
+      // A suggestion put nothing on chain: nothing to log as a drafted vote.
       return { ...voteReply(outcome, target, deps.voteLinks), event: outcome.status === "drafted" ? { action: "vote_draft", detail: detailOf(action.ruleText) } : null };
     }
   }
@@ -84,6 +86,11 @@ async function run(deps: ExecuteDeps, target: TreasuryTarget, action: ProposedAc
  */
 function voteReply(outcome: DraftOutcome, target: TreasuryTarget, links: VoteLinkConfig | undefined): ActionReply {
   if (outcome.status === "refused") throw new ActionFailedError(outcome.reason);
+  if (isSuggestion(outcome)) {
+    // Level 1: "Thresh suggests: <swap>. A member with Propose permission creates it: <link>" (never "Vote drafted"), no vote buttons.
+    const link = links ? `${links.appBaseUrl.replace(/\/+$/, "")}${outcome.suggestion.path}` : null;
+    return { line: suggestionMessage(outcome.suggestion, link), buttons: [] };
+  }
   const { draft } = outcome;
   const link = draftLink(draft.signature, draft.proposalPda, draft.network);
   const lead = outcome.status === "already_open" ? "A vote for this rule is already open" : "Vote drafted";

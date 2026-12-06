@@ -53,8 +53,10 @@ function serverVoteDeps(): VoteDeps {
 
 /** The vote page of a stored draft (the Telegram Mini App opens with the draft id only); null when there is no such draft. */
 export async function votePathOf(draftId: string): Promise<string | null> {
-  const found = await new SquadDraftRepository(createServerDb()).getWithTreasury(draftId);
-  return found ? votePagePath(found.treasury.address, found.treasury.network, found.draft.id) : null;
+  const drafts = new SquadDraftRepository(createServerDb());
+  // A suggestion's page is the vote page path too (its id), before and after a member creates it.
+  const found = (await drafts.getWithTreasury(draftId)) ?? (await drafts.getSuggestion(draftId));
+  return found ? votePagePath(found.treasury.address, found.treasury.network, draftId) : null;
 }
 
 export const getVote = (draftId: string, wallet: string | null) => loadVote(serverVoteDeps(), draftId, wallet);

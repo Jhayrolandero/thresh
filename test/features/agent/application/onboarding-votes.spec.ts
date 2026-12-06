@@ -69,6 +69,26 @@ describe("chat vote tools", () => {
     expect(deps.votes?.draft).toHaveBeenCalledTimes(1);
   });
 
+  it("a suggestion (Level 1) comes back as 'Thresh suggests' words, nothing on chain, no proposal card, one per message", async () => {
+    const suggestion = { suggestionId: "s-1", ruleId: "r-1", network: "mainnet" as const, multisig: "m", vault: VAULT, sell: "0.01 SOL", receive: "1.37 USDC", quotedAt: Date.UTC(2026, 11, 6, 10), memo: "memo", path: "/t/v/votes/s-1" };
+    const { s, deps } = session({ draft: vi.fn(async () => ({ status: "suggested" as const, suggestion })) });
+    await s.listRules(VAULT);
+    const result = await s.draftVote("r-1");
+    expect(result).toMatchObject({ status: "suggested", network: "mainnet", suggests: "sell 0.01 SOL for ~1.37 USDC inside the vault (Jupiter quote 2026-12-06 10:00 UTC)" });
+    expect((result as { note: string }).note).toContain("A member with Propose permission creates it");
+    expect((result as { note: string }).note).toContain('never that Thresh drafted');
+    expect(s.votes()).toEqual([]);
+    expect(await s.draftVote("r-1")).toHaveProperty("refused");
+    expect(deps.votes?.draft).toHaveBeenCalledTimes(1);
+  });
+
+  it("an open suggestion asked for again says it is already suggested", async () => {
+    const suggestion = { suggestionId: "s-1", ruleId: "r-1", network: "mainnet" as const, multisig: "m", vault: VAULT, sell: "0.01 SOL", receive: "1.37 USDC", quotedAt: 0, memo: "memo", path: "/p" };
+    const { s } = session({ draft: vi.fn(async () => ({ status: "already_open" as const, suggestion })) });
+    await s.listRules(VAULT);
+    expect(await s.draftVote("r-1")).toMatchObject({ status: "already_suggested" });
+  });
+
   it("passes a refusal on as data, with no card", async () => {
     const { s } = session({ draft: vi.fn(async () => ({ status: "refused" as const, reason: "mainnet: read-only" })) });
     await s.listRules(VAULT);

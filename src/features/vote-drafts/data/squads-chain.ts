@@ -7,6 +7,7 @@ import {
   Connection,
   Keypair,
   PublicKey,
+  SendTransactionError,
   SystemProgram,
   TransactionInstruction,
   TransactionMessage,
@@ -62,6 +63,8 @@ export type SquadsReader = {
   tokenBalance(owner: string, mint: string): Promise<bigint>;
   /** Lookup tables by address, with their addresses; throws when one is missing. */
   lookupTables(addresses: string[]): Promise<LookupTable[]>;
+  /** A transaction's outcome by signature, once confirmed: "ok", "failed" (landed with an error); null when not (yet) confirmed or unknown. */
+  signatureStatus(signature: string): Promise<"ok" | "failed" | null>;
 };
 
 /** Sends a draft as the proposer. */
@@ -138,6 +141,12 @@ export function createSquadsReader(connection: Connection): SquadsReader {
       return value.reduce((sum, a) => sum + BigInt((a.account.data.parsed as { info: { tokenAmount: { amount: string } } }).info.tokenAmount.amount), BigInt(0));
     },
     lookupTables,
+    async signatureStatus(signature) {
+      const { value } = await connection.getSignatureStatuses([signature], { searchTransactionHistory: true });
+      const status = value[0];
+      if (!status || (status.confirmationStatus !== "confirmed" && status.confirmationStatus !== "finalized")) return null;
+      return status.err ? "failed" : "ok";
+    },
   };
 }
 
@@ -211,21 +220,56 @@ const compileWith = (payer: PublicKey, blockhash: string, instructions: Transact
  * for (fees and rent). draft: false, so members can vote at once. Pure: no network.
  */
 export function buildDraftTransaction(plan: DraftPlan, proposer: PublicKey, blockhash: string): VersionedTransaction {
-  const multisigPda = new PublicKey(plan.multisig);
-  return compile(proposer, blockhash, [
+  return compile(proposer, blockhash, createInstructions(plan, proposer, blockhash));
+}
+
+/** vault_transaction_create then proposal_create, both created and paid (rent) by `creator`. */
+function createInstructions(plan: DraftPlan, creator: PublicKey, blockhash: string): TransactionInstruction[] {
+  return [
     multisig.instructions.vaultTransactionCreate({
-      multisigPda,
+      multisigPda: new PublicKey(plan.multisig),
       transactionIndex: BigInt(plan.transactionIndex),
-      creator: proposer,
-      rentPayer: proposer,
+      creator,
+      rentPayer: creator,
       vaultIndex: plan.vaultIndex,
       ephemeralSigners: 0,
       transactionMessage: vaultMessage(plan, blockhash),
       addressLookupTableAccounts: planTables(plan),
     }),
-    proposalCreate(plan, proposer),
-  ]);
+    proposalCreate(plan, creator),
+  ];
 }
+
+/**
+ * Compute units a member's create transaction asks for before it is measured (our choice): creating a vault
+ * transaction and its proposal is far below this; the measured number + 20% replaces it (createUnitsFor).
+ */
+export const CREATE_COMPUTE_UNITS = 400_000;
+
+/** The compute unit limit for a member's create, from its simulation: measured + 20%, never above CREATE_COMPUTE_UNITS. */
+export const createUnitsFor = (unitsConsumed: number | null) =>
+  unitsConsumed !== null && Number.isFinite(unitsConsumed) && unitsConsumed > 0 ? Math.min(withHeadroom(unitsConsumed), CREATE_COMPUTE_UNITS) : CREATE_COMPUTE_UNITS;
+
+/**
+ * A suggested vote created by a squad member (Level 1, brief 2026-12-06): a compute unit limit (so the wallet
+ * need not add one), then vault_transaction_create and proposal_create with the member as creator and rent payer,
+ * in one transaction the member signs and pays for. No Thresh key. Pure: no network.
+ */
+export function buildMemberCreateTransaction(plan: DraftPlan, member: PublicKey, blockhash: string, units = CREATE_COMPUTE_UNITS): VersionedTransaction {
+  return compile(member, blockhash, [ComputeBudgetProgram.setComputeUnitLimit({ units }), ...createInstructions(plan, member, blockhash)]);
+}
+
+/** Bytes of a member's create transaction for this plan (signature slot included); Infinity when it can't be serialized. */
+export function memberCreateSize(plan: DraftPlan): number {
+  try {
+    return buildMemberCreateTransaction({ ...plan, buffered: false }, SIZE_PROBE_KEY, SIZE_PROBE_BLOCKHASH).serialize().length;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+/** Whether a member's create fits one transaction with this many bytes kept free for the wallet's own instructions. */
+export const fitsMemberCreate = (plan: DraftPlan, headroomBytes: number) => memberCreateSize(plan) <= MAX_TRANSACTION_BYTES - headroomBytes;
 
 const SIZE_PROBE_KEY = new PublicKey("W6G1dJmVNb7VhS3i9LdsQXzAtoviowTsGDZhzMnS4h3");
 const SIZE_PROBE_BLOCKHASH = "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N";
@@ -512,6 +556,38 @@ export async function simulateDraft(connection: Connection, proposer: PublicKey,
   return { create, vault };
 }
 
+/** What measuring a member's create needs from a connection. */
+export type CreateConnection = Pick<Connection, "getLatestBlockhash" | "simulateTransaction" | "getFeeForMessage">;
+
+/**
+ * A member's create with a fresh blockhash, measured (Level 1): simulated once (sigVerify off, nothing sent) with
+ * the vault transaction and proposal accounts returned, then built with the measured compute units + 20%. What the
+ * member pays is the rent those two new accounts hold after the simulation (the deposit Squads keeps for the
+ * proposal) plus the network fee for the message, so it doesn't depend on how the node accounts for the fee.
+ */
+export async function measureMemberCreate(connection: CreateConnection, plan: DraftPlan, member: PublicKey): Promise<{ transaction: VersionedTransaction; simulation: Simulation; costLamports: number | null; bytes: number }> {
+  const { blockhash } = await connection.getLatestBlockhash("confirmed");
+  const multisigPda = new PublicKey(plan.multisig);
+  const [transactionPda] = multisig.getTransactionPda({ multisigPda, index: BigInt(plan.transactionIndex) });
+  const [proposalPda] = multisig.getProposalPda({ multisigPda, transactionIndex: BigInt(plan.transactionIndex) });
+  const probe = buildMemberCreateTransaction(plan, member, blockhash);
+  const { value } = await connection.simulateTransaction(probe, {
+    sigVerify: false,
+    replaceRecentBlockhash: true,
+    commitment: "confirmed",
+    accounts: { encoding: "base64", addresses: [transactionPda.toBase58(), proposalPda.toBase58()] },
+  });
+  const simulation: Simulation = { ok: value.err === null, error: value.err === null ? null : JSON.stringify(value.err), logs: value.logs ?? [], unitsConsumed: value.unitsConsumed ?? null };
+  const transaction = buildMemberCreateTransaction(plan, member, blockhash, createUnitsFor(simulation.ok ? simulation.unitsConsumed : null));
+  let costLamports: number | null = null;
+  if (simulation.ok) {
+    const rent = (value.accounts ?? []).reduce((sum, account) => sum + (account?.lamports ?? 0), 0);
+    const fee = (await connection.getFeeForMessage(transaction.message, "confirmed").catch(() => ({ value: null }))).value;
+    costLamports = rent > 0 && fee !== null ? rent + fee : null;
+  }
+  return { transaction, simulation, costLamports, bytes: transaction.serialize().length };
+}
+
 /** The program's own error lines from a failed send (simulation logs), or the error's name. */
 export function programLogs(error: unknown): string {
   const logs = (error as { logs?: unknown }).logs;
@@ -520,6 +596,21 @@ export function programLogs(error: unknown): string {
     if (lines.length > 0) return lines.slice(-3).join(" | ");
   }
   return error instanceof Error ? error.name : "unknown error";
+}
+
+/**
+ * What a failed send means. Only a positive refusal is a definite failure: the node ran preflight and the simulation
+ * failed, or it rejected the signature, so nothing was forwarded. Anything else leaves the outcome unknown (the node
+ * may have taken it) and the row stays pending, settled by its signature: a timeout, a lost response, an HTTP error,
+ * any other error the RPC answers with (e.g. an internal error), and "already processed", which means that very
+ * transaction is on chain already.
+ */
+export function sendFailure(error: unknown, signature: string | null): DraftTransactionError {
+  const answer = error instanceof SendTransactionError ? error.transactionError.message : "";
+  const refused = /Transaction simulation failed|Transaction signature verification failure/i.test(answer) && !/already been processed/i.test(answer);
+  return refused
+    ? new DraftTransactionError(`Solana refused the proposal: ${programLogs(error)}. Review again.`, null, "failed")
+    : new DraftTransactionError("sent, but Solana's answer was lost", signature, "unknown");
 }
 
 /** The proposer's keypair from its secret bytes (see draft-env.ts: never log either). */

@@ -1,5 +1,6 @@
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import { MAINNET_VOTE_WARNING, draftLink } from "@/features/vote-drafts/domain/vote-draft";
+import { suggestionLine } from "@/features/vote-drafts/domain/vote-suggestion";
 
 import type { AlertFacts, AlertKind } from "./alert";
 
@@ -14,7 +15,7 @@ export type AlertView = {
   createdAt: number;
   /** The drafted vote on Solana Explorer; null when the alert has none. */
   voteUrl: string | null;
-  /** Why no vote was drafted, for a broken rule that got none. */
+  /** Why no vote was drafted, for a broken rule that got none; Thresh's suggestion while no member has created it. */
   voteNote: string | null;
   /** Said next to a mainnet vote's link: approving it trades real funds. */
   voteWarning: string | null;
@@ -43,7 +44,7 @@ export function toAlertView(row: AlertRowLike, network: SolanaNetwork): AlertVie
     source: row.source,
     createdAt: row.createdAt.getTime(),
     voteUrl: row.draft ? draftLink(row.draft.signature, row.draft.proposalPda, network) : null,
-    voteNote: vote?.status === "none" ? vote.reason : null,
+    voteNote: vote?.status === "none" ? vote.reason : vote?.status === "suggested" && !row.draft ? suggestionLine(vote.swap, null) : null,
     voteWarning: row.draft && network === "mainnet" ? MAINNET_VOTE_WARNING : null,
   };
 }

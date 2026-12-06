@@ -18,7 +18,18 @@ import {
   vaultInstructions,
   type DraftPlan,
 } from "@/features/vote-drafts/data/squads-chain";
-import { compileVote, matchesVote, measuredVoteInstructions, readVoteState, voteInstructions, withExecuteLimits, type MeasuringConnection, type VoteConnection } from "@/features/vote-drafts/data/vote-chain";
+import {
+  compileVote,
+  matchesVote,
+  measuredVoteInstructions,
+  readVoteState,
+  transactionSignature,
+  voteInstructions,
+  withExecuteLimits,
+  type MeasuringConnection,
+  type VoteConnection,
+} from "@/features/vote-drafts/data/vote-chain";
+import { decodeBase58 } from "@/features/treasury/domain/base58";
 
 import { CHECK_MULTISIG, jupiterFixture, recordedAlt } from "../jupiter-fixtures";
 
@@ -450,5 +461,17 @@ describe("matchesVote", () => {
     const built = await voteInstructions(fakeConnection(), input("approve"));
     const extra = { ...built, instructions: [...built.instructions, SystemProgram.transfer({ fromPubkey: member.publicKey, toPubkey: other.publicKey, lamports: 1 })] };
     expect(matchesVote(signedBy(member, extra), member.publicKey.toBase58(), built)).toMatchObject({ ok: false });
+  });
+});
+
+describe("transactionSignature", () => {
+  it("is the fee payer's signature in base58 (how Solana names the transaction); null while unsigned", () => {
+    const payer = Keypair.generate();
+    const tx = compileVote(payer.publicKey.toBase58(), "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N", { instructions: [SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: payer.publicKey, lamports: 1 })], lookupTables: [] });
+    expect(transactionSignature(tx)).toBeNull();
+    tx.sign([payer]);
+    const signature = transactionSignature(tx);
+    expect(signature).toMatch(/^[1-9A-HJ-NP-Za-km-z]{86,88}$/);
+    expect(Array.from(decodeBase58(signature!)!)).toEqual(Array.from(tx.signatures[0]));
   });
 });

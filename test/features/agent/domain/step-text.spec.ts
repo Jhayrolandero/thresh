@@ -66,5 +66,7 @@ describe("the rule and vote rows", () => {
     expect(describeVote({ status: "refused" })).toBe("not drafted");
     expect(describeVote({ status: "drafted", draft: { transactionIndex: 7 } })).toBe("vote #7");
     expect(describeVote({ status: "already_open", draft: { transactionIndex: 7 } })).toBe("vote #7 · already open");
+    expect(describeVote({ status: "suggested", suggestion: {} })).toBe("suggested · nothing on chain");
+    expect(describeVote({ status: "already_open", suggestion: {} })).toBe("suggested · nothing on chain · already suggested");
   });
 });

@@ -4,7 +4,7 @@ import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasur
 import { treasuryLabel } from "@/features/treasury/domain/treasury-label";
 import { treasuryHeading } from "@/features/telegram/domain/copy";
 import { voteButtons } from "@/features/telegram/domain/vote-buttons";
-import { MAINNET_VOTE_WARNING } from "@/features/vote-drafts/domain/vote-draft";
+import { MAINNET_VOTE_WARNING, votePagePath } from "@/features/vote-drafts/domain/vote-draft";
 
 import type { AlertStore, AlertToStore, StoredAlert } from "../data/alert-repository";
 import type { TelegramPoster } from "../data/telegram-poster";
@@ -39,8 +39,14 @@ export type TreasuryWorld = {
   notes: string[];
 };
 
-/** The vote a broken rule got, or why it got none. squadDraftId is the stored draft the alert links to. */
-export type VoteResult = { status: "drafted" | "already_open"; squadDraftId: string | null } | { status: "none"; reason: string };
+/**
+ * The vote a broken rule got, or why it got none. squadDraftId is the stored draft the alert links to. "suggested":
+ * Thresh couldn't create it on chain and suggests it (Level 1); squadDraftId is the suggestion, swap its line.
+ */
+export type VoteResult =
+  | { status: "drafted" | "already_open"; squadDraftId: string | null }
+  | { status: "suggested"; squadDraftId: string; swap: string }
+  | { status: "none"; reason: string };
 
 export type ProcessDeps = {
   world(treasury: WatchedTreasury): Promise<TreasuryWorld>;
@@ -50,6 +56,11 @@ export type ProcessDeps = {
   news(coinId: string): Promise<Headline[]>;
   /** Drafts (or finds) the vote for a broken rule. Never throws: a refusal says why. */
   vote(treasury: WatchedTreasury, ruleId: string): Promise<VoteResult>;
+  /**
+   * Closes the open suggestions (Level 1) of these rules, which read not broken now: the next break makes a new one.
+   * Absent: suggestions are not closed by this tick. May throw (noted, the tick goes on).
+   */
+  closeSuggestions?(treasury: WatchedTreasury, ruleIds: string[]): Promise<void>;
   explain(draft: AlertDraft): Promise<string>;
   /**
    * Switches off, among these price-level rules, each one that is on and has fired under the arm it is on now (a stored
@@ -108,7 +119,7 @@ export const emptyResult = (t: WatchedTreasury): TreasuryResult => ({
 });
 
 const withVote = (draft: AlertDraft, result: VoteResult): AlertDraft => {
-  const fact: VoteFact = result.status === "none" ? result : { status: result.status };
+  const fact: VoteFact = result.status === "none" ? result : result.status === "suggested" ? { status: "suggested", swap: result.swap } : { status: result.status };
   const facts = draft.facts as RuleFacts;
   return { ...draft, facts: { ...facts, vote: fact }, squadDraftId: result.status === "none" ? null : result.squadDraftId };
 };
@@ -157,6 +168,12 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
     if (world.coins) {
       const moves = detectPriceMoves(treasury.id, world.coins, new Date(nowMs));
       drafts.push(...(await Promise.all(moves.map(async ({ coin, draft }) => withNews(draft, coin, deps.news)))));
+    }
+
+    // A suggestion counts as open only while its rule is still broken: one that reads ok or close now is closed.
+    const recovered = world.rules.filter((r) => r.status === "ok" || r.status === "close").map((r) => r.id);
+    if (deps.closeSuggestions && recovered.length > 0) {
+      await deps.closeSuggestions(treasury, recovered).catch(() => result.notes.push("Suggestions: couldn't close those of rules that recovered; the next tick tries again."));
     }
 
     const { changes, next } = detectRuleChanges(state?.ruleStatuses ?? {}, world.rules);
@@ -213,13 +230,16 @@ async function withNews(draft: AlertDraft, coin: HeldCoin, news: ProcessDeps["ne
 /** Posts one stored alert; the outcome is stored (posted with its message id, or one more failed try). */
 async function post(deps: ProcessDeps, treasury: WatchedTreasury, chatId: number, alert: StoredAlert, heading: string | null): Promise<boolean> {
   try {
-    const voteUrl = alert.squadDraftId ? await deps.voteUrl(alert.squadDraftId) : null;
+    const vote = (alert.facts as AlertFacts).kind === "rule_broken" ? (alert.facts as RuleFacts).vote : null;
+    const suggested = vote?.status === "suggested";
+    // A suggestion's link is its page in the app, where a member creates it (it has no proposal on chain yet).
+    const voteUrl = !alert.squadDraftId ? null : suggested ? `${deps.appBaseUrl.replace(/\/+$/, "")}${votePagePath(treasury.address, treasury.network, alert.squadDraftId)}` : await deps.voteUrl(alert.squadDraftId);
     const text = telegramText(
       { title: alert.title, body: alert.body, source: alert.source, facts: alert.facts as AlertFacts },
       { voteUrl, alertsUrl: alertsTabUrl(deps.appBaseUrl, treasury.address, treasury.network), voteWarning: treasury.network === "mainnet" ? MAINNET_VOTE_WARNING : null, heading },
     );
     // The Vote and Open in Squads buttons, under a rule alert that links a drafted vote.
-    const buttons = alert.squadDraftId && voteUrl ? voteButtons({ appBaseUrl: deps.appBaseUrl, miniAppUrl: deps.miniAppUrl ?? null }, { draftId: alert.squadDraftId, address: treasury.address, network: treasury.network }) : [];
+    const buttons = alert.squadDraftId && voteUrl && !suggested ? voteButtons({ appBaseUrl: deps.appBaseUrl, miniAppUrl: deps.miniAppUrl ?? null }, { draftId: alert.squadDraftId, address: treasury.address, network: treasury.network }) : [];
     const messageId = await deps.telegram.post(chatId, text, buttons);
     await deps.alerts.markPosted(alert.id, messageId, chatId);
     return true;

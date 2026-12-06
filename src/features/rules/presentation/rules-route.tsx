@@ -8,7 +8,7 @@ import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 import { countRules } from "../application/treasury-rules";
 import { getServerTreasuryRules } from "../application/server-rules";
 import { editAccess, readServerSession } from "@/features/auth/application/server-auth";
-import { getDraftAvailability, getOpenDrafts } from "@/features/vote-drafts/application/server-vote-drafts";
+import { getDraftAvailability, getOpenDrafts, getOpenSuggestions } from "@/features/vote-drafts/application/server-vote-drafts";
 import { getLastCheckedAt } from "@/features/watch/application/server-alerts";
 import { watchIntervalMs, watchIntervalPhrase } from "@/features/watch/domain/watch-interval";
 
@@ -67,12 +67,16 @@ export async function RulesRoute({
   );
 }
 
-/** Squads votes: available on a Squads (devnet or mainnet) where Thresh can propose and nothing more; the open ones show under their rule. */
+/**
+ * Squads votes: available on a Squads (devnet or mainnet) where Thresh can propose and nothing more, or (mainnet) as
+ * a suggestion a member creates where Thresh can't create it itself; the open ones show under their broken rule.
+ */
 async function draftingFor(rules: NonNullable<Awaited<ReturnType<typeof getServerTreasuryRules>>>): Promise<DraftingView> {
   const availability = await getDraftAvailability(rules.treasury);
   if (!availability.available) return availability;
   const broken = rules.rows.filter((r) => r.result?.status === "broken").map((r) => r.id);
-  return { available: true, drafts: await getOpenDrafts(rules.treasury, broken, availability.threshold) };
+  const [drafts, suggestions] = await Promise.all([getOpenDrafts(rules.treasury, broken, availability.threshold), getOpenSuggestions(rules.treasury, broken)]);
+  return { available: true, drafts, suggestions };
 }
 
 function Message({ children }: { children: React.ReactNode }) {
