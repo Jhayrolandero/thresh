@@ -11,7 +11,7 @@ const SNAPSHOT = snapshot({ coins: [coin({ symbol: "SOL", sharePct: 70, change24
 const TREASURY: WatchedTreasury = { id: "t1", address: "addr", network: "mainnet", kind: "wallet", multisigAddress: null, label: null, createdAt: new Date(0) };
 
 let n = 0;
-const rule = (text: string, check: unknown, enabled = true): Rule => ({ id: `r${++n}`, treasuryId: "t1", text, check, enabled, addedBy: "you", createdAt: new Date(0) });
+const rule = (text: string, check: unknown, enabled = true): Rule => ({ id: `r${++n}`, treasuryId: "t1", text, check, enabled, addedBy: "you", createdAt: new Date(0), armedAt: new Date(0) });
 
 const OK = rule("no coin over 80%", allOf(metric({ signal: "coin_share", coin: "any", op: "<=", threshold: 80 })));
 const BROKEN = rule("no coin over 40%", allOf(metric({ signal: "coin_share", coin: "any", op: "<=", threshold: 40 })));

@@ -113,6 +113,13 @@
       "when": 1796487640661,
       "tag": "0015_telegram_durable_bot",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796525270982,
+      "tag": "0016_rule_armed_at",
+      "breakpoints": true
     }
   ]
 }

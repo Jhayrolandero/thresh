@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, exists, gte, inArray, sql } from "drizzle-orm";
 
-import { rules } from "@/features/treasury/data/db/schema";
+import { alerts, rules } from "@/features/treasury/data/db/schema";
 import type { TreasuryDb } from "@/features/treasury/data/db/treasury-repository";
 
 import type { Rule, RuleDraft } from "../domain/rule";
@@ -32,14 +32,54 @@ export class RuleRepository {
       .returning();
   }
 
-  /** Turns a rule on or off. Null when the treasury has no such rule. */
+  /** Turns a rule on or off. Turning on arms it again (armed_at = now, in the same UPDATE), so alerts made before no longer count as its firing. Null when the treasury has no such rule. */
   async setEnabled(treasuryId: string, id: string, enabled: boolean): Promise<Rule | null> {
     const [row] = await this.db
       .update(rules)
-      .set({ enabled })
+      .set(enabled ? { enabled, armedAt: sql`now()` } : { enabled })
       .where(and(eq(rules.id, id), eq(rules.treasuryId, treasuryId)))
       .returning();
     return row ?? null;
+  }
+
+  /** Switches a rule off if it is on (one UPDATE ... WHERE enabled). True when this call switched it off. */
+  async disable(treasuryId: string, id: string): Promise<boolean> {
+    const done = await this.db
+      .update(rules)
+      .set({ enabled: false })
+      .where(and(eq(rules.id, id), eq(rules.treasuryId, treasuryId), eq(rules.enabled, true)))
+      .returning({ id: rules.id });
+    return done.length > 0;
+  }
+
+  /**
+   * The treasury's enabled rules that have fired since they were armed: a stored rule_broken alert for the rule, made at
+   * or after its armed_at. Alerts from before (a rule fired, was switched off, and turned on again) do not count.
+   */
+  async firedSinceArmed(treasuryId: string): Promise<Rule[]> {
+    return this.db
+      .select()
+      .from(rules)
+      .where(
+        and(
+          eq(rules.treasuryId, treasuryId),
+          eq(rules.enabled, true),
+          exists(
+            this.db
+              .select({ one: sql`1` })
+              .from(alerts)
+              .where(
+                and(
+                  eq(alerts.treasuryId, rules.treasuryId),
+                  eq(alerts.kind, "rule_broken"),
+                  sql`${alerts.facts}->>'ruleId' = ${rules.id}::text`,
+                  gte(alerts.createdAt, rules.armedAt),
+                ),
+              ),
+          ),
+        ),
+      )
+      .orderBy(asc(rules.createdAt), asc(rules.id));
   }
 
   /** Deletes a rule. Returns whether one was removed. */

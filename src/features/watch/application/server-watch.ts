@@ -108,8 +108,13 @@ export function createServerTickDeps(onResult?: (result: TreasuryResult) => void
       latestNews([{ symbol: coinId, items: await coingecko.getNews({ coinId }) }], HEADLINES_PER_ALERT).map((n) => ({ title: n.title, sourceName: n.sourceName })),
     vote: (treasury, ruleId) => voteFor(treasury, ruleId, drafts),
     explain: createExplainer(narrate),
+    firedRules: async (treasury) =>
+      (await rules.firedSinceArmed(treasury.id)).flatMap((r) => {
+        const parsed = parseCheck(r.check);
+        return parsed.ok && hasPriceLevel(parsed.check) ? [r.id] : [];
+      }),
     disableRule: async (treasury, ruleId) => {
-      await rules.setEnabled(treasury.id, ruleId, false);
+      await rules.disable(treasury.id, ruleId);
     },
     telegram: createTelegramPoster(new TelegramRepository(db)),
     voteUrl: (id) => alerts.draftUrl(id),

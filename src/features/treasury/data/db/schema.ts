@@ -43,6 +43,11 @@ export const rules = pgTable(
     enabled: boolean("enabled").notNull().default(true),
     addedBy: text("added_by", { enum: RULE_AUTHORS }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /**
+     * When the rule was last armed: saved, or turned on. A price-level rule fires once; it counts as fired when a
+     * rule_broken alert for it was made at or after this time, and is then switched off. Turning it on sets this again.
+     */
+    armedAt: timestamp("armed_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("rules_treasury_id_idx").on(t.treasuryId)],
 );

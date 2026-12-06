@@ -1,6 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { addRule, deleteRule, setRuleEnabled, startWatching, RuleInputError } from "@/features/rules/application/manage-rules";
@@ -8,7 +9,7 @@ import { RuleRepository } from "@/features/rules/data/rule-repository";
 import { allOf, metric, payments } from "@/features/rules/domain/check";
 import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
 import * as schema from "@/features/treasury/data/db/schema";
-import { rules, treasuries } from "@/features/treasury/data/db/schema";
+import { alerts, rules, treasuries } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 
 import { coin, snapshot } from "../domain/snapshot-builder";
@@ -54,6 +55,86 @@ describe("rules on the database (in-process Postgres, real migration files)", ()
       expect(added[0].createdAt).toBeInstanceOf(Date);
       expect((await ruleRepo.listByTreasury(t.id)).map((r) => r.text).sort()).toEqual([CAP.text, NEW_PAYEE.text].sort());
       expect(await ruleRepo.add(t.id, [])).toEqual([]);
+    });
+
+    describe("firing once: armed_at and the alerts since", () => {
+      const at = (iso: string) => new Date(iso);
+      const brokenAlert = (treasuryId: string, ruleId: string, createdAt: Date, over: Partial<typeof alerts.$inferInsert> = {}) =>
+        db.insert(alerts).values({
+          treasuryId,
+          kind: "rule_broken",
+          dedupeKey: `${treasuryId}:${ruleId}:${createdAt.toISOString()}:${Math.random()}`,
+          title: "Rule broken",
+          body: "SOL is past the level.",
+          facts: { kind: "rule_broken", ruleId, ruleText: "x", now: "SOL $57.30", detail: "d", vote: null },
+          source: "Rule check · CoinGecko data",
+          createdAt,
+          ...over,
+        });
+      const armedAt = (id: string, when: Date) => db.update(rules).set({ armedAt: when }).where(eq(rules.id, id));
+      const fired = async (treasuryId: string) => (await ruleRepo.firedSinceArmed(treasuryId)).map((r) => r.text).sort();
+
+      it("a new rule is armed when saved (armed_at defaults to now), and nothing has fired for it", async () => {
+        const t = await treasuryRepo.watch({ ...target, kind: "wallet" });
+        const before = Date.now();
+        const [rule] = await ruleRepo.add(t.id, [CAP]);
+        expect(rule.armedAt.getTime()).toBeGreaterThanOrEqual(before - 5_000);
+        expect(rule.armedAt.getTime()).toBeLessThanOrEqual(Date.now() + 5_000);
+        expect(await fired(t.id)).toEqual([]);
+      });
+
+      it("counts a rule as fired when a rule_broken alert for it was made at or after armed_at; one from before is ignored", async () => {
+        const t = await treasuryRepo.watch({ ...target, kind: "wallet" });
+        const [rule] = await ruleRepo.add(t.id, [CAP]);
+        await armedAt(rule.id, at("2020-01-01T10:00:00Z"));
+        await brokenAlert(t.id, rule.id, at("2020-01-01T09:59:59Z"));
+        expect(await fired(t.id)).toEqual([]); // the firing from before it was armed again
+        await brokenAlert(t.id, rule.id, at("2020-01-01T10:00:00Z"));
+        expect(await fired(t.id)).toEqual([CAP.text]); // at armed_at counts
+      });
+
+      it("ignores other alerts: another rule, another treasury, another kind", async () => {
+        const t = await treasuryRepo.watch({ ...target, kind: "wallet" });
+        const other = await treasuryRepo.watch({ address: OTHER, network: "mainnet", kind: "wallet" });
+        const [rule, sibling] = await ruleRepo.add(t.id, [CAP, NEW_PAYEE]);
+        const [foreign] = await ruleRepo.add(other.id, [CAP]);
+        for (const r of [rule, sibling, foreign]) await armedAt(r.id, at("2020-01-01T10:00:00Z"));
+        const later = at("2020-01-01T11:00:00Z");
+        await brokenAlert(t.id, sibling.id, later); // the sibling's, not the rule's
+        await brokenAlert(other.id, rule.id, later); // another treasury's alert naming this id
+        await brokenAlert(t.id, rule.id, later, { kind: "rule_recovered", facts: { kind: "rule_recovered", ruleId: rule.id } });
+        expect(await fired(t.id)).toEqual([NEW_PAYEE.text]);
+        expect(await fired(other.id)).toEqual([]);
+      });
+
+      it("lists only rules that are on: a switched-off rule has nothing left to switch off", async () => {
+        const t = await treasuryRepo.watch({ ...target, kind: "wallet" });
+        const [rule] = await ruleRepo.add(t.id, [CAP]);
+        await armedAt(rule.id, at("2020-01-01T10:00:00Z"));
+        await brokenAlert(t.id, rule.id, at("2020-01-01T11:00:00Z"));
+        expect(await fired(t.id)).toEqual([CAP.text]);
+        expect(await ruleRepo.disable(t.id, rule.id)).toBe(true);
+        expect(await ruleRepo.disable(t.id, rule.id)).toBe(false); // already off: no change
+        expect(await fired(t.id)).toEqual([]);
+      });
+
+      it("turning a rule on arms it again in the same UPDATE, so older alerts no longer count; turning it off leaves armed_at alone", async () => {
+        const t = await treasuryRepo.watch({ ...target, kind: "wallet" });
+        const [rule] = await ruleRepo.add(t.id, [CAP]);
+        await armedAt(rule.id, at("2020-01-01T10:00:00Z"));
+        await brokenAlert(t.id, rule.id, at("2020-01-01T11:00:00Z"));
+        await ruleRepo.disable(t.id, rule.id);
+        const off = await ruleRepo.setEnabled(t.id, rule.id, false);
+        expect(off?.armedAt).toEqual(at("2020-01-01T10:00:00Z"));
+        const before = Date.now();
+        const on = await ruleRepo.setEnabled(t.id, rule.id, true);
+        expect(on?.enabled).toBe(true);
+        expect(on?.armedAt.getTime()).toBeGreaterThanOrEqual(before - 5_000);
+        expect(await fired(t.id)).toEqual([]); // the alert of 11:00 is older than the new armed_at
+        // A new crossing after re-arming counts again, once.
+        await brokenAlert(t.id, rule.id, new Date(Date.now() + 60_000));
+        expect(await fired(t.id)).toEqual([CAP.text]);
+      });
     });
 
     it("setEnabled and remove act only on that treasury's rule", async () => {
