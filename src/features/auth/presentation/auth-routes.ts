@@ -16,6 +16,7 @@ import { sealSession } from "../data/session-token";
 import { verifyWalletSignature } from "../data/wallet-signature";
 import { LOGIN_NONCE_COOKIE, LOGIN_NONCE_TTL_MS, SESSION_COOKIE, SESSION_TTL_SECONDS } from "../domain/login";
 import { GUEST_COOKIE } from "../domain/owner";
+import { isJsonRequest, isSameOrigin, requestDomain } from "./request-guard";
 
 const NOT_SET_UP = "Wallet login isn't set up on this server.";
 const FAILED = "Couldn't log you in. Try again in a moment.";
@@ -55,23 +56,9 @@ const serverDeps: AuthRouteDeps = {
 };
 
 /** The domain the message names: the host the page talks to (no scheme). */
-function domainOf(request: Request): string {
-  return request.headers.get("host") ?? new URL(request.url).host;
-}
-
-/**
- * Only this site's own pages may call the login routes: a browser always sends Origin on a
- * cross-site POST, so a form or script on another site is refused (login CSRF).
- */
-function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
-  try {
-    return new URL(origin).host === domainOf(request);
-  } catch {
-    return false;
-  }
-}
+const domainOf = requestDomain;
+/** Only this site's own pages may call the login routes (login CSRF). */
+const sameOrigin = isSameOrigin;
 
 /** A cookie value from the request's Cookie header. */
 function cookieOf(request: Request, name: string): string | null {
@@ -120,7 +107,7 @@ export function createAuthHandlers(deps: AuthRouteDeps) {
      */
     async handleVerify(request: Request): Promise<Response> {
       if (!sameOrigin(request)) return json({ error: FORBIDDEN }, 403);
-      if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return json({ error: FAILED }, 415);
+      if (!isJsonRequest(request)) return json({ error: FAILED }, 415);
       const secret = deps.secret();
       if (!secret) return json({ error: NOT_SET_UP }, 503);
       let parsed;

@@ -1,5 +1,5 @@
 {
-  "id": "c1595457-f4f4-4e69-a4af-f468811a38fa",
+  "id": "c34db799-6abb-4dff-8c3d-8a705b41444c",
   "prevId": "c3aad730-c2d4-4b53-95e1-ff6387b9fa72",
   "version": "7",
   "dialect": "postgresql",
@@ -658,9 +658,9 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "chat_threads_one_owner": {
-          "name": "chat_threads_one_owner",
-          "value": "(\"chat_threads\".\"wallet\" is not null) <> (\"chat_threads\".\"guest_id\" is not null)"
+        "chat_threads_has_owner": {
+          "name": "chat_threads_has_owner",
+          "value": "\"chat_threads\".\"wallet\" is not null or \"chat_threads\".\"guest_id\" is not null"
         }
       },
       "isRLSEnabled": false

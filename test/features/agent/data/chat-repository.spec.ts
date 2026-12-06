@@ -378,11 +378,35 @@ describe("ChatRepository (in-process Postgres, real migration files)", () => {
       expect(await chats.listThreads(guest1, VAULT)).toEqual([]);
       expect((await chats.listThreads(guest2, VAULT)).map((t) => t.id)).toEqual([theirs.id]);
       expect(await db.select().from(chatThreads).where(eq(chatThreads.wallet, ALICE))).toHaveLength(2);
-      expect((await db.select().from(chatThreads)).every((t) => (t.wallet === null) !== (t.guestId === null))).toBe(true);
+      // A repeat of the login finds nothing left to move.
+      await chats.adoptGuest(GUEST_1, BOB);
+      expect(await chats.listThreads(bob, VAULT)).toEqual([]);
+      expect((await chats.listThreads(alice, VAULT)).length).toBe(2);
     });
 
-    it("the database refuses a thread with two owners or none", async () => {
-      await expect(db.insert(chatThreads).values({ wallet: ALICE, guestId: GUEST_1, address: VAULT.address, network: "mainnet" })).rejects.toThrow();
+    it("a thread a wallet has taken over is not the guest's to read or to start new messages in, even with the old guest id", async () => {
+      const thread = await open(guest1, VAULT, T1);
+      await chats.adoptGuest(GUEST_1, ALICE);
+      expect(await chats.thread(guest1, VAULT, T1)).toBeNull();
+      expect(await chats.listThreads(guest1, VAULT)).toEqual([]);
+      expect(await chats.messages(guest1, thread.id)).toEqual([]);
+      expect(await chats.addUserMessage(guest1, thread.id, "injected into the wallet's chat")).toBeNull();
+      expect(await chats.ensureThread(guest1, VAULT, T1)).toBeNull();
+    });
+
+    it("a guest's turn that began before login finishes into the thread the wallet took over (the answer is kept, not dropped)", async () => {
+      const thread = await open(guest1, VAULT, T1);
+      const question = await chats.addUserMessage(guest1, thread.id, "asked before login");
+      await chats.adoptGuest(GUEST_1, ALICE);
+      const kept = await chats.addAnswer(guest1, thread.id, question!.id, answer("Answered after login."));
+      expect(kept).not.toBeNull();
+      expect((await chats.messages(alice, thread.id)).map((m) => m.text)).toEqual(["asked before login", "Answered after login."]);
+      // It still needs the question of that thread: nobody else's, and only once.
+      expect(await chats.addAnswer(guest1, thread.id, question!.id, answer("Twice."))).toBeNull();
+      expect(await chats.addAnswer(guest2, thread.id, question!.id, answer("Another guest."))).toBeNull();
+    });
+
+    it("the database refuses a thread with no owner", async () => {
       await expect(db.insert(chatThreads).values({ address: VAULT.address, network: "mainnet" })).rejects.toThrow();
     });
   });

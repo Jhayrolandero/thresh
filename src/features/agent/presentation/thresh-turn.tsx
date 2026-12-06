@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, useTransition, type ReactNode } from "reac
 import { useRouter } from "next/navigation";
 import { EyeIcon, RotateCcwIcon } from "lucide-react";
 
+import { ensureGuest } from "@/features/auth/presentation/ensure-guest";
 import { startWatchingAction } from "@/features/rules/presentation/actions";
 import { RulePicker, type WatchRequest } from "@/features/rules/presentation/rule-picker";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
@@ -199,6 +200,7 @@ function WatchButton({ watch, focusOnMount }: { watch: WatchRequest; focusOnMoun
   const open = () =>
     startSaving(async () => {
       setError(null);
+      await ensureGuest();
       const result = await startWatchingAction({ ...watch, rules: [] });
       if (!result.ok) {
         setError(result.error);

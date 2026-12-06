@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createSideChat, RegenerateRefusedError, ThreadRefusedError } from "@/features/agent/application/side-chat";
 import { ChatRepository } from "@/features/agent/data/chat-repository";
-import { walletOwner } from "@/features/auth/domain/owner";
+import { guestOwner, walletOwner } from "@/features/auth/domain/owner";
 import * as schema from "@/features/treasury/data/db/schema";
 import { chatMessages, chatThreads } from "@/features/treasury/data/db/schema";
 
@@ -84,6 +84,20 @@ describe("side chat save and load (in-process Postgres)", () => {
     // Bob cannot finish into Alice's thread, even holding its id.
     expect(await chat.finish(BOB, { saved: true, threadId: alice.threadId, questionId: alice.questionId, history: [] }, done("planted"))).toBe(false);
     expect((await chat.load(ALICE, VAULT)).turns.map((t) => t.answer)).toEqual(["For Alice."]);
+  });
+
+  it("a guest who logs in while an answer streams still gets that answer saved, into the thread the wallet now owns", async () => {
+    const GUEST = guestOwner("AAAAAAAAAAAAAAAAAAAAAA");
+    const repository = new ChatRepository(db);
+    const started = await chat.start({ owner: GUEST, treasury: VAULT, threadId: T1, text: "asked as a guest", browserHistory: [] });
+    expect(started.saved).toBe(true);
+    // Login moves the thread to the wallet while the model is still answering.
+    await repository.adoptGuest("AAAAAAAAAAAAAAAAAAAAAA", "EtY4VmhXo66kgqJm9fRtEca1aPxGgiTpCjP2CY4ciz8F");
+    expect(await chat.finish(GUEST, started, done("Answered across the login."))).toBe(true);
+    expect((await chat.load(ALICE, VAULT)).turns).toMatchObject([{ text: "asked as a guest", answer: "Answered across the login.", state: "done" }]);
+    expect((await chat.load(GUEST, VAULT)).turns).toEqual([]);
+    // The guest id does not open new turns in the wallet's thread.
+    expect(await chat.start({ owner: GUEST, treasury: VAULT, threadId: T1, text: "again", browserHistory: [] })).toMatchObject({ saved: false });
   });
 
   it("a thread id of another treasury or network is refused", async () => {

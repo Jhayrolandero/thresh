@@ -4,6 +4,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ChevronDownIcon, HistoryIcon, Maximize2Icon, Minimize2Icon, PlusIcon, TrendingUpIcon, ShieldCheckIcon, TriangleAlertIcon, ListChecksIcon, XIcon, type LucideIcon } from "lucide-react";
 
+import { ensureGuest } from "@/features/auth/presentation/ensure-guest";
 import { useWalletLogin } from "@/features/auth/presentation/wallet-login-provider";
 import { parseNetwork } from "@/features/treasury/domain/network";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
@@ -301,6 +302,7 @@ function SideChatConversation({
   const [pageOn, setPageOn] = useState(true);
   const chat = useThreshChat({
     api: SIDE_CHAT_API_PATH,
+    beforeSend: ensureGuest,
     body: { treasury: { address, network }, page: pageOn ? page : null, threadId: conversation.id },
     initialTurns: conversation.turns.map(turnFromSaved),
   });

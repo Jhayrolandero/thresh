@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { mintGuest, ownerFromRequest } from "@/features/auth/application/server-auth";
 import type { Owner } from "@/features/auth/domain/owner";
+import { isJsonRequest, isSameOrigin } from "@/features/auth/presentation/request-guard";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
@@ -64,6 +65,15 @@ export type SideChatHandlerDeps = {
   log?: (message: string, error: unknown) => void;
 };
 
+const FOREIGN = "Send this from the Thresh site.";
+
+/** The POSTs write (and the first one makes a guest and sets their cookie): only this site's own pages, as JSON, may send them. Null when allowed. */
+function refused(request: Request): Response | null {
+  if (!isSameOrigin(request)) return Response.json({ error: FOREIGN }, { status: 403 });
+  if (!isJsonRequest(request)) return Response.json({ error: FOREIGN }, { status: 415 });
+  return null;
+}
+
 const logError = (message: string, error: unknown) => console.error(message, error instanceof Error ? error.name : "unknown error");
 
 /** Builds the GET (the saved thread) and POST (one turn) handlers of the side chat. Injected deps keep them testable. */
@@ -93,6 +103,8 @@ export function createSideChatHandlers({ deps, model, owner: ownerOf, newGuest, 
    * A visitor with no owner yet (a guest who has not chatted) gets their own id back and nothing is saved: the guest cookie is made by the first message.
    */
   async function NEW(request: Request): Promise<Response> {
+    const foreign = refused(request);
+    if (foreign) return foreign;
     const owner = ownerOf(request);
     let body: unknown;
     try {
@@ -114,6 +126,9 @@ export function createSideChatHandlers({ deps, model, owner: ownerOf, newGuest, 
   }
 
   async function POST(request: Request): Promise<Response> {
+    // Before anything is read or made: a cross-site POST (a form carrying JSON as text/plain, with the Lax cookie withheld) must not make a guest.
+    const foreign = refused(request);
+    if (foreign) return foreign;
     const parsed = await readBody(request);
     if (parsed === null) return Response.json({ error: "Send a message to Thresh." }, { status: 400 });
     const { sent, treasury, focus, retry, regenerate, threadId, mentions } = parsed;

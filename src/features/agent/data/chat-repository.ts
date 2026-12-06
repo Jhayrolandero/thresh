@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, ne, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, isNull, ne, notExists, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { OnboardOutcome, OnboardStep } from "@/features/agent/domain/onboarding";
@@ -30,8 +30,14 @@ export type SavedAnswer = {
 
 type Treasury = { address: string; network: SolanaNetwork };
 
-/** The WHERE of an owner's threads: a wallet's, or a guest's. */
-const ownedBy = (owner: Owner) => (owner.kind === "wallet" ? eq(chatThreads.wallet, owner.id) : eq(chatThreads.guestId, owner.id));
+/** The WHERE of an owner's threads: a wallet's, or a guest's that no wallet has taken over (login). */
+const ownedBy = (owner: Owner) => (owner.kind === "wallet" ? eq(chatThreads.wallet, owner.id) : and(eq(chatThreads.guestId, owner.id), isNull(chatThreads.wallet)));
+
+/**
+ * The WHERE of the threads an owner's turn may still finish into: also a guest's thread a wallet has taken over since the turn began
+ * (the guest logged in while the answer streamed). Only the end of a turn that already started uses it, never a read or a new message.
+ */
+const startedBy = (owner: Owner) => (owner.kind === "wallet" ? eq(chatThreads.wallet, owner.id) : eq(chatThreads.guestId, owner.id));
 
 /** The WHERE of an owner's threads about a treasury. */
 const belongsTo = (owner: Owner, treasury: Treasury) => [ownedBy(owner), eq(chatThreads.address, treasury.address), eq(chatThreads.network, treasury.network)];
@@ -116,7 +122,7 @@ export class ChatRepository {
    * thread is not this owner's, the question is not a user message of that thread, or it already has an answer.
    */
   async addAnswer(owner: Owner, threadId: string, replyTo: string, answer: SavedAnswer): Promise<SavedMessage | null> {
-    if (!(await this.owns(owner, threadId))) return null;
+    if (!(await this.owns(owner, threadId, startedBy))) return null;
     const [question] = await this.db
       .select({ id: chatMessages.id })
       .from(chatMessages)
@@ -174,7 +180,7 @@ export class ChatRepository {
    * something was removed. A failure leaves both answers on screen after a reload, never none.
    */
   async removeReplaced(owner: Owner, threadId: string, oldQuestionId: string, newQuestionId: string): Promise<boolean> {
-    if (!(await this.owns(owner, threadId))) return false;
+    if (!(await this.owns(owner, threadId, startedBy))) return false;
     const previous = alias(chatMessages, "previous");
     const next = alias(chatMessages, "next");
     const question = alias(chatMessages, "question");
@@ -198,19 +204,20 @@ export class ChatRepository {
 
   /**
    * Login: the guest's threads become the wallet's. One statement. A thread is never a duplicate (a wallet has many per
-   * treasury), so every one moves; the guest then has none left.
+   * treasury), so every one moves; the guest then has none left. The guest id stays on the row so a turn of theirs that is
+   * still being answered can finish into it (addAnswer), and a repeat of this statement finds nothing left to move.
    */
   async adoptGuest(guestId: string, wallet: string): Promise<void> {
-    await this.db.update(chatThreads).set({ wallet, guestId: null }).where(eq(chatThreads.guestId, guestId));
+    await this.db.update(chatThreads).set({ wallet }).where(and(eq(chatThreads.guestId, guestId), isNull(chatThreads.wallet)));
   }
 
-  private async owns(owner: Owner, threadId: string): Promise<boolean> {
-    const [row] = await this.db.select({ id: chatThreads.id }).from(chatThreads).where(and(eq(chatThreads.id, threadId), ownedBy(owner))).limit(1);
+  private async owns(owner: Owner, threadId: string, scope: (owner: Owner) => SQL | undefined = ownedBy): Promise<boolean> {
+    const [row] = await this.db.select({ id: chatThreads.id }).from(chatThreads).where(and(eq(chatThreads.id, threadId), scope(owner))).limit(1);
     return row !== undefined;
   }
 
   private async touch(owner: Owner, threadId: string): Promise<void> {
-    await this.db.update(chatThreads).set({ updatedAt: sql`now()` }).where(and(eq(chatThreads.id, threadId), ownedBy(owner)));
+    await this.db.update(chatThreads).set({ updatedAt: sql`now()` }).where(and(eq(chatThreads.id, threadId), startedBy(owner)));
   }
 }
 

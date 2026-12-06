@@ -42,6 +42,10 @@ function deps(wallet: string | null = null): OnboardingDeps {
   };
 }
 
+/** A POST as our own page sends it: from this site, as JSON (the guard of the writing routes). */
+const siteRequest = (url: string, init: RequestInit & { headers?: Record<string, string> } = {}) =>
+  new Request(url, { ...init, headers: { origin: "http://localhost", "content-type": "application/json", ...init.headers } });
+
 describe("side chat route handlers (in-process Postgres)", () => {
   const client = new PGlite();
   const db = drizzle(client, { schema });
@@ -76,7 +80,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
     const transport = new DefaultChatTransport<OnboardUIMessage>({
       api: "/api/side-chat",
       headers: options.as ? { "x-wallet": options.as } : options.guest ? { "x-guest": options.guest } : undefined,
-      fetch: (url, init) => post(new Request(new URL(String(url), "http://localhost"), { ...(init as RequestInit), signal: options.signal })),
+      fetch: (url, init) => post(siteRequest(new URL(String(url), "http://localhost").href, { ...(init as RequestInit), headers: { ...Object.fromEntries(new Headers(init?.headers).entries()), ...(options.as ? { "x-wallet": options.as } : options.guest ? { "x-guest": options.guest } : {}) }, signal: options.signal })),
     });
     const stream = await transport.sendMessages({
       trigger: "submit-message",
@@ -347,7 +351,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
   it("a logged-in turn without a thread id is refused; logged out needs none", async () => {
     const { POST } = handlers(() => scriptedModel(["Hello."]));
     const post = (as: string | null, body: Record<string, unknown>) =>
-      POST(new Request("http://localhost/api/side-chat", { method: "POST", headers: as ? { "x-wallet": as } : {}, body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "rules", ...body }) }));
+      POST(siteRequest("http://localhost/api/side-chat", { method: "POST", headers: as ? { "x-wallet": as } : {}, body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "rules", ...body }) }));
     expect((await post(ALICE, {})).status).toBe(400);
     expect(await db.select().from(chatThreads)).toEqual([]);
     expect((await post(null, {})).status).toBe(200);
@@ -357,7 +361,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
     const model = scriptedModel(["For Alice."]);
     const { POST, GET } = handlers(() => model);
     await send(POST, "alice's question", { as: ALICE });
-    const post = new Request("http://localhost/api/side-chat", {
+    const post = siteRequest("http://localhost/api/side-chat", {
       method: "POST",
       headers: { "x-wallet": BOB },
       body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "bob into alice's thread" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "dashboard", threadId: T1 }),
@@ -410,7 +414,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
     it("more than the allowed number of mentions is refused", async () => {
       const { POST } = handlers(() => failingModel());
       const many = Array.from({ length: 6 }, () => SOL);
-      const res = await POST(new Request("http://localhost/api/side-chat", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "rules", mentions: many }) }));
+      const res = await POST(siteRequest("http://localhost/api/side-chat", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "rules", mentions: many }) }));
       expect(res.status).toBe(400);
     });
 
@@ -477,7 +481,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
       const first = ids(await send(POST, "one", { as: ALICE }));
       await send(POST, "two", { as: ALICE });
       const res = await POST(
-        new Request("http://localhost/api/side-chat", {
+        siteRequest("http://localhost/api/side-chat", {
           method: "POST",
           headers: { "x-wallet": ALICE },
           body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "one" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "dashboard", threadId: T1, regenerate: first }),
@@ -489,7 +493,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
 
     it("a malformed id is refused with 400; logged out sends no id back", async () => {
       const { POST } = handlers(() => scriptedModel(["Hi."]));
-      const bad = await POST(new Request("http://localhost/api/side-chat", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "rules", regenerate: "nope" }) }));
+      const bad = await POST(siteRequest("http://localhost/api/side-chat", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "rules", regenerate: "nope" }) }));
       expect(bad.status).toBe(400);
       expect(ids(await send(POST, "hello", { as: null }))).toBeNull();
     });
@@ -510,7 +514,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
 
   describe("+ (POST /api/side-chat/threads)", () => {
     const plus = (NEW: (request: Request) => Promise<Response>, as: string | null, body: unknown) =>
-      NEW(new Request("http://localhost/api/side-chat/threads", { method: "POST", headers: as ? { "x-wallet": as } : {}, body: JSON.stringify(body) }));
+      NEW(siteRequest("http://localhost/api/side-chat/threads", { method: "POST", headers: as ? { "x-wallet": as } : {}, body: JSON.stringify(body) }));
     const treasury = { address: TREASURY, network: "mainnet" };
 
     it("logged in: creates the chat now, listed as New chat; + again hands back the same empty chat", async () => {
@@ -534,7 +538,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
 
     it("a guest's + creates their own empty chat", async () => {
       const { NEW } = handlers(() => failingModel());
-      const res = await NEW(new Request("http://localhost/api/side-chat/threads", { method: "POST", headers: { "x-guest": GUEST_1 }, body: JSON.stringify({ treasury, threadId: T1 }) }));
+      const res = await NEW(siteRequest("http://localhost/api/side-chat/threads", { method: "POST", headers: { "x-guest": GUEST_1 }, body: JSON.stringify({ treasury, threadId: T1 }) }));
       expect(await res.json()).toEqual({ threadId: T1 });
       expect(await db.select().from(chatThreads)).toMatchObject([{ id: T1, wallet: null, guestId: GUEST_1 }]);
     });
@@ -543,7 +547,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
       const { NEW } = handlers(() => failingModel());
       expect((await plus(NEW, ALICE, { treasury, threadId: "nope" })).status).toBe(400);
       expect((await plus(NEW, ALICE, { treasury: { address: "bad", network: "mainnet" }, threadId: T1 })).status).toBe(400);
-      expect((await NEW(new Request("http://localhost/api/side-chat/threads", { method: "POST", headers: { "x-wallet": ALICE }, body: "{" }))).status).toBe(400);
+      expect((await NEW(siteRequest("http://localhost/api/side-chat/threads", { method: "POST", headers: { "x-wallet": ALICE }, body: "{" }))).status).toBe(400);
       await plus(NEW, ALICE, { treasury, threadId: T1 });
       await send(handlers(() => scriptedModel(["Hi."])).POST, "hello", { as: ALICE, body: { threadId: T1 } });
       expect((await plus(NEW, BOB, { treasury, threadId: T1 })).status).toBe(403);
@@ -573,7 +577,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
 
   it("refuses a body or query that is not a treasury page", async () => {
     const { POST, GET } = handlers(() => failingModel());
-    const post = (body: unknown) => POST(new Request("http://localhost/api/side-chat", { method: "POST", body: JSON.stringify(body) }));
+    const post = (body: unknown) => POST(siteRequest("http://localhost/api/side-chat", { method: "POST", body: JSON.stringify(body) }));
     const messages = [{ role: "user", parts: [{ type: "text", text: "hi" }] }];
     expect((await post({ messages, treasury: { address: "not-an-address", network: "mainnet" }, page: "rules" })).status).toBe(400);
     expect((await post({ messages, treasury: { address: TREASURY, network: "mainnet" }, page: "elsewhere" })).status).toBe(400);
@@ -585,6 +589,29 @@ describe("side chat route handlers (in-process Postgres)", () => {
   });
 
   describe("guests (a signed guest cookie owns the chats of a visitor who is not logged in)", () => {
+    const body = JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "forged first message" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "dashboard", threadId: T1 });
+
+    it("a cross-site POST makes no guest and sets no cookie: a form posting JSON as text/plain, a foreign Origin, or no Origin is refused before anything is read", async () => {
+      const model = scriptedModel(["Never."]);
+      const { POST, NEW } = handlers(() => model, { newGuest: () => MINTED });
+      const attempts = [
+        // The attack: a plain HTML form (text/plain carrying JSON) from another site; the browser withholds the Lax cookie.
+        new Request("http://localhost/api/side-chat", { method: "POST", headers: { origin: "https://evil.example", "content-type": "text/plain" }, body }),
+        new Request("http://localhost/api/side-chat", { method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json" }, body }),
+        new Request("http://localhost/api/side-chat", { method: "POST", headers: { "content-type": "application/json" }, body }),
+        new Request("http://localhost/api/side-chat", { method: "POST", headers: { origin: "http://localhost", "content-type": "text/plain" }, body }),
+      ];
+      for (const request of attempts) {
+        const res = await POST(request);
+        expect(res.status).toBeGreaterThanOrEqual(403);
+        expect(res.headers.get("set-cookie")).toBeNull();
+      }
+      const plus = await NEW(new Request("http://localhost/api/side-chat/threads", { method: "POST", headers: { origin: "https://evil.example", "content-type": "text/plain" }, body: JSON.stringify({ treasury: { address: TREASURY, network: "mainnet" }, threadId: T1 }) }));
+      expect(plus.status).toBe(403);
+      expect(model.doStreamCalls).toHaveLength(0);
+      expect(await db.select().from(chatThreads)).toEqual([]);
+    });
+
     it("the first guest message makes the guest: the chat is saved for them and the answer sets the guest cookie", async () => {
       const { POST } = handlers(() => scriptedModel(["Hello guest."]), { newGuest: () => MINTED });
       await send(POST, "hi from a guest", {});
@@ -594,7 +621,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
 
     it("sets the cookie on the answer's response, and only when it made the guest", async () => {
       const request = (headers: Record<string, string>) =>
-        new Request("http://localhost/api/side-chat", { method: "POST", headers, body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "dashboard", threadId: T1 }) });
+        siteRequest("http://localhost/api/side-chat", { method: "POST", headers, body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "dashboard", threadId: T1 }) });
       const first = await handlers(() => scriptedModel(["One."]), { newGuest: () => MINTED }).POST(request({}));
       expect(first.headers.get("set-cookie")).toBe(MINTED.setCookie);
       const again = await handlers(() => scriptedModel(["Two."]), { newGuest: () => MINTED }).POST(request({ "x-guest": GUEST_1 }));
@@ -620,7 +647,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
       const { POST } = handlers(() => model);
       await send(POST, "guest one asks", { guest: GUEST_1 });
       const res = await POST(
-        new Request("http://localhost/api/side-chat", {
+        siteRequest("http://localhost/api/side-chat", {
           method: "POST",
           headers: { "x-guest": GUEST_2 },
           body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "into their thread" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "dashboard", threadId: T1 }),

@@ -397,7 +397,11 @@ export const chatThreads = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     /** The logged-in wallet that owns the thread; null for a guest's thread (then guest_id is set). */
     wallet: text("wallet"),
-    /** The guest that owns the thread (the id in their signed cookie); a secret: never returned to the page. Null for a wallet's thread. */
+    /**
+     * The guest that started the thread (the id in their signed cookie); a secret: never returned to the page. Null for a wallet's thread.
+     * Login sets the wallet and keeps this id: the guest's turn that is still being answered then finishes into the thread (see ChatRepository.addAnswer).
+     * A thread with a wallet belongs to the wallet, whatever this says.
+     */
     guestId: text("guest_id"),
     address: text("address").notNull(),
     network: networkEnum("network").notNull(),
@@ -407,8 +411,8 @@ export const chatThreads = pgTable(
   (t) => [
     index("chat_threads_wallet_treasury_idx").on(t.wallet, t.address, t.network, t.updatedAt),
     index("chat_threads_guest_treasury_idx").on(t.guestId, t.address, t.network, t.updatedAt),
-    // Exactly one owner.
-    check("chat_threads_one_owner", sql`(${t.wallet} is not null) <> (${t.guestId} is not null)`),
+    // Someone owns it: a wallet, or (until login) a guest.
+    check("chat_threads_has_owner", sql`${t.wallet} is not null or ${t.guestId} is not null`),
   ],
 );
 
