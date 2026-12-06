@@ -1,13 +1,14 @@
-import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, Keypair, PublicKey, SendTransactionError, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import * as multisig from "@sqds/multisig";
 import { describe, expect, it, vi } from "vitest";
 
 import { loadSuggestion, prepareCreate, submitCreate, type CreateChain, type CreateDeps } from "@/features/vote-drafts/application/create-proposal";
-import { VoteSendError } from "@/features/vote-drafts/application/vote-on-draft";
+import { PENDING_EXPIRY_MS, settlePending } from "@/features/vote-drafts/application/draft-vote";
+import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors";
 import { createJupiterClient } from "@/features/vote-drafts/data/jupiter-client";
 import { memoryDraftStore } from "@/features/vote-drafts/data/squad-draft-repository";
-import { MAX_TRANSACTION_BYTES, buildMemberCreateTransaction, type DraftPlan } from "@/features/vote-drafts/data/squads-chain";
-import { builtFrom, matchesVote } from "@/features/vote-drafts/data/vote-chain";
+import { MAX_TRANSACTION_BYTES, buildMemberCreateTransaction, sendFailure, type DraftPlan, type SquadsReader } from "@/features/vote-drafts/data/squads-chain";
+import { builtFrom, matchesVote, transactionSignature } from "@/features/vote-drafts/data/vote-chain";
 import type { DecodedMultisigState } from "@/features/treasury/data/solana/squads";
 import { NATIVE_SOL_ADDRESS } from "@/features/treasury/domain/coin-mints";
 import { USDC } from "@/features/vote-drafts/domain/swap-plan";
@@ -96,6 +97,7 @@ function signAs(base64: string, signer: Keypair, change: (ixs: TransactionInstru
 
 const assertion = (account: PublicKey) => new TransactionInstruction({ programId: LIGHTHOUSE, keys: [{ pubkey: account, isSigner: false, isWritable: false }], data: Buffer.from([6, ...new Array(36).fill(1)]) });
 const wallet = member.publicKey.toBase58();
+const signatureOf = (base64: string) => transactionSignature(VersionedTransaction.deserialize(Buffer.from(base64, "base64")))!;
 
 describe("who may create a suggested proposal (Propose only)", () => {
   it("a member with Propose may; Vote and Execute alone are not enough; the reasons are in words", async () => {
@@ -170,10 +172,16 @@ describe("submitCreate: only the transaction built for this member, at the index
   it("accepts it signed with the wallet's compute budget and allowed Lighthouse additions, sends it, and records the member's draft", async () => {
     const { deps, row, store, chain, prepared: p } = await prepared();
     const signed = signAs(p.transaction, member, (ixs) => [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 50_000 }), ...ixs, assertion(member.publicKey), assertion(member.publicKey)]);
+    const signature = signatureOf(signed);
+    // The row is pending with the signature before the transaction leaves the server.
+    vi.mocked(chain.send).mockImplementationOnce(async () => {
+      expect(store.rows[0]).toMatchObject({ status: "pending", transactionIndex: 5, signature, createdBy: wallet });
+      return signature;
+    });
     const result = await submitCreate(deps, row.id, wallet, signed);
-    expect(result).toEqual({ ok: true, data: { draftId: row.id, signature: "sig-create", explorerUrl: "https://explorer.solana.com/tx/sig-create", path: `/t//votes/${row.id}` } });
+    expect(result).toEqual({ ok: true, data: { draftId: row.id, signature, explorerUrl: `https://explorer.solana.com/tx/${signature}`, path: `/t//votes/${row.id}` } });
     expect(chain.send).toHaveBeenCalledOnce();
-    expect(store.rows[0]).toMatchObject({ status: "submitted", transactionIndex: 5, signature: "sig-create", createdBy: wallet, prepared: null });
+    expect(store.rows[0]).toMatchObject({ status: "submitted", transactionIndex: 5, signature, createdBy: wallet, prepared: null });
   });
 
   it("refuses any other change: an added transfer out of the member's wallet", async () => {
@@ -218,11 +226,84 @@ describe("submitCreate: only the transaction built for this member, at the index
     expect(chain.send).not.toHaveBeenCalled();
   });
 
-  it("a send Solana refuses (preflight) leaves the rule's suggestion as it was", async () => {
+  /** What sendRawTransaction throws when the node answers with an error (preflight / simulation refused it). */
+  const refusal = (message: string) => new SendTransactionError({ action: "simulate", signature: "", transactionMessage: message, logs: ["Program log: Error: x failed"] });
+  /** A chain whose send fails as the server's does (sendFailure) on this error. */
+  const failSendWith = (chain: CreateChain, error: unknown) => vi.mocked(chain.send).mockImplementationOnce(async (tx) => Promise.reject(sendFailure(error, transactionSignature(tx))));
+  /** settlePending as the Rules tab and the next draft run it, with what the chain says of the saved signature. */
+  function settle(store: CreateDeps["store"], now: number, status: "ok" | "failed" | null, extra: Partial<SquadsReader> = {}) {
+    const reader = { signatureStatus: vi.fn(async () => status), readProposal: vi.fn(async () => null), ...extra } as unknown as SquadsReader;
+    const pending = (store as ReturnType<typeof memoryDraftStore>).rows.find((r) => r.status === "pending");
+    if (!pending || pending.transactionIndex === null || pending.proposalPda === null) throw new Error("no pending row");
+    const draft = { ...pending, transactionIndex: pending.transactionIndex, proposalPda: pending.proposalPda };
+    return { reader, outcome: settlePending({ reader, store: store as ReturnType<typeof memoryDraftStore>, now: () => now }, null, draft) };
+  }
+
+  it("a definite preflight failure (the node answered with an error) leaves the rule's suggestion as it was", async () => {
     const { deps, row, store, chain, prepared: p } = await prepared();
-    vi.mocked(chain.send).mockRejectedValueOnce(new VoteSendError("Solana refused the proposal: x. Review again."));
+    failSendWith(chain, refusal("Transaction simulation failed: Error processing Instruction 1"));
     const result = await submitCreate(deps, row.id, wallet, signAs(p.transaction, member));
-    expect(result).toEqual({ ok: false, error: "Solana refused the proposal: x. Review again.", rebuild: true });
-    expect(store.rows[0]).toMatchObject({ status: "suggested", transactionIndex: null, createdBy: null, prepared: null });
+    expect(result).toEqual({ ok: false, error: "Solana refused the proposal: Program log: Error: x failed. Review again.", rebuild: true });
+    expect(store.rows[0]).toMatchObject({ status: "suggested", transactionIndex: null, signature: null, createdBy: null, prepared: null });
+  });
+
+  it("a lost response after the node accepted it: stays pending with its signature, then settles by that signature as submitted", async () => {
+    const { deps, row, store, chain, prepared: p } = await prepared();
+    const signed = signAs(p.transaction, member);
+    const signature = signatureOf(signed);
+    failSendWith(chain, new TypeError("fetch failed"));
+    const result = await submitCreate(deps, row.id, wallet, signed);
+    expect(result).toEqual({ ok: false, error: `The proposal was sent but not confirmed yet (${signature}). It is tracked: check the Rules tab again in a minute.` });
+    expect(store.rows[0]).toMatchObject({ status: "pending", transactionIndex: 5, signature, createdBy: wallet });
+    // No second create for the same suggestion while it is pending.
+    expect(await submitCreate(deps, row.id, wallet, signed)).toMatchObject({ ok: false });
+    expect(chain.send).toHaveBeenCalledOnce();
+
+    const { reader, outcome } = settle(store, NOW + 20_000, "ok");
+    expect(await outcome).toBe("landed");
+    expect(reader.signatureStatus).toHaveBeenCalledWith(signature);
+    expect(store.rows[0]).toMatchObject({ status: "submitted", signature, createdBy: wallet });
+  });
+
+  it("an 'already processed' answer is not a failure: that transaction is on chain, so the row stays pending", async () => {
+    const { deps, row, store, chain, prepared: p } = await prepared();
+    failSendWith(chain, refusal("Transaction simulation failed: This transaction has already been processed"));
+    const result = await submitCreate(deps, row.id, wallet, signAs(p.transaction, member));
+    expect(result.ok === false && "rebuild" in result).toBe(false);
+    expect(store.rows[0].status).toBe("pending");
+  });
+
+  it("a signature that never lands: pending while its blockhash may land, back to suggested once it has expired", async () => {
+    const { deps, row, store, chain, prepared: p } = await prepared();
+    failSendWith(chain, new TypeError("fetch failed"));
+    await submitCreate(deps, row.id, wallet, signAs(p.transaction, member));
+    expect(await settle(store, NOW + PREPARED_TTL_MS + 60_000, null).outcome).toBe("in_flight");
+    expect(store.rows[0].status).toBe("pending");
+    expect(await settle(store, NOW + PREPARED_TTL_MS + PENDING_EXPIRY_MS + 1, null).outcome).toBe("failed");
+    expect(store.rows[0]).toMatchObject({ status: "suggested", transactionIndex: null, proposalPda: null, signature: null, createdBy: null });
+  });
+
+  it("a different transaction the same member made at the reserved index (e.g. in the Squads app) is not recorded as this suggestion: back to suggested", async () => {
+    const { deps, row, store, chain, prepared: p } = await prepared();
+    failSendWith(chain, new TypeError("fetch failed"));
+    await submitCreate(deps, row.id, wallet, signAs(p.transaction, member));
+    const elsewhere = { readProposal: vi.fn(async () => ({ status: "Active" as const, approvals: 0, rejections: 0 })), transactionCreator: vi.fn(async () => wallet) };
+    expect(await settle(store, NOW + 30_000, null, elsewhere).outcome).toBe("in_flight");
+    expect(store.rows[0].status).toBe("pending");
+    expect(await settle(store, NOW + PREPARED_TTL_MS + PENDING_EXPIRY_MS + 1, null, elsewhere).outcome).toBe("failed");
+    expect(store.rows[0]).toMatchObject({ status: "suggested", transactionIndex: null, signature: null, createdBy: null });
+  });
+
+  it("a create that failed on chain (confirmed with an error) returns to suggested; one not confirmed in time stays pending", async () => {
+    const failed = await prepared();
+    vi.mocked(failed.chain.confirm).mockRejectedValueOnce(new DraftTransactionError("transaction failed on chain: {}", "s", "failed"));
+    const result = await submitCreate(failed.deps, failed.row.id, wallet, signAs(failed.prepared.transaction, member));
+    expect(result).toEqual({ ok: false, error: "The proposal failed on chain (transaction failed on chain: {}). Review again.", rebuild: true });
+    expect(failed.store.rows[0].status).toBe("suggested");
+
+    const slow = await prepared();
+    vi.mocked(slow.chain.confirm).mockRejectedValueOnce(new DraftTransactionError("sent, but not confirmed yet.", "s", "unknown"));
+    await submitCreate(slow.deps, slow.row.id, wallet, signAs(slow.prepared.transaction, member));
+    expect(slow.store.rows[0]).toMatchObject({ status: "pending", signature: expect.any(String) });
   });
 });

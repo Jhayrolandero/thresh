@@ -39,6 +39,8 @@ type Options = {
   quotes?: QuoteAnswer | null;
   proposals?: Record<number, ProposalState | null>;
   creator?: string;
+  /** What the chain says of a signature (the member's create). */
+  signatureStatus?: "ok" | "failed" | null;
 };
 
 function setup(options: Options = {}) {
@@ -58,6 +60,7 @@ function setup(options: Options = {}) {
     vaultMemo: vi.fn(async () => null),
     tokenBalance: vi.fn(async () => BigInt(15_000_000)),
     lookupTables: vi.fn(async () => [recordedAlt()]),
+    signatureStatus: vi.fn(async () => options.signatureStatus ?? null),
   };
   const sender = { proposer: PROPOSER, send: vi.fn(async (plan: DraftPlan) => ({ signature: `sig-${plan.transactionIndex}` })), confirm: vi.fn(async () => {}) };
   const store = memoryDraftStore();
@@ -178,27 +181,46 @@ describe("draftVote suggests instead of refusing where Thresh can't create the v
     expect(outcome).toMatchObject({ status: "already_open", draft: { transactionIndex: 5, signature: "member-sig" } });
   });
 
-  it("a member's create still in flight blocks a second one; settled against the member's wallet", async () => {
-    const { deps, store } = setup({ noKey: true, proposals: { 5: null } });
+  const PREPARED_AT = { member: MEMBER, transactionIndex: 5, transaction: "x" };
+  const claimed = (row: ReturnType<typeof memoryDraftStore>["rows"][number], expiresAt: string) =>
+    Object.assign(row, { status: "pending", transactionIndex: 5, proposalPda: "pda-5", createdBy: MEMBER, signature: "member-sig", prepared: { ...PREPARED_AT, expiresAt: Date.parse(expiresAt) } });
+
+  it("a member's create still in flight (its signature not confirmed yet) blocks a second one", async () => {
+    const { deps, store, reader } = setup({ noKey: true, proposals: { 5: null } });
     await draftVote(deps, MAINNET, RULE, HOLDINGS);
-    const row = store.rows[0];
-    Object.assign(row, { status: "pending", transactionIndex: 5, proposalPda: "pda-5", createdBy: MEMBER, prepared: { member: MEMBER, transactionIndex: 5, transaction: "x", expiresAt: Date.parse("2026-12-04T14:07:00Z") } });
+    claimed(store.rows[0], "2026-12-04T14:07:00Z");
     expect(await draftVote(deps, MAINNET, RULE, HOLDINGS)).toEqual({ status: "refused", reason: IN_FLIGHT_LINE });
+    expect(reader.signatureStatus).toHaveBeenCalledWith("member-sig");
   });
 
-  it("a member's create that landed (created by that member) becomes a submitted draft", async () => {
-    const { deps, store } = setup({ noKey: true, creator: MEMBER });
+  it("a member's create whose exact signature confirmed successful becomes a submitted draft", async () => {
+    const { deps, store } = setup({ noKey: true, signatureStatus: "ok" });
     await draftVote(deps, MAINNET, RULE, HOLDINGS);
-    Object.assign(store.rows[0], { status: "pending", transactionIndex: 5, proposalPda: "pda-5", createdBy: MEMBER });
+    claimed(store.rows[0], "2026-12-04T14:07:00Z");
     const outcome = await draftVote(deps, MAINNET, RULE, HOLDINGS);
-    expect(store.rows[0].status).toBe("submitted");
+    expect(store.rows[0]).toMatchObject({ status: "submitted", signature: "member-sig", createdBy: MEMBER });
     expect(outcome).toMatchObject({ status: "already_open", draft: { transactionIndex: 5 } });
   });
 
-  it("a member's create whose index went to someone else returns to suggested (a definite failure)", async () => {
-    const { deps, store } = setup({ noKey: true, creator: RICH_MEMBER });
+  it("a member's create that failed on chain returns to suggested at once", async () => {
+    const { deps, store } = setup({ noKey: true, signatureStatus: "failed" });
+    await draftVote(deps, MAINNET, RULE, HOLDINGS);
+    claimed(store.rows[0], "2026-12-04T14:07:00Z");
+    const outcome = await draftVote(deps, MAINNET, RULE, HOLDINGS);
+    expect(store.rows[0]).toMatchObject({ status: "suggested", transactionIndex: null, signature: null, createdBy: null });
+    expect(outcome.status).toBe("already_open");
+  });
+
+  it("another transaction at the reserved index, even one the same member made elsewhere, is never recorded as the suggestion: back to suggested once the signed one can't land", async () => {
+    // A proposal exists at index 5, created by the same member, but the saved signature never confirmed.
+    const { deps, store } = setup({ noKey: true, creator: MEMBER, signatureStatus: null });
     const first = await draftVote(deps, MAINNET, RULE, HOLDINGS);
-    Object.assign(store.rows[0], { status: "pending", transactionIndex: 5, proposalPda: "pda-5", createdBy: MEMBER, signature: "s" });
+    claimed(store.rows[0], "2026-12-04T14:07:00Z");
+    // Its blockhash may still land: in flight, not recorded.
+    expect(await draftVote(deps, MAINNET, RULE, HOLDINGS)).toEqual({ status: "refused", reason: IN_FLIGHT_LINE });
+    expect(store.rows[0].status).toBe("pending");
+    // Past the prepared build's expiry + the pending window: it can't land any more.
+    claimed(store.rows[0], "2026-12-04T14:04:00Z");
     const outcome = await draftVote(deps, MAINNET, RULE, HOLDINGS);
     expect(store.rows[0]).toMatchObject({ status: "suggested", transactionIndex: null, proposalPda: null, signature: null, createdBy: null });
     expect(outcome.status === "already_open" && "suggestion" in outcome && first.status === "suggested" && outcome.suggestion.suggestionId === first.suggestion.suggestionId).toBe(true);

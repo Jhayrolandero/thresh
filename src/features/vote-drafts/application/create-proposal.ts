@@ -8,7 +8,7 @@ import { DraftTransactionError } from "../data/draft-errors";
 import type { SwapQuoter } from "../data/jupiter-client";
 import type { SuggestionStore, SuggestionWithTreasury } from "../data/squad-draft-repository";
 import type { DraftPlan, Simulation, SquadsReader } from "../data/squads-chain";
-import type { BuiltVote, VoteMatch } from "../data/vote-chain";
+import { transactionSignature, type BuiltVote, type VoteMatch } from "../data/vote-chain";
 import { quoteTime, type SwapTarget } from "../domain/swap-plan";
 import { explorerTxUrl, votePagePath } from "../domain/vote-draft";
 import type { ActionRight } from "../domain/vote-rights";
@@ -24,7 +24,6 @@ import {
 } from "../domain/vote-suggestion";
 import { MEMBER_ROUTE_FIT } from "./draft-vote";
 import { planTargetSwap } from "./swap-vote";
-import { VoteSendError } from "./vote-on-draft";
 
 /**
  * Level 1 (brief, 2026-12-06): a squad member with Propose permission turns Thresh's suggestion into a real Squads
@@ -52,7 +51,10 @@ export type CreateChain = {
   simulateVault(plan: DraftPlan, feePayer: string): Promise<Simulation>;
   /** The member's create with a fresh blockhash, simulated (sigVerify off) and measured. Sends nothing. */
   build(plan: DraftPlan, member: string): Promise<BuiltCreate>;
-  /** Sends with preflight; throws VoteSendError (safe to show) when refused, so nothing landed. */
+  /**
+   * Sends with preflight. Throws DraftTransactionError: outcome "failed" (safe to show) when the node refused it, so
+   * nothing landed; "unknown" when its answer was lost, so it may still land.
+   */
   send(tx: VersionedTransaction): Promise<string>;
   /** Waits for confirmation; throws DraftTransactionError with outcome "failed" or "unknown". */
   confirm(signature: string): Promise<void>;
@@ -199,7 +201,8 @@ export async function prepareCreate(deps: CreateDeps, id: string, wallet: string
  * compute budget and the wallet's allowed Lighthouse assertions aside), not expired, and the multisig's next index is
  * still the one it was built for: otherwise it fails cleanly and the panel builds it again. Sent with preflight; once
  * confirmed the row is a submitted draft created by the member, shown and voted on like any of Thresh's. A send that
- * definitely failed makes it the rule's suggestion again; an unconfirmed one stays pending (settled from chain).
+ * definitely failed makes it the rule's suggestion again; one whose outcome is unknown stays pending, settled later by the
+ * signature saved before it was sent.
  */
 export async function submitCreate(deps: CreateDeps, id: string, wallet: string | null, signedBase64: string): Promise<CreateResult<CreatedProposal>> {
   const check = await allowed(deps, id, wallet);
@@ -221,26 +224,29 @@ export async function submitCreate(deps: CreateDeps, id: string, wallet: string 
   const match = chain.matches(signed, member, chain.expected(chain.decode(prepared.prepared.transaction)));
   if (!match.ok) return { ok: false, error: match.reason.replace("the vote Thresh built", "the proposal Thresh built for you") };
 
+  const signature = transactionSignature(signed);
+  if (!signature) return { ok: false, error: "The wallet didn't sign the proposal." };
   const { transactionIndex } = prepared.prepared;
-  const claimed = await deps.store.claimForCreate(row.id, { transactionIndex, proposalPda: deriveSquadsProposal(row.multisig, transactionIndex), createdBy: member });
+  // The signature is saved before anything is sent: whatever happens next, the row can be settled by it.
+  const claimed = await deps.store.claimForCreate(row.id, { transactionIndex, proposalPda: deriveSquadsProposal(row.multisig, transactionIndex), createdBy: member, signature });
   if (!claimed) return { ok: false, error: "This suggestion is being created right now, or was just created. Reload to see it." };
 
-  let signature: string;
+  const tracked = { ok: false as const, error: `The proposal was sent but not confirmed yet (${signature}). It is tracked: check the Rules tab again in a minute.` };
+  const definitelyFailed = (error: unknown) => error instanceof DraftTransactionError && error.outcome === "failed";
   try {
-    signature = await chain.send(signed);
+    await chain.send(signed);
   } catch (error) {
+    // Only a refusal is definite; a lost answer may have reached the network, so the row stays pending.
+    if (!definitelyFailed(error)) return tracked;
     await deps.store.backToSuggested(row.id).catch(() => undefined);
-    return { ok: false, error: error instanceof VoteSendError ? error.message : `Couldn't send the proposal on ${treasury.network}. Review again.`, rebuild: true };
+    return { ok: false, error: (error as Error).message, rebuild: true };
   }
-  await deps.store.markSent(row.id, signature).catch(() => undefined);
   try {
     await chain.confirm(signature);
   } catch (error) {
-    if (error instanceof DraftTransactionError && error.outcome === "failed") {
-      await deps.store.backToSuggested(row.id).catch(() => undefined);
-      return { ok: false, error: `The proposal failed on chain (${error.message}). Review again.`, rebuild: true };
-    }
-    return { ok: false, error: `The proposal was sent but not confirmed yet (${signature}). It is tracked: check the Rules tab again in a minute.` };
+    if (!definitelyFailed(error)) return tracked;
+    await deps.store.backToSuggested(row.id).catch(() => undefined);
+    return { ok: false, error: `The proposal failed on chain (${(error as Error).message}). Review again.`, rebuild: true };
   }
   await deps.store.markSubmitted(row.id).catch(() => undefined);
   return { ok: true, data: { draftId: row.id, signature, explorerUrl: explorerTxUrl(signature, treasury.network), path: votePagePath(treasury.address, treasury.network, row.id) } };

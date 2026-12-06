@@ -11,6 +11,7 @@ import {
 } from "@solana/web3.js";
 
 import { SQUADS_V4_PROGRAM_ID, decodeSquadsMultisigState, type DecodedMultisigState } from "@/features/treasury/data/solana/squads";
+import { encodeBase58 } from "@/features/treasury/domain/base58";
 
 import { PROPOSAL_STATUSES, type ProposalStatus } from "../domain/vote-draft";
 import type { ProposalVotes, VaultEffect, VoteAction } from "../domain/vote-rights";
@@ -199,6 +200,12 @@ export async function measuredVoteInstructions(connection: MeasuringConnection, 
  */
 export function builtFrom(transaction: VersionedTransaction): BuiltVote {
   return { instructions: TransactionMessage.decompile(transaction.message).instructions, lookupTables: [] };
+}
+
+/** A signed transaction's signature (its fee payer's, the first), as Solana names the transaction; null when unsigned. Pure. */
+export function transactionSignature(tx: VersionedTransaction): string | null {
+  const first = tx.signatures[0];
+  return first && first.some((b) => b !== 0) ? encodeBase58(first) : null;
 }
 
 /** The unsigned transaction: the member pays the fee and is the only signer. Pure. */

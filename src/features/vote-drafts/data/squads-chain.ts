@@ -7,6 +7,7 @@ import {
   Connection,
   Keypair,
   PublicKey,
+  SendTransactionError,
   SystemProgram,
   TransactionInstruction,
   TransactionMessage,
@@ -62,6 +63,8 @@ export type SquadsReader = {
   tokenBalance(owner: string, mint: string): Promise<bigint>;
   /** Lookup tables by address, with their addresses; throws when one is missing. */
   lookupTables(addresses: string[]): Promise<LookupTable[]>;
+  /** A transaction's outcome by signature, once confirmed: "ok", "failed" (landed with an error); null when not (yet) confirmed or unknown. */
+  signatureStatus(signature: string): Promise<"ok" | "failed" | null>;
 };
 
 /** Sends a draft as the proposer. */
@@ -138,6 +141,12 @@ export function createSquadsReader(connection: Connection): SquadsReader {
       return value.reduce((sum, a) => sum + BigInt((a.account.data.parsed as { info: { tokenAmount: { amount: string } } }).info.tokenAmount.amount), BigInt(0));
     },
     lookupTables,
+    async signatureStatus(signature) {
+      const { value } = await connection.getSignatureStatuses([signature], { searchTransactionHistory: true });
+      const status = value[0];
+      if (!status || (status.confirmationStatus !== "confirmed" && status.confirmationStatus !== "finalized")) return null;
+      return status.err ? "failed" : "ok";
+    },
   };
 }
 
@@ -587,6 +596,19 @@ export function programLogs(error: unknown): string {
     if (lines.length > 0) return lines.slice(-3).join(" | ");
   }
   return error instanceof Error ? error.name : "unknown error";
+}
+
+/**
+ * What a failed send means. The node answering with an error (preflight or simulation refused it, or it wouldn't take
+ * it) is a definite failure: nothing was forwarded. Its "already processed" answer means that very transaction is on
+ * chain already, and anything else (a timeout, a lost response, an HTTP error) leaves the outcome unknown: the node may
+ * have taken it, so the row stays pending and is settled by its signature.
+ */
+export function sendFailure(error: unknown, signature: string | null): DraftTransactionError {
+  const answered = error instanceof SendTransactionError && !/already been processed/i.test(error.message);
+  return answered
+    ? new DraftTransactionError(`Solana refused the proposal: ${programLogs(error)}. Review again.`, null, "failed")
+    : new DraftTransactionError("sent, but Solana's answer was lost", signature, "unknown");
 }
 
 /** The proposer's keypair from its secret bytes (see draft-env.ts: never log either). */

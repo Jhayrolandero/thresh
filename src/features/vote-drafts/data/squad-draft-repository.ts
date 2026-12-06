@@ -19,8 +19,11 @@ export type SuggestionWithTreasury = { suggestion: StoredSuggestion; treasury: T
 export type DraftReservation = Pick<StoredDraft, "treasuryId" | "ruleId" | "multisig" | "transactionIndex" | "proposalPda">;
 /** A new suggestion for a rule (nothing on chain). */
 export type SuggestionInput = { treasuryId: string; ruleId: string; multisig: string; suggestion: SuggestionDetails };
-/** What a member's create will make: the proposal at this index, created by that wallet. */
-export type CreateClaim = { transactionIndex: number; proposalPda: string; createdBy: string };
+/**
+ * What a member's create will make: the proposal at this index, created by that wallet, by the exact transaction it
+ * signed (its signature, saved before it is sent, so an outcome lost in transit can still be settled by it).
+ */
+export type CreateClaim = { transactionIndex: number; proposalPda: string; createdBy: string; signature: string };
 
 /** Rows that carry a proposal address. Only drafts (never suggestions not yet created) have one. */
 const asDraft = (row: DraftRow): StoredDraft => {
@@ -65,9 +68,11 @@ export type SuggestionStore = {
   getSuggestion(id: string): Promise<SuggestionWithTreasury | null>;
   /** Saves (or clears) the create transaction built for a member. */
   savePrepared(id: string, prepared: PreparedCreate | null): Promise<void>;
-  /** suggested -> pending with the proposal it will create, only while still suggested (the prepared build stays: its expiry times the pending row); null when it isn't (any more). */
+  /**
+   * suggested -> pending with the proposal it will create and the signed transaction's signature, before it is sent,
+   * only while still suggested (the prepared build stays: its expiry times the pending row); null when it isn't (any more).
+   */
   claimForCreate(id: string, claim: CreateClaim): Promise<StoredDraft | null>;
-  markSent(id: string, signature: string): Promise<void>;
   markSubmitted(id: string): Promise<void>;
   backToSuggested(id: string): Promise<void>;
 };

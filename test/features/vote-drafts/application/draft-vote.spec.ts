@@ -74,6 +74,7 @@ function setup(options: SetupOptions = {}) {
     vaultMemo: vi.fn(async (_m: string, index: number) => sent.find((p) => p.transactionIndex === index)?.memo ?? null),
     tokenBalance: vi.fn(async () => BigInt(15_000_000)),
     lookupTables: vi.fn(async () => [recordedAlt()]),
+    signatureStatus: vi.fn(async () => null),
   };
   const sender = {
     proposer: PROPOSER,

@@ -292,32 +292,49 @@ async function sendAndConfirm(deps: DraftDeps, sender: DraftSender, reservation:
 }
 
 /**
- * A pending draft's outcome, from chain: "landed" when the proposal at its
- * expected index exists and Thresh created that transaction (marked
- * submitted); "failed" when the index went to someone else, or nothing landed
- * and the send has expired (marked failed); otherwise still "in_flight".
+ * A pending draft's outcome, from chain: "landed" when it is on chain (marked submitted); "failed" when it never
+ * landed and can't any more; otherwise still "in_flight". A member's create is settled by its own signature
+ * (settleMemberCreate). Thresh's draft lands when the proposal at its expected index exists and Thresh created that
+ * transaction; it fails when the index went to someone else, or nothing landed and the send has expired (marked failed).
  * A chain read that fails throws: no second draft on a guess.
  */
 export async function settlePending(deps: Pick<DraftDeps, "reader" | "store" | "now">, proposer: string | null, pending: StoredDraft): Promise<"landed" | "failed" | "in_flight"> {
-  // A suggestion a member created was created by that member; a definite failure makes it the rule's suggestion again.
-  const creatorWanted = pending.createdBy ?? proposer;
-  const fail = () => (pending.createdBy ? deps.store.backToSuggested(pending.id) : deps.store.markFailed(pending.id));
+  if (pending.createdBy) return settleMemberCreate(deps, pending);
   const proposal = await deps.reader.readProposal(pending.multisig, pending.transactionIndex);
   if (proposal) {
     const creator = await deps.reader.transactionCreator(pending.multisig, pending.transactionIndex);
-    if (creatorWanted !== null && creator === creatorWanted) {
+    if (proposer !== null && creator === proposer) {
       await deps.store.markSubmitted(pending.id);
       return "landed";
     }
-    await fail();
+    await deps.store.markFailed(pending.id);
     return "failed";
   }
   const now = deps.now ?? Date.now;
-  // A member's create was signed over the blockhash of its prepared build, which can't land once that has expired;
-  // createdAt is when it was suggested.
-  const since = pending.createdBy && pending.prepared ? pending.prepared.expiresAt : pending.createdAt.getTime();
-  if (now() - since > PENDING_EXPIRY_MS) {
-    await fail();
+  if (now() - pending.createdAt.getTime() > PENDING_EXPIRY_MS) {
+    await deps.store.markFailed(pending.id);
+    return "failed";
+  }
+  return "in_flight";
+}
+
+/**
+ * A member's create is recorded only when the exact transaction the member signed (its signature, saved before it was
+ * sent) is confirmed successful: whatever else sits at the reserved index (another proposal, even one the same member
+ * made elsewhere) is never recorded as this suggestion. Its failure on chain, or no landing once its blockhash can no
+ * longer land (signed over the prepared build's blockhash, so timed from that build's expiry), makes the row the
+ * rule's suggestion again.
+ */
+async function settleMemberCreate(deps: Pick<DraftDeps, "reader" | "store" | "now">, pending: StoredDraft): Promise<"landed" | "failed" | "in_flight"> {
+  const status = pending.signature ? await deps.reader.signatureStatus(pending.signature) : null;
+  if (status === "ok") {
+    await deps.store.markSubmitted(pending.id);
+    return "landed";
+  }
+  const now = deps.now ?? Date.now;
+  const since = pending.prepared?.expiresAt ?? pending.createdAt.getTime();
+  if (status === "failed" || now() - since > PENDING_EXPIRY_MS) {
+    await deps.store.backToSuggested(pending.id);
     return "failed";
   }
   return "in_flight";

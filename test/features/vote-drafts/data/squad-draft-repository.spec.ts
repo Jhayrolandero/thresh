@@ -130,17 +130,17 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
     expect(await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details })).not.toBeNull();
   });
 
-  it("a member's create: claimed once (suggested -> pending with the index), then submitted as a draft created by the member", async () => {
+  it("a member's create: claimed once (suggested -> pending with the index and the signed transaction's signature), then submitted as a draft created by the member", async () => {
     const { treasury, rule } = await seed();
     const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
     const prepared = { member: "member", transactionIndex: 7, transaction: "tx", expiresAt: 1 };
     await drafts.savePrepared(row!.id, prepared);
     expect((await drafts.getSuggestion(row!.id))?.suggestion.prepared).toEqual(prepared);
-    const claim = { transactionIndex: 7, proposalPda: "pda-7", createdBy: "member" };
+    const claim = { transactionIndex: 7, proposalPda: "pda-7", createdBy: "member", signature: "sig-7" };
     const [x, y] = await Promise.all([drafts.claimForCreate(row!.id, claim), drafts.claimForCreate(row!.id, claim)]);
     expect([x, y].filter((r) => r !== null)).toHaveLength(1);
-    expect(await drafts.pendingForRule(treasury.id, rule.id)).toMatchObject({ id: row!.id, createdBy: "member", transactionIndex: 7, prepared });
-    await drafts.markSent(row!.id, "sig-7");
+    // The signature is saved with the claim, before anything is sent.
+    expect(await drafts.pendingForRule(treasury.id, rule.id)).toMatchObject({ id: row!.id, createdBy: "member", transactionIndex: 7, signature: "sig-7", prepared });
     await drafts.markSubmitted(row!.id);
     expect(await drafts.getWithTreasury(row!.id)).toMatchObject({ draft: { status: "submitted", transactionIndex: 7, signature: "sig-7", createdBy: "member", prepared: null, suggestion: details } });
     expect(await drafts.getSuggestion(row!.id)).toBeNull();
@@ -149,7 +149,7 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
   it("a member's create that never landed is the rule's suggestion again", async () => {
     const { treasury, rule } = await seed();
     const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
-    await drafts.claimForCreate(row!.id, { transactionIndex: 7, proposalPda: "pda-7", createdBy: "member" });
+    await drafts.claimForCreate(row!.id, { transactionIndex: 7, proposalPda: "pda-7", createdBy: "member", signature: "sig-7" });
     await drafts.backToSuggested(row!.id);
     expect(await drafts.openSuggestionForRule(treasury.id, rule.id)).toMatchObject({ id: row!.id, transactionIndex: null, proposalPda: null, createdBy: null, signature: null });
   });
@@ -169,6 +169,6 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
     const { treasury, rule } = await seed();
     const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
     await drafts.reserve(reservation(treasury.id, rule.id, 2));
-    expect(await drafts.claimForCreate(row!.id, { transactionIndex: 3, proposalPda: "pda-3", createdBy: "member" })).toBeNull();
+    expect(await drafts.claimForCreate(row!.id, { transactionIndex: 3, proposalPda: "pda-3", createdBy: "member", signature: "sig-3" })).toBeNull();
   });
 });
