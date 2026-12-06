@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ComponentType } from "react";
-import { ActivityIcon, BellIcon, BotIcon, CogIcon, FileSignatureIcon, KeyRoundIcon, SendIcon, UsersIcon, WalletIcon, WrenchIcon, type LucideProps } from "lucide-react";
+import { ActivityIcon, BellIcon, BotIcon, CogIcon, FileSignatureIcon, KeyRoundIcon, SendIcon, UsersIcon, WalletIcon, WrenchIcon, ZapIcon, type LucideProps } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
@@ -17,6 +17,7 @@ const ICONS: Record<AdminNavId, ComponentType<LucideProps>> = {
   "ai-models": BotIcon,
   proposers: WalletIcon,
   "coingecko-key": KeyRoundIcon,
+  helius: ZapIcon,
   setup: WrenchIcon,
 };
 

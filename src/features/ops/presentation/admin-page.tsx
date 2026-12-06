@@ -7,6 +7,7 @@ import { AiModelsSection } from "./ai-models-section";
 import { ActivitySection } from "./activity-section";
 import { AlertsSection } from "./alerts-section";
 import { DraftsSection } from "./drafts-section";
+import { HeliusSection } from "./helius-section";
 import { KeySection } from "./key-section";
 import { SectionSkeleton } from "./parts";
 import { ProposersSection } from "./proposers-section";
@@ -87,6 +88,11 @@ async function AdminContent({ searchParams }: { searchParams: SearchParams }) {
         <div id="coingecko-key" className="scroll-mt-6">
           <Suspense fallback={<SectionSkeleton title="CoinGecko key" />}>
             <KeySection />
+          </Suspense>
+        </div>
+        <div id="helius" className="scroll-mt-6">
+          <Suspense fallback={<SectionSkeleton title="Helius" />}>
+            <HeliusSection />
           </Suspense>
         </div>
         <div id="setup" className="scroll-mt-6">

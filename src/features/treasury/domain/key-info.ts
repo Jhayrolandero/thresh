@@ -7,4 +7,6 @@ export type KeyInfo = {
   monthlyCredit: number;
   /** Calls made this month. */
   callsThisMonth: number;
+  /** Calls left this month (CoinGecko's current_remaining_monthly_calls). */
+  remainingThisMonth: number;
 };

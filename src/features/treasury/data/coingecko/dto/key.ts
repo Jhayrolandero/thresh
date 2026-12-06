@@ -8,6 +8,7 @@ export const keyDto = z.object({
   rate_limit_request_per_minute: z.number(),
   monthly_call_credit: z.number(),
   current_total_monthly_calls: z.number(),
+  current_remaining_monthly_calls: z.number(),
 });
 
 export function toKeyInfo(dto: z.infer<typeof keyDto>): KeyInfo {
@@ -16,5 +17,6 @@ export function toKeyInfo(dto: z.infer<typeof keyDto>): KeyInfo {
     ratePerMinute: dto.rate_limit_request_per_minute,
     monthlyCredit: dto.monthly_call_credit,
     callsThisMonth: dto.current_total_monthly_calls,
+    remainingThisMonth: dto.current_remaining_monthly_calls,
   };
 }
