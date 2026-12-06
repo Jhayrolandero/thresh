@@ -4,7 +4,8 @@ import { WalletLoginProvider } from "@/features/auth/presentation/wallet-login-p
 import { watchIntervalMs, watchIntervalPhrase } from "@/features/watch/domain/watch-interval";
 
 import { AppSidebar } from "./app-sidebar";
-import { ShellStateProvider, SidebarSlot } from "./shell-state";
+import { ShellStateProvider } from "./shell-state";
+import { SidebarSlot } from "./sidebar-toggle";
 import { StatusBar } from "./status-bar";
 import { TopBar } from "./top-bar";
 

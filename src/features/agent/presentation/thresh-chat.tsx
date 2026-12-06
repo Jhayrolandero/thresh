@@ -2,8 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { shortenAddress } from "@/features/treasury/domain/solana-address";
-
+import { DitherArt } from "@/common/dither/dither-art";
 import { MAX_CHAT_TEXT } from "../domain/chat-history";
 import type { SquadPick } from "../domain/member-squads";
 import { ChatComposer } from "./chat-composer";
@@ -17,9 +16,7 @@ import { useThreshChat } from "./use-thresh-chat";
  * treasuries, chips), then the conversation with Thresh with the composer
  * pinned under it. Any text can be sent; Thresh works out what it is.
  */
-export type ChatAccount = { wallet: string; walletName: string | null };
-
-export function ThreshChat({ hero, initialDraft, account = null }: { hero: ReactNode; initialDraft?: string; account?: ChatAccount | null }) {
+export function ThreshChat({ hero, initialDraft }: { hero: ReactNode; initialDraft?: string }) {
   const chat = useThreshChat();
   const [draft, setDraft] = useState(initialDraft?.slice(0, MAX_CHAT_TEXT) ?? "");
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -42,8 +39,8 @@ export function ThreshChat({ hero, initialDraft, account = null }: { hero: React
   if (chat.turns.length === 0) {
     return (
       <div className="flex flex-1 flex-col">
-        <section className="relative overflow-hidden border-b border-border">
-          <div className="t-band absolute inset-0 opacity-20" aria-hidden />
+        <section className="relative overflow-hidden">
+          <DitherArt variant="backdrop" tone="ink" className="absolute inset-0 size-full opacity-20" />
           <div className="absolute inset-0 bg-[radial-gradient(ellipse_60%_90%_at_50%_100%,rgba(10,10,10,0.95),rgba(10,10,10,0.4))]" aria-hidden />
           <div className="relative mx-auto flex max-w-[760px] flex-col gap-6 px-6 pt-24 pb-10">
             {hero}
@@ -74,7 +71,6 @@ export function ThreshChat({ hero, initialDraft, account = null }: { hero: React
 
   return (
     <div className="mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-5 px-6 py-10">
-      {account && <SignedInPill account={account} />}
       {chat.turns.map((turn, index) => (
         <ThreshTurn
           key={turn.id}
@@ -95,12 +91,3 @@ export function ThreshChat({ hero, initialDraft, account = null }: { hero: React
   );
 }
 
-/** Main-squads' "Signed in with [wallet] · [address]" above the conversation. */
-function SignedInPill({ account }: { account: ChatAccount }) {
-  return (
-    <div className="inline-flex h-[26px] items-center gap-2 self-center border border-border px-2.5 font-mono text-[11.5px] text-muted-foreground" data-signed-in="">
-      <span className="size-1.5 rounded-full bg-foreground" aria-hidden />
-      {account.walletName ? `Signed in with ${account.walletName} · ${shortenAddress(account.wallet)}` : `Signed in · ${shortenAddress(account.wallet)}`}
-    </div>
-  );
-}

@@ -15,27 +15,15 @@ function OperatorCell() {
   return <div className={`${CELL} border-l border-border font-mono text-[11px] text-dim`}>Operator view</div>;
 }
 
-/** The bottom bar: how often Thresh checks, the Sidebar toggle, when prices were read, and the CoinGecko credit. */
+/** The bottom bar: how often Thresh checks, when prices were read, and the CoinGecko credit. */
 export function StatusBar({ pace }: { pace: string }) {
-  const { sidebarOpen, toggleSidebar, pricesAsOf } = useShellState();
+  const { pricesAsOf } = useShellState();
   return (
     <footer className="flex h-8 items-stretch border-t border-border bg-background text-xs text-muted-foreground">
       <div className={`${CELL} border-r border-border`}>
         <span className="t-live size-1.5 rounded-full bg-foreground" aria-hidden />
         Watching · {pace}
       </div>
-      <button
-        type="button"
-        onClick={toggleSidebar}
-        aria-pressed={sidebarOpen}
-        className={`${CELL} cursor-pointer border-r border-border hover:bg-raise hover:text-foreground`}
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0">
-          <rect x="3" y="4" width="18" height="16" />
-          <path d="M9 4v16" />
-        </svg>
-        Sidebar
-      </button>
       <div className="flex-1" />
       <Suspense fallback={null}>
         <OperatorCell />

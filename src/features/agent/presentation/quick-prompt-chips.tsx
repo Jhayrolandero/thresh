@@ -12,7 +12,7 @@ const ICONS: Record<QuickPrompt["id"], LucideIcon> = {
 /** HFHome's chips: each puts an example in the composer for the user to edit and send. */
 export function QuickPromptChips({ onPick }: { onPick: (prompt: string) => void }) {
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="flex flex-wrap justify-center gap-2">
       {QUICK_PROMPTS.map(({ id, label, prompt }) => {
         const Icon = ICONS[id];
         return (

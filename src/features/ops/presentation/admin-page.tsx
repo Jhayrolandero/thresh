@@ -44,34 +44,54 @@ async function AdminContent({ searchParams }: { searchParams: SearchParams }) {
     <>
       <PageHeader />
       <div className="flex flex-col gap-9 px-7 pt-7 pb-10">
-        <Suspense fallback={<SectionSkeleton title="Users" />}>
-          <UsersSection query={query} />
-        </Suspense>
-        <Suspense fallback={<SectionSkeleton title="Recent activity" />}>
-          <ActivitySection query={query} />
-        </Suspense>
-        <Suspense fallback={<SectionSkeleton title="Watch loop" />}>
-          <WatchSection />
-        </Suspense>
-        <Suspense fallback={<SectionSkeleton title="Alerts to Telegram" />}>
-          <AlertsSection />
-        </Suspense>
-        <Suspense fallback={<SectionSkeleton title="Telegram" />}>
-          <TelegramSection />
-        </Suspense>
-        <Suspense fallback={<SectionSkeleton title="Vote drafts" />}>
-          <DraftsSection />
-        </Suspense>
-        <Suspense fallback={<SectionSkeleton title="Proposer wallets" />}>
-          <ProposersSection />
-        </Suspense>
-        <Suspense fallback={<SectionSkeleton title="CoinGecko key" />}>
-          <KeySection />
-        </Suspense>
-        <Suspense fallback={<SectionSkeleton title="AI models" />}>
-          <AiModelsSection />
-        </Suspense>
-        <SetupSection />
+        <div id="users" className="scroll-mt-6">
+          <Suspense fallback={<SectionSkeleton title="Users" />}>
+            <UsersSection query={query} />
+          </Suspense>
+        </div>
+        <div id="activity" className="scroll-mt-6">
+          <Suspense fallback={<SectionSkeleton title="Recent activity" />}>
+            <ActivitySection query={query} />
+          </Suspense>
+        </div>
+        <div id="watch" className="scroll-mt-6">
+          <Suspense fallback={<SectionSkeleton title="Watch loop" />}>
+            <WatchSection />
+          </Suspense>
+        </div>
+        <div id="alerts" className="scroll-mt-6">
+          <Suspense fallback={<SectionSkeleton title="Alerts to Telegram" />}>
+            <AlertsSection />
+          </Suspense>
+        </div>
+        <div id="telegram" className="scroll-mt-6">
+          <Suspense fallback={<SectionSkeleton title="Telegram" />}>
+            <TelegramSection />
+          </Suspense>
+        </div>
+        <div id="drafts" className="scroll-mt-6">
+          <Suspense fallback={<SectionSkeleton title="Vote drafts" />}>
+            <DraftsSection />
+          </Suspense>
+        </div>
+        <div id="ai-models" className="scroll-mt-6">
+          <Suspense fallback={<SectionSkeleton title="AI models" />}>
+            <AiModelsSection />
+          </Suspense>
+        </div>
+        <div id="proposers" className="scroll-mt-6">
+          <Suspense fallback={<SectionSkeleton title="Proposer wallets" />}>
+            <ProposersSection />
+          </Suspense>
+        </div>
+        <div id="coingecko-key" className="scroll-mt-6">
+          <Suspense fallback={<SectionSkeleton title="CoinGecko key" />}>
+            <KeySection />
+          </Suspense>
+        </div>
+        <div id="setup" className="scroll-mt-6">
+          <SetupSection />
+        </div>
       </div>
     </>
   );

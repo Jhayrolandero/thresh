@@ -97,9 +97,7 @@ export function ConnectWalletDialog({ onClose, onLoggedIn }: { onClose: () => vo
                       checked ? "border-primary shadow-[inset_0_0_0_1px_var(--primary)]" : "border-border hover:border-line-2",
                     )}
                   >
-                    <span aria-hidden className={cn(MONO, "grid size-[30px] place-items-center border border-line-2 bg-raise text-[11px]")}>
-                      {walletMono(wallet.name)}
-                    </span>
+                    <WalletIcon wallet={wallet} />
                     <span className="flex-1 text-left text-[14.5px] font-medium">{wallet.name}</span>
                     <span className={cn(MONO, "border border-border px-1.5 py-0.5 text-[10.5px] tracking-[0.06em] text-muted-foreground")}>INSTALLED</span>
                   </button>
@@ -166,6 +164,25 @@ function Step({ n, label, active }: { n: number; label: string; active: boolean 
     <span className={cn("inline-flex items-center gap-2.5 text-[13px]", active ? "text-foreground" : "text-dim")} aria-current={active ? "step" : undefined}>
       <span className={cn(MONO, "grid size-5 place-items-center border text-[11px]", active ? "border-primary text-accent-text" : "border-line-2 text-dim")}>{n}</span>
       {label}
+    </span>
+  );
+}
+
+/**
+ * The wallet's own icon, which every Wallet Standard wallet ships as an image data URI. Falls back to
+ * its two letters when there is no usable icon or it fails to load. An <img> never runs scripts
+ * inside an SVG, and only data:image URIs are used, so nothing is fetched from elsewhere.
+ */
+function WalletIcon({ wallet }: { wallet: Wallet }) {
+  const [broken, setBroken] = useState(false);
+  const icon = typeof wallet.icon === "string" && wallet.icon.startsWith("data:image/") && !broken ? wallet.icon : null;
+  if (icon) {
+    // eslint-disable-next-line @next/next/no-img-element -- a data URI from the wallet; next/image adds nothing here
+    return <img src={icon} alt="" aria-hidden width={30} height={30} className="size-[30px] shrink-0 object-contain" onError={() => setBroken(true)} />;
+  }
+  return (
+    <span aria-hidden className={cn(MONO, "grid size-[30px] shrink-0 place-items-center border border-line-2 bg-raise text-[11px]")}>
+      {walletMono(wallet.name)}
     </span>
   );
 }

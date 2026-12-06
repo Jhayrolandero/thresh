@@ -30,11 +30,6 @@ export function useShellState(): ShellState {
   return value;
 }
 
-/** Shows its children only while the sidebar is open (the status bar's Sidebar toggle). */
-export function SidebarSlot({ children }: { children: ReactNode }) {
-  return useShellState().sidebarOpen ? children : null;
-}
-
 /** A page that shows CoinGecko prices tells the status bar when they were read. Renders nothing. */
 export function PublishPricesAsOf({ at }: { at: number | null }) {
   const { setPricesAsOf } = useShellState();
