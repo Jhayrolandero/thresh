@@ -4,28 +4,21 @@ import { PlusIcon } from "lucide-react";
 
 import { AdminSidebarEntry } from "@/features/ops/presentation/admin-sidebar-entry";
 import { OperatorSidebar, OperatorSidebarSkeleton } from "@/features/ops/presentation/operator-sidebar";
-import { SidebarSwitch } from "@/features/ops/presentation/sidebar-switch";
 
 import { SidebarToggle } from "./sidebar-toggle";
 import { SidebarHeading, WatchedTreasuries, WatchedTreasuriesSkeleton } from "./watched-treasuries";
 
-/** The 256px sidebar: the treasuries list, or on /admin (for operators) the operator's section links. */
-export function AppSidebar() {
-  const normal = <TreasuriesSidebar />;
+/** The operator's section links; non-operators get the treasuries sidebar instead. */
+export function AdminAppSidebar() {
   return (
-    <SidebarSwitch
-      normal={normal}
-      operator={
-        <Suspense fallback={<OperatorSidebarSkeleton />}>
-          <OperatorSidebar fallback={normal} />
-        </Suspense>
-      }
-    />
+    <Suspense fallback={<OperatorSidebarSkeleton />}>
+      <OperatorSidebar fallback={<TreasuriesSidebar />} />
+    </Suspense>
   );
 }
 
 /** The treasuries list. Beside its first heading: + (new treasury) and the toggle that hides the sidebar. */
-function TreasuriesSidebar() {
+export function TreasuriesSidebar() {
   const actions = (
     <>
       <Link
