@@ -1,4 +1,4 @@
-import { and, desc, eq, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 
 import type { SolanaNetwork } from "../../domain/solana-account";
@@ -45,6 +45,15 @@ export class TreasuryRepository {
   /** Every watched treasury, newest first. */
   async list(): Promise<WatchedTreasury[]> {
     return this.db.select().from(treasuries).orderBy(desc(treasuries.createdAt));
+  }
+
+  /** The rows watched at these addresses on one network (none for an address nobody watches). */
+  async listByAddresses(addresses: readonly string[], network: SolanaNetwork): Promise<WatchedTreasury[]> {
+    if (addresses.length === 0) return [];
+    return this.db
+      .select()
+      .from(treasuries)
+      .where(and(inArray(treasuries.address, [...addresses]), eq(treasuries.network, network)));
   }
 
   /** The address on every network it is watched on (mainnet and devnet are separate treasuries). */

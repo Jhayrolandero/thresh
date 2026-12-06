@@ -1,7 +1,8 @@
 import { createUIMessageStream, createUIMessageStreamResponse, type LanguageModel } from "ai";
 import { z } from "zod";
 
-import { sessionFromRequest } from "@/features/auth/application/server-auth";
+import { mintGuest, ownerFromRequest } from "@/features/auth/application/server-auth";
+import type { Owner } from "@/features/auth/domain/owner";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
@@ -22,13 +23,13 @@ import { chatMessagesSchema, createServerOnboardingDeps } from "./onboard-route"
 /** The model role the side chat runs on. */
 export const SIDE_CHAT_ROLE: ModelRole = "agent";
 
-/** The POST body: the conversation (the browser's own history is only used when nobody is logged in) and where it is. */
+/** The POST body: the conversation (the browser's own history is only used when the chat has no owner to save it for) and where it is. */
 const requestBody = z.object({
   messages: chatMessagesSchema,
   treasury: z.object({ address: z.string(), network: z.enum(SOLANA_NETWORKS) }),
   /** The page the user is on; null when they removed the page chip: the turn then goes without the page and its treasury. */
   page: z.enum(CHAT_PAGES).nullable(),
-  /** The thread the turn belongs to: made by the browser (a uuid) when the first message of a new chat is sent. Logged-in turns need it. */
+  /** The thread the turn belongs to: made by the browser (a uuid) when the first message of a new chat is sent. Saved turns need it. */
   threadId: z.string().uuid().optional(),
   /** What the message mentions (picked in the @ menu); checked again here before the agent reads it. */
   mentions: z
@@ -50,11 +51,13 @@ const newThreadBody = z.object({
 });
 
 export type SideChatHandlerDeps = {
-  /** The agent's deps for this request's logged-in wallet (null: nobody logged in). */
+  /** The agent's deps for this request's logged-in wallet (null: nobody logged in; a guest has no wallet, so no edit rights). */
   deps: (wallet: string | null) => OnboardingDeps;
   model: () => LanguageModel;
-  /** The logged-in wallet of a request (its session cookie), never read from the body. */
-  wallet: (request: Request) => string | null;
+  /** Who a request is: the logged-in wallet (its session cookie), else the guest (its guest cookie), else null. Never read from the body. */
+  owner: (request: Request) => Owner | null;
+  /** A new guest and the Set-Cookie header that makes it theirs, for the first guest message; null when guests can't be signed (no secret). */
+  newGuest: () => { owner: Owner; setCookie: string } | null;
   chat: () => SideChat;
   now?: () => number;
   /** Where server-side save failures are reported; the default logs the error's name only (a driver message can echo connection details). */
@@ -64,8 +67,8 @@ export type SideChatHandlerDeps = {
 const logError = (message: string, error: unknown) => console.error(message, error instanceof Error ? error.name : "unknown error");
 
 /** Builds the GET (the saved thread) and POST (one turn) handlers of the side chat. Injected deps keep them testable. */
-export function createSideChatHandlers({ deps, model, wallet: walletOf, chat, now = Date.now, log = logError }: SideChatHandlerDeps) {
-  /** The panel's first read: login state, the wallet's threads for this treasury and the turns of the open one (?thread= asks for one). */
+export function createSideChatHandlers({ deps, model, owner: ownerOf, newGuest, chat, now = Date.now, log = logError }: SideChatHandlerDeps) {
+  /** The panel's first read: login state, the owner's threads for this treasury and the turns of the open one (?thread= asks for one). */
   async function GET(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const address = url.searchParams.get("address") ?? "";
@@ -73,11 +76,11 @@ export function createSideChatHandlers({ deps, model, wallet: walletOf, chat, no
     const treasury = { address, network: parseNetwork(url.searchParams.get("network") ?? undefined) };
     const thread = url.searchParams.get("thread");
     if (thread !== null && !z.string().uuid().safeParse(thread).success) return Response.json({ error: "Not a chat thread." }, { status: 400 });
-    const wallet = walletOf(request);
+    const owner = ownerOf(request);
     let view;
     try {
-      // Logged out there is nothing to read, so no database is needed.
-      view = wallet ? await chat().load(wallet, treasury, thread ?? undefined) : { loggedIn: false, threadId: null, threads: [], turns: [] };
+      // A visitor with no session and no guest cookie has nothing to read, so no database is needed (and no cookie is made here).
+      view = owner ? await chat().load(owner, treasury, thread ?? undefined) : { loggedIn: false, threadId: null, threads: [], turns: [] };
     } catch (error) {
       log("side chat: the saved thread could not be loaded", error);
       return Response.json({ error: "The chat could not be loaded." }, { status: 503 });
@@ -85,10 +88,12 @@ export function createSideChatHandlers({ deps, model, wallet: walletOf, chat, no
     return Response.json(view, { headers: { "Cache-Control": "no-store" } });
   }
 
-  /** "+": creates the wallet's new empty chat for this treasury now (or hands back the empty one it already has) so it shows in the history. */
+  /**
+   * "+": creates the owner's new empty chat for this treasury now (or hands back the empty one it already has) so it shows in the history.
+   * A visitor with no owner yet (a guest who has not chatted) gets their own id back and nothing is saved: the guest cookie is made by the first message.
+   */
   async function NEW(request: Request): Promise<Response> {
-    const wallet = walletOf(request);
-    if (wallet === null) return Response.json({ error: "Log in to keep chats." }, { status: 401 });
+    const owner = ownerOf(request);
     let body: unknown;
     try {
       body = await request.json();
@@ -98,7 +103,8 @@ export function createSideChatHandlers({ deps, model, wallet: walletOf, chat, no
     const parsed = newThreadBody.safeParse(body);
     if (!parsed.success || !isSolanaAddress(parsed.data.treasury.address)) return Response.json({ error: "Not a new chat." }, { status: 400 });
     try {
-      const threadId = await chat().openNew(wallet, parsed.data.treasury, parsed.data.threadId);
+      if (owner === null) return Response.json({ threadId: parsed.data.threadId }, { headers: { "Cache-Control": "no-store" } });
+      const threadId = await chat().openNew(owner, parsed.data.treasury, parsed.data.threadId);
       if (threadId === null) return Response.json({ error: "That chat is not yours." }, { status: 403 });
       return Response.json({ threadId }, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
@@ -112,22 +118,31 @@ export function createSideChatHandlers({ deps, model, wallet: walletOf, chat, no
     if (parsed === null) return Response.json({ error: "Send a message to Thresh." }, { status: 400 });
     const { sent, treasury, focus, retry, regenerate, threadId, mentions } = parsed;
     if (sent.text.length > MAX_CHAT_TEXT) return Response.json({ error: "That message is too long." }, { status: 400 });
-    // The wallet is the session's; a body can't name one.
-    const wallet = walletOf(request);
-    if (wallet !== null && !threadId) return Response.json({ error: "Send the chat thread's id with the message." }, { status: 400 });
+    // The owner is the session's (wallet) or the guest cookie's; a body can't name one. A first guest message makes the guest (and sets the cookie on the answer).
+    let owner = ownerOf(request);
+    let setCookie: string | null = null;
+    if (owner === null && threadId) {
+      const guest = newGuest();
+      if (guest) {
+        owner = guest.owner;
+        setCookie = guest.setCookie;
+      }
+    }
+    const wallet = owner?.kind === "wallet" ? owner.id : null;
+    if (owner !== null && !threadId) return Response.json({ error: "Send the chat thread's id with the message." }, { status: 400 });
 
-    // Logged in: the thread is the model's history and where the turn is kept. If that fails the turn still runs,
+    // With an owner: the thread is the model's history and where the turn is kept. If that fails the turn still runs,
     // with what could be read (never the browser's history), and the panel says this turn won't be kept.
     let saved: SideChat | null = null;
     let started: StartedTurn = { saved: false, threadId: null, questionId: null, history: sent.history };
-    if (wallet !== null && threadId) {
+    if (owner !== null && threadId) {
       try {
         saved = chat();
-        started = await saved.start({ wallet, treasury, threadId, text: sent.text, retry, regenerate, browserHistory: sent.history });
+        started = await saved.start({ owner, treasury, threadId, text: sent.text, retry, regenerate, browserHistory: sent.history });
       } catch (error) {
         started = { saved: false, threadId: null, questionId: null, history: [], error };
       }
-      // A thread id that is not this wallet's: nothing is saved and nothing runs.
+      // A thread id that is not this owner's: nothing is saved and nothing runs.
       if (started.error instanceof ThreadRefusedError) return Response.json({ error: "That chat is not yours." }, { status: 403 });
       if (started.error instanceof RegenerateRefusedError) return Response.json({ error: "That answer can't be regenerated." }, { status: 409 });
     }
@@ -137,7 +152,7 @@ export function createSideChatHandlers({ deps, model, wallet: walletOf, chat, no
     const stream = createUIMessageStream<OnboardUIMessage>({
       execute: async ({ writer }) => {
         const startedAt = now();
-        if (wallet !== null) {
+        if (owner !== null) {
           if (!started.saved) {
             log("side chat: the turn could not be saved", started.error);
             writer.write({ type: "data-unsaved", id: "unsaved", data: { saved: false } });
@@ -150,9 +165,9 @@ export function createSideChatHandlers({ deps, model, wallet: walletOf, chat, no
         }
         /** Saves the answer; false (logged) when it was not kept. */
         const finish = async (answer: SavedAnswer): Promise<boolean> => {
-          if (wallet === null || !saved) return true;
+          if (owner === null || !saved) return true;
           try {
-            const kept = await saved.finish(wallet, started, answer, (error) => log("side chat: the replaced answer could not be removed", error));
+            const kept = await saved.finish(owner, started, answer, (error) => log("side chat: the replaced answer could not be removed", error));
             if (!kept && started.saved) log("side chat: the answer was not saved", new Error("refused"));
             return kept;
           } catch (error) {
@@ -221,7 +236,7 @@ export function createSideChatHandlers({ deps, model, wallet: walletOf, chat, no
       // Never forward raw errors: they can carry hosts or keys.
       onError: () => "Thresh hit an error. Try again.",
     });
-    return createUIMessageStreamResponse({ stream });
+    return createUIMessageStreamResponse({ stream, ...(setCookie ? { headers: new Headers({ "set-cookie": setCookie }) } : {}) });
   }
 
   return { GET, POST, NEW };
@@ -247,6 +262,7 @@ async function readBody(request: Request) {
 export const sideChatHandlers = createSideChatHandlers({
   deps: createServerOnboardingDeps,
   model: () => getModel(SIDE_CHAT_ROLE),
-  wallet: (request) => sessionFromRequest(request)?.wallet ?? null,
+  owner: ownerFromRequest,
+  newGuest: mintGuest,
   chat: () => createSideChat(new ChatRepository(createServerDb())),
 });

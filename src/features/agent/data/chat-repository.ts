@@ -2,6 +2,7 @@ import { and, asc, desc, eq, exists, ne, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { OnboardOutcome, OnboardStep } from "@/features/agent/domain/onboarding";
+import type { Owner } from "@/features/auth/domain/owner";
 import { chatMessages, chatThreads } from "@/features/treasury/data/db/schema";
 import type { TreasuryDb } from "@/features/treasury/data/db/treasury-repository";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
@@ -29,67 +30,70 @@ export type SavedAnswer = {
 
 type Treasury = { address: string; network: SolanaNetwork };
 
-/** The WHERE of a wallet's threads about a treasury. */
-const belongsTo = (wallet: string, treasury: Treasury) => [eq(chatThreads.wallet, wallet), eq(chatThreads.address, treasury.address), eq(chatThreads.network, treasury.network)];
+/** The WHERE of an owner's threads: a wallet's, or a guest's. */
+const ownedBy = (owner: Owner) => (owner.kind === "wallet" ? eq(chatThreads.wallet, owner.id) : eq(chatThreads.guestId, owner.id));
+
+/** The WHERE of an owner's threads about a treasury. */
+const belongsTo = (owner: Owner, treasury: Treasury) => [ownedBy(owner), eq(chatThreads.address, treasury.address), eq(chatThreads.network, treasury.network)];
 
 /**
- * Side-chat threads (agent feature). The wallet is part of every statement's WHERE (the thread
- * is found through its wallet), so a wallet reads and writes only its own threads; no method takes
+ * Side-chat threads (agent feature). The owner (a wallet, or a guest) is part of every statement's WHERE (the thread
+ * is found through its owner), so an owner reads and writes only its own threads; no method takes
  * a thread id alone. Statements are single: the Neon HTTP driver has no transactions.
  */
 export class ChatRepository {
   constructor(private readonly db: TreasuryDb) {}
 
-  /** One of the wallet's threads for this treasury, or null (not found, or somebody else's). */
-  async thread(wallet: string, treasury: Treasury, id: string): Promise<SavedThread | null> {
-    const [row] = await this.db.select().from(chatThreads).where(and(eq(chatThreads.id, id), ...belongsTo(wallet, treasury))).limit(1);
-    return row ?? null;
+  /** One of the owner's threads for this treasury, or null (not found, or somebody else's). */
+  async thread(owner: Owner, treasury: Treasury, id: string): Promise<SavedThread | null> {
+    const [row] = await this.db.select().from(chatThreads).where(and(eq(chatThreads.id, id), ...belongsTo(owner, treasury))).limit(1);
+    return row ? toThread(row) : null;
   }
 
-  /** The thread the wallet used last for this treasury, or null when it has none yet. */
-  async newestThread(wallet: string, treasury: Treasury): Promise<SavedThread | null> {
+  /** The thread the owner used last for this treasury, or null when it has none yet. */
+  async newestThread(owner: Owner, treasury: Treasury): Promise<SavedThread | null> {
     const [row] = await this.db
       .select()
       .from(chatThreads)
-      .where(and(...belongsTo(wallet, treasury)))
+      .where(and(...belongsTo(owner, treasury)))
       .orderBy(desc(chatThreads.updatedAt), desc(chatThreads.id))
       .limit(1);
-    return row ?? null;
+    return row ? toThread(row) : null;
   }
 
-  /** The wallet's threads for this treasury, last used first, each with its first question (one statement, no read per thread). */
-  async listThreads(wallet: string, treasury: Treasury, limit = MAX_LISTED_THREADS): Promise<ListedThread[]> {
+  /** The owner's threads for this treasury, last used first, each with its first question (one statement, no read per thread). */
+  async listThreads(owner: Owner, treasury: Treasury, limit = MAX_LISTED_THREADS): Promise<ListedThread[]> {
     // Spelled out with table names: drizzle leaves a column of the only table in a select unqualified, which inside a subquery would read the wrong table.
     const firstQuestion = sql<string | null>`(select m.text from chat_messages m where m.thread_id = chat_threads.id and m.role = 'user' order by m.created_at asc limit 1)`;
     const rows = await this.db
       .select({ id: chatThreads.id, updatedAt: chatThreads.updatedAt, firstQuestion })
       .from(chatThreads)
-      .where(and(...belongsTo(wallet, treasury)))
+      .where(and(...belongsTo(owner, treasury)))
       .orderBy(desc(chatThreads.updatedAt), desc(chatThreads.id))
       .limit(limit);
     return rows;
   }
 
   /**
-   * The thread with this id, created for the wallet when there is none. The client makes the id, so this is one insert
+   * The thread with this id, created for the owner when there is none. The client makes the id, so this is one insert
    * that does nothing on a conflict (two first messages at once share the thread), then a read that must find the
-   * wallet's own thread for this treasury: an id that is somebody else's, or another treasury's, is refused (null).
+   * owner's own thread for this treasury: an id that is somebody else's, or another treasury's, is refused (null).
    */
-  async ensureThread(wallet: string, treasury: Treasury, id: string): Promise<SavedThread | null> {
+  async ensureThread(owner: Owner, treasury: Treasury, id: string): Promise<SavedThread | null> {
     await this.db
       .insert(chatThreads)
-      .values({ id, wallet, address: treasury.address, network: treasury.network })
+      .values({ id, ...(owner.kind === "wallet" ? { wallet: owner.id } : { guestId: owner.id }), address: treasury.address, network: treasury.network })
       .onConflictDoNothing({ target: chatThreads.id });
-    return this.thread(wallet, treasury, id);
+    return this.thread(owner, treasury, id);
   }
 
-  /** The thread's newest messages, oldest first. Empty when the thread is not this wallet's. */
-  async messages(wallet: string, threadId: string, limit = MAX_LOADED_MESSAGES): Promise<SavedMessage[]> {
+  /** The thread's newest messages, oldest first. Empty when the thread is not this owner's. */
+  async messages(owner: Owner, threadId: string, limit = MAX_LOADED_MESSAGES): Promise<SavedMessage[]> {
     const rows = await this.db
       .select({ message: chatMessages })
       .from(chatMessages)
       .innerJoin(chatThreads, eq(chatMessages.threadId, chatThreads.id))
-      .where(and(eq(chatThreads.id, threadId), eq(chatThreads.wallet, wallet)))
+      .where(and(eq(chatThreads.id, threadId), ownedBy(owner)))
       // Newest first; an answer saved in the same instant as its question is newer ("thresh" sorts before "user").
       .orderBy(desc(chatMessages.createdAt), asc(chatMessages.role))
       .limit(limit);
@@ -97,22 +101,22 @@ export class ChatRepository {
   }
 
   /**
-   * Saves the user's message when a turn starts. Null when the thread is not this wallet's. `replacesQuestionId`: a regenerate
+   * Saves the user's message when a turn starts. Null when the thread is not this owner's. `replacesQuestionId`: a regenerate
    * (or the Retry of one) names the question whose answer it replaces; the database refuses an id that is not a message.
    */
-  async addUserMessage(wallet: string, threadId: string, text: string, replacesQuestionId: string | null = null): Promise<SavedMessage | null> {
-    if (!(await this.owns(wallet, threadId))) return null;
+  async addUserMessage(owner: Owner, threadId: string, text: string, replacesQuestionId: string | null = null): Promise<SavedMessage | null> {
+    if (!(await this.owns(owner, threadId))) return null;
     const [row] = await this.db.insert(chatMessages).values({ threadId, role: "user", text, replacesQuestionId }).returning();
-    await this.touch(wallet, threadId);
+    await this.touch(owner, threadId);
     return toMessage(row);
   }
 
   /**
    * Saves Thresh's message when a turn ends, linked to the user message it answers (replyTo). Null when the
-   * thread is not this wallet's, the question is not a user message of that thread, or it already has an answer.
+   * thread is not this owner's, the question is not a user message of that thread, or it already has an answer.
    */
-  async addAnswer(wallet: string, threadId: string, replyTo: string, answer: SavedAnswer): Promise<SavedMessage | null> {
-    if (!(await this.owns(wallet, threadId))) return null;
+  async addAnswer(owner: Owner, threadId: string, replyTo: string, answer: SavedAnswer): Promise<SavedMessage | null> {
+    if (!(await this.owns(owner, threadId))) return null;
     const [question] = await this.db
       .select({ id: chatMessages.id })
       .from(chatMessages)
@@ -135,18 +139,18 @@ export class ChatRepository {
       .onConflictDoNothing({ target: chatMessages.replyTo })
       .returning();
     if (!row) return null;
-    await this.touch(wallet, threadId);
+    await this.touch(owner, threadId);
     return toMessage(row);
   }
 
   /**
    * Retry, after the new try's question is saved: removes the earlier try of it (its failed answer goes with it,
    * by cascade). The guard is in the statement itself: a question that has a done answer by now is never removed,
-   * and only a user message of this wallet's thread can be. Returns whether something was removed. Run it last:
+   * and only a user message of this owner's thread can be. Returns whether something was removed. Run it last:
    * a failure before it leaves the earlier try beside the new one, never fewer turns.
    */
-  async removeEarlierTry(wallet: string, threadId: string, questionId: string): Promise<boolean> {
-    if (!(await this.owns(wallet, threadId))) return false;
+  async removeEarlierTry(owner: Owner, threadId: string, questionId: string): Promise<boolean> {
+    if (!(await this.owns(owner, threadId))) return false;
     const answer = alias(chatMessages, "answer");
     const removed = await this.db
       .delete(chatMessages)
@@ -164,13 +168,13 @@ export class ChatRepository {
 
   /**
    * Regenerate, after the new answer is saved: removes the question it replaces, with that question's previous answer (by
-   * cascade). The guard is in the statement itself: the wallet's own thread, a user message other than the new question,
+   * cascade). The guard is in the statement itself: the owner's own thread, a user message other than the new question,
    * a question whose previous answer is a done one, the one the new question's link names, and only while the new question
    * has a done answer. Returns whether
    * something was removed. A failure leaves both answers on screen after a reload, never none.
    */
-  async removeReplaced(wallet: string, threadId: string, oldQuestionId: string, newQuestionId: string): Promise<boolean> {
-    if (!(await this.owns(wallet, threadId))) return false;
+  async removeReplaced(owner: Owner, threadId: string, oldQuestionId: string, newQuestionId: string): Promise<boolean> {
+    if (!(await this.owns(owner, threadId))) return false;
     const previous = alias(chatMessages, "previous");
     const next = alias(chatMessages, "next");
     const question = alias(chatMessages, "question");
@@ -192,14 +196,26 @@ export class ChatRepository {
     return removed.length > 0;
   }
 
-  private async owns(wallet: string, threadId: string): Promise<boolean> {
-    const [row] = await this.db.select({ id: chatThreads.id }).from(chatThreads).where(and(eq(chatThreads.id, threadId), eq(chatThreads.wallet, wallet))).limit(1);
+  /**
+   * Login: the guest's threads become the wallet's. One statement. A thread is never a duplicate (a wallet has many per
+   * treasury), so every one moves; the guest then has none left.
+   */
+  async adoptGuest(guestId: string, wallet: string): Promise<void> {
+    await this.db.update(chatThreads).set({ wallet, guestId: null }).where(eq(chatThreads.guestId, guestId));
+  }
+
+  private async owns(owner: Owner, threadId: string): Promise<boolean> {
+    const [row] = await this.db.select({ id: chatThreads.id }).from(chatThreads).where(and(eq(chatThreads.id, threadId), ownedBy(owner))).limit(1);
     return row !== undefined;
   }
 
-  private async touch(wallet: string, threadId: string): Promise<void> {
-    await this.db.update(chatThreads).set({ updatedAt: sql`now()` }).where(and(eq(chatThreads.id, threadId), eq(chatThreads.wallet, wallet)));
+  private async touch(owner: Owner, threadId: string): Promise<void> {
+    await this.db.update(chatThreads).set({ updatedAt: sql`now()` }).where(and(eq(chatThreads.id, threadId), ownedBy(owner)));
   }
+}
+
+function toThread(row: typeof chatThreads.$inferSelect): SavedThread {
+  return { id: row.id, wallet: row.wallet, address: row.address, network: row.network, createdAt: row.createdAt, updatedAt: row.updatedAt };
 }
 
 function toMessage(row: typeof chatMessages.$inferSelect): SavedMessage {

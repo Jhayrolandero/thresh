@@ -2,15 +2,20 @@ import { randomBytes } from "node:crypto";
 
 import { z } from "zod";
 
+import { ChatRepository } from "@/features/agent/data/chat-repository";
 import { recordAfterResponse } from "@/features/ops/application/server-activity";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
+import { WatcherRepository } from "@/features/treasury/data/db/watcher-repository";
 
+import { carryGuestOver } from "../application/guest-carry-over";
 import { finishLogin, startLogin, type LoginDeps } from "../application/wallet-login";
 import { readSessionSecret } from "../data/auth-env";
+import { guestCookieHeader, guestCookieSecure, openGuest } from "../data/guest-token";
 import { LoginNonceRepository } from "../data/login-nonce-repository";
 import { sealSession } from "../data/session-token";
 import { verifyWalletSignature } from "../data/wallet-signature";
 import { LOGIN_NONCE_COOKIE, LOGIN_NONCE_TTL_MS, SESSION_COOKIE, SESSION_TTL_SECONDS } from "../domain/login";
+import { GUEST_COOKIE } from "../domain/owner";
 
 const NOT_SET_UP = "Wallet login isn't set up on this server.";
 const FAILED = "Couldn't log you in. Try again in a moment.";
@@ -30,6 +35,8 @@ export type AuthRouteDeps = {
   secret: () => string | null;
   /** Called with the wallet after a good signature (the ops feature counts the login). Must not throw. */
   onLogin?: (wallet: string) => void;
+  /** Moves the guest's watched treasuries and chats to the wallet; true when all moved. Must not throw. */
+  carryOver?: (guestId: string, wallet: string) => Promise<boolean>;
 };
 
 const serverDeps: AuthRouteDeps = {
@@ -41,6 +48,10 @@ const serverDeps: AuthRouteDeps = {
   }),
   secret: readSessionSecret,
   onLogin: (wallet) => recordAfterResponse({ action: "login", wallet }),
+  carryOver: (guestId, wallet) => {
+    const db = createServerDb();
+    return carryGuestOver({ watchers: new WatcherRepository(db), chats: new ChatRepository(db) }, guestId, wallet);
+  },
 };
 
 /** The domain the message names: the host the page talks to (no scheme). */
@@ -104,7 +115,7 @@ export function createAuthHandlers(deps: AuthRouteDeps) {
 
     /**
      * POST /api/auth/verify: checks the signature and sets the session cookie (httpOnly, Secure,
-     * SameSite=Lax, 7 days). Refused unless it comes from this site, as JSON, with the nonce this
+     * SameSite=Lax, 7 days), and moves the guest's treasuries and chats to the wallet. Refused unless it comes from this site, as JSON, with the nonce this
      * browser was given: so another site can't log a visitor in as someone else.
      */
     async handleVerify(request: Request): Promise<Response> {
@@ -127,7 +138,12 @@ export function createAuthHandlers(deps: AuthRouteDeps) {
         if (!outcome.ok) return json({ error: outcome.error }, 401, [clearNonce]);
         const { session } = outcome;
         deps.onLogin?.(session.wallet);
-        return json({ wallet: session.wallet, walletName: session.walletName }, 200, [sessionCookie(sealSession(session, secret), SESSION_TTL_SECONDS), clearNonce]);
+        const cookies = [sessionCookie(sealSession(session, secret), SESSION_TTL_SECONDS), clearNonce];
+        // What this browser's guest watched and chatted becomes the wallet's. The guest cookie is cleared only once it all moved
+        // (the guest then has nothing left); if it did not, the cookie stays and the next login finishes the move.
+        const guest = openGuest(cookieOf(request, GUEST_COOKIE), secret);
+        if (guest && deps.carryOver && (await deps.carryOver(guest, session.wallet))) cookies.push(guestCookieHeader(GUEST_COOKIE, "", guestCookieSecure(), 0));
+        return json({ wallet: session.wallet, walletName: session.walletName }, 200, cookies);
       } catch {
         return json({ error: FAILED }, 500, [clearNonce]);
       }

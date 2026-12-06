@@ -1,8 +1,9 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 
 import { MODEL_ROLES } from "@/features/agent/domain/model-role";
 import { MESSAGE_ROLES, MESSAGE_STATUSES } from "@/features/agent/domain/side-chat";
+import { OWNER_KINDS } from "@/features/auth/domain/owner";
 import { ACTIVITY_ACTIONS } from "@/features/ops/domain/activity";
 import { RULE_AUTHORS } from "@/features/rules/domain/rule";
 import type { AnswerJob } from "@/features/telegram/domain/answer-job";
@@ -28,6 +29,24 @@ export const treasuries = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [unique("treasuries_address_network_unique").on(t.address, t.network)],
+);
+
+/**
+ * Who watches a treasury: a wallet, or a guest (a random id in a signed cookie). The treasury row stays shared (rules, alerts,
+ * votes and the Telegram link stay on it); this table only says whose sidebar lists it. Goes with its treasury.
+ */
+export const treasuryWatchers = pgTable(
+  "treasury_watchers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    treasuryId: uuid("treasury_id")
+      .notNull()
+      .references(() => treasuries.id, { onDelete: "cascade" }),
+    ownerKind: text("owner_kind", { enum: OWNER_KINDS }).notNull(),
+    ownerId: text("owner_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("treasury_watchers_owner_unique").on(t.treasuryId, t.ownerKind, t.ownerId), index("treasury_watchers_owner_idx").on(t.ownerKind, t.ownerId)],
 );
 
 /** A rule in the member's own words and the check it was compiled into (versioned JSON, see rules/domain/check.ts). */
@@ -368,7 +387,7 @@ export const activityEvents = pgTable(
 );
 
 /**
- * A side-chat thread: one conversation of a wallet about a treasury (address and network). A wallet has many per
+ * A side-chat thread: one conversation of a wallet (or a guest) about a treasury (address and network). A wallet has many per
  * treasury; the client makes the id, so the first message and the + button create a thread with one insert that
  * does nothing on a conflict (two sends at once end up in one thread). The title is the first user message.
  */
@@ -376,13 +395,21 @@ export const chatThreads = pgTable(
   "chat_threads",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    wallet: text("wallet").notNull(),
+    /** The logged-in wallet that owns the thread; null for a guest's thread (then guest_id is set). */
+    wallet: text("wallet"),
+    /** The guest that owns the thread (the id in their signed cookie); a secret: never returned to the page. Null for a wallet's thread. */
+    guestId: text("guest_id"),
     address: text("address").notNull(),
     network: networkEnum("network").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("chat_threads_wallet_treasury_idx").on(t.wallet, t.address, t.network, t.updatedAt)],
+  (t) => [
+    index("chat_threads_wallet_treasury_idx").on(t.wallet, t.address, t.network, t.updatedAt),
+    index("chat_threads_guest_treasury_idx").on(t.guestId, t.address, t.network, t.updatedAt),
+    // Exactly one owner.
+    check("chat_threads_one_owner", sql`(${t.wallet} is not null) <> (${t.guestId} is not null)`),
+  ],
 );
 
 /**

@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { watchHref } from "@/features/agent/domain/onboarding";
-import { checkEditRights, readServerSession, resolveWatchOwner } from "@/features/auth/application/server-auth";
+import { checkEditRights, ensureServerOwner, readServerSession, resolveWatchOwner } from "@/features/auth/application/server-auth";
 import { recordAfterResponse } from "@/features/ops/application/server-activity";
 import { MAX_DETAIL } from "@/features/ops/domain/activity";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
@@ -13,7 +13,7 @@ import { WATCHABLE_KINDS } from "@/features/treasury/domain/watched-treasury";
 
 import type { CompileResult } from "../application/compile-rule";
 import { RuleInputError, addRule, deleteRule, setRuleEnabled, startWatching } from "../application/manage-rules";
-import { compileRuleFor, ruleGuardDeps, ruleRepositories } from "../application/server-rules";
+import { compileRuleFor, recordWatcher, ruleGuardDeps, ruleRepositories } from "../application/server-rules";
 import { RULE_AUTHORS } from "../domain/rule";
 
 export type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -38,7 +38,7 @@ function refreshPages() {
 
 /**
  * "Watch this treasury" / "Start watching with N rules": save the treasury and the ticked rules, then
- * go to its page. Watching is open to anyone (user, 2026-12-05); adding rules is a change, so rules
+ * go to its page. Watching is open to anyone (user, 2026-12-05) and is recorded for the visitor (wallet, or guest; user, 2026-12-06); adding rules is a change, so rules
  * need a member wallet. The page's kind and multisig are only a claim: the server saves the treasury
  * as a Squads vault only when that link holds on chain (resolveWatchOwner).
  */
@@ -55,7 +55,11 @@ export async function startWatchingAction(input: unknown): Promise<ActionResult<
   }
   let added: Awaited<ReturnType<typeof startWatching>>["added"];
   try {
-    ({ added } = await startWatching(ruleGuardDeps(), { ...parsed.data, ...owner }));
+    const started = await startWatching(ruleGuardDeps(), { ...parsed.data, ...owner });
+    added = started.added;
+    // The treasury row is shared; who watches it is the visitor's own row (a guest gets their cookie here, the first time).
+    const watcher = await ensureServerOwner();
+    if (watcher) await recordWatcher(started.treasury.id, watcher);
   } catch (error) {
     return failure(error, SAVE_FAILED);
   }

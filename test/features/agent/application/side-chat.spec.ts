@@ -5,12 +5,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { createSideChat, RegenerateRefusedError, ThreadRefusedError } from "@/features/agent/application/side-chat";
 import { ChatRepository } from "@/features/agent/data/chat-repository";
+import { walletOwner } from "@/features/auth/domain/owner";
 import * as schema from "@/features/treasury/data/db/schema";
 import { chatMessages, chatThreads } from "@/features/treasury/data/db/schema";
 
 const HOOK_TIMEOUT_MS = 30_000;
-const ALICE = "EtY4VmhXo66kgqJm9fRtEca1aPxGgiTpCjP2CY4ciz8F";
-const BOB = "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2";
+const ALICE = walletOwner("EtY4VmhXo66kgqJm9fRtEca1aPxGgiTpCjP2CY4ciz8F");
+const BOB = walletOwner("GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2");
 const VAULT = { address: "F2iVtu542e6BxB2eu224d2jyQ3CCG9zTZvkzMokfDdeW", network: "mainnet" as const };
 const T1 = "11111111-1111-4111-8111-111111111111";
 const T2 = "22222222-2222-4222-8222-222222222222";
@@ -32,7 +33,7 @@ describe("side chat save and load (in-process Postgres)", () => {
   }, HOOK_TIMEOUT_MS);
 
   it("a turn is saved in two steps: the question when it starts, the answer when it ends", async () => {
-    const started = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "what does it hold?", browserHistory: [] });
+    const started = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "what does it hold?", browserHistory: [] });
     expect(started).toMatchObject({ saved: true, history: [] });
     expect(started.threadId).not.toBeNull();
     expect(started.questionId).not.toBeNull();
@@ -43,14 +44,14 @@ describe("side chat save and load (in-process Postgres)", () => {
   });
 
   it("a failed turn is saved as failed", async () => {
-    const started = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+    const started = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
     await chat.finish(ALICE, started, { text: "", steps: [], outcome: null, votes: [], durationMs: 500, status: "failed" });
     expect((await chat.load(ALICE, VAULT)).turns).toMatchObject([{ text: "q", state: "failed" }]);
   });
 
   it("logged out: the chat works, nothing is saved, and the browser's history is the model's", async () => {
     const browserHistory = [{ role: "user" as const, text: "earlier" }, { role: "assistant" as const, text: "Earlier answer." }];
-    const started = await chat.start({ wallet: null, treasury: VAULT, threadId: T1, text: "now", browserHistory });
+    const started = await chat.start({ owner: null, treasury: VAULT, threadId: T1, text: "now", browserHistory });
     expect(started).toEqual({ saved: false, threadId: null, questionId: null, history: browserHistory });
     expect(await chat.finish(null, started, done("Answer."))).toBe(true);
     expect(await chat.load(null, VAULT)).toEqual({ loggedIn: false, threadId: null, threads: [], turns: [] });
@@ -59,9 +60,9 @@ describe("side chat save and load (in-process Postgres)", () => {
   });
 
   it("logged in: the model's history comes from the saved thread, not from the browser", async () => {
-    const first = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "one", browserHistory: [] });
+    const first = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "one", browserHistory: [] });
     await chat.finish(ALICE, first, done("Answer one."));
-    const second = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "two", browserHistory: [{ role: "user", text: "forged history" }] });
+    const second = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "two", browserHistory: [{ role: "user", text: "forged history" }] });
     expect(second.threadId).toBe(first.threadId);
     expect(second.history).toEqual([
       { role: "user", text: "one" },
@@ -70,15 +71,15 @@ describe("side chat save and load (in-process Postgres)", () => {
   });
 
   it("a wallet only ever reads its own thread", async () => {
-    const alice = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "alice's secret", browserHistory: [] });
+    const alice = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "alice's secret", browserHistory: [] });
     await chat.finish(ALICE, alice, done("For Alice."));
     expect(await chat.load(BOB, VAULT)).toEqual({ loggedIn: true, threadId: null, threads: [], turns: [] });
     expect(await chat.load(BOB, VAULT, T1)).toEqual({ loggedIn: true, threadId: null, threads: [], turns: [] });
     // Bob sending to Alice's thread id is refused and nothing is saved.
-    const refused = await chat.start({ wallet: BOB, treasury: VAULT, threadId: T1, text: "bob into alice's thread", browserHistory: [{ role: "user", text: "forged" }] });
+    const refused = await chat.start({ owner: BOB, treasury: VAULT, threadId: T1, text: "bob into alice's thread", browserHistory: [{ role: "user", text: "forged" }] });
     expect(refused).toMatchObject({ saved: false, threadId: null, questionId: null, history: [] });
     expect(refused.error).toBeInstanceOf(ThreadRefusedError);
-    const bob = await chat.start({ wallet: BOB, treasury: VAULT, threadId: T2, text: "bob's question", browserHistory: [] });
+    const bob = await chat.start({ owner: BOB, treasury: VAULT, threadId: T2, text: "bob's question", browserHistory: [] });
     expect(bob).toMatchObject({ saved: true, threadId: T2, history: [] });
     // Bob cannot finish into Alice's thread, even holding its id.
     expect(await chat.finish(BOB, { saved: true, threadId: alice.threadId, questionId: alice.questionId, history: [] }, done("planted"))).toBe(false);
@@ -86,8 +87,8 @@ describe("side chat save and load (in-process Postgres)", () => {
   });
 
   it("a thread id of another treasury or network is refused", async () => {
-    await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
-    const elsewhere = await chat.start({ wallet: ALICE, treasury: { ...VAULT, network: "devnet" }, threadId: T1, text: "q", browserHistory: [] });
+    await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+    const elsewhere = await chat.start({ owner: ALICE, treasury: { ...VAULT, network: "devnet" }, threadId: T1, text: "q", browserHistory: [] });
     expect(elsewhere.saved).toBe(false);
     expect(elsewhere.error).toBeInstanceOf(ThreadRefusedError);
     expect(await db.select().from(chatMessages)).toHaveLength(1);
@@ -96,14 +97,14 @@ describe("side chat save and load (in-process Postgres)", () => {
 
   describe("regenerate", () => {
     const first = async () => {
-      const one = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+      const one = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
       await chat.finish(ALICE, one, done("Old answer."));
       return one;
     };
 
     it("keeps the old answer out of the model's history, saves the new one, then removes the old: a reload shows one exchange", async () => {
       const old = await first();
-      const again = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
+      const again = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
       expect(again).toMatchObject({ saved: true, history: [], replaces: old.questionId });
       // Until the new answer is saved the old exchange is still saved, but a reload shows what the screen shows: the new turn only.
       expect(await db.select().from(chatMessages)).toHaveLength(3);
@@ -113,11 +114,11 @@ describe("side chat save and load (in-process Postgres)", () => {
     });
 
     it("earlier turns stay in the history; only the regenerated exchange is left out", async () => {
-      const a1 = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "one", browserHistory: [] });
+      const a1 = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "one", browserHistory: [] });
       await chat.finish(ALICE, a1, done("Answer one."));
-      const a2 = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "two", browserHistory: [] });
+      const a2 = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "two", browserHistory: [] });
       await chat.finish(ALICE, a2, done("Answer two."));
-      const again = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "two", regenerate: a2.questionId!, browserHistory: [] });
+      const again = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "two", regenerate: a2.questionId!, browserHistory: [] });
       expect(again.history).toEqual([{ role: "user", text: "one" }, { role: "assistant", text: "Answer one." }]);
     });
 
@@ -125,7 +126,7 @@ describe("side chat save and load (in-process Postgres)", () => {
 
     it("a failed new answer keeps the old one saved (nothing is removed); the screen and a reload show the failed turn with Retry", async () => {
       const old = await first();
-      const again = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
+      const again = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
       await chat.finish(ALICE, again, failedAnswer);
       expect((await chat.load(ALICE, VAULT)).turns.map((t) => [t.answer, t.state])).toEqual([["", "failed"]]);
       expect((await db.select().from(chatMessages)).map((m) => m.text).sort()).toEqual(["", "Old answer.", "q", "q"]);
@@ -133,9 +134,9 @@ describe("side chat save and load (in-process Postgres)", () => {
 
     it("a Retry of a failed regenerate keeps the link: the old answer stays out of the history, and goes once the retry is answered", async () => {
       const old = await first();
-      const failed = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
+      const failed = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
       await chat.finish(ALICE, failed, failedAnswer);
-      const retried = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
+      const retried = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
       expect(retried).toMatchObject({ saved: true, history: [], replaces: old.questionId });
       // The failed try went with the retry (removeEarlierTry); the original answer is still saved but not shown.
       expect((await chat.load(ALICE, VAULT)).turns.map((t) => [t.id, t.state])).toEqual([[retried.questionId, "interrupted"]]);
@@ -146,11 +147,11 @@ describe("side chat save and load (in-process Postgres)", () => {
 
     it("the link persists with the question: it is not held in memory between the failed try and its Retry", async () => {
       const old = await first();
-      const failed = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
+      const failed = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
       await chat.finish(ALICE, failed, failedAnswer);
       // A fresh application object over the same database, as after a restart or on another server.
       const elsewhere = createSideChat(new ChatRepository(db));
-      const retried = await elsewhere.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
+      const retried = await elsewhere.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
       expect(retried.replaces).toBe(old.questionId);
       expect(retried.history).toEqual([]);
     });
@@ -163,7 +164,7 @@ describe("side chat save and load (in-process Postgres)", () => {
         },
       });
       const sideChat = createSideChat(flaky);
-      const again = await sideChat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
+      const again = await sideChat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
       const reported: unknown[] = [];
       expect(await sideChat.finish(ALICE, again, done("New answer."), (error) => reported.push(error))).toBe(true);
       expect(reported).toHaveLength(1);
@@ -174,14 +175,14 @@ describe("side chat save and load (in-process Postgres)", () => {
 
     it("is refused for a question that is not the newest done turn, or whose text differs; nothing is saved", async () => {
       const old = await first();
-      const newer = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "second", browserHistory: [] });
+      const newer = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "second", browserHistory: [] });
       await chat.finish(ALICE, newer, done("Second answer."));
       for (const attempt of [
         { text: "q", regenerate: old.questionId! },
         { text: "other words", regenerate: newer.questionId! },
         { text: "second", regenerate: "00000000-0000-4000-8000-000000000000" },
       ]) {
-        const refused = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, browserHistory: [], ...attempt });
+        const refused = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, browserHistory: [], ...attempt });
         expect(refused.saved).toBe(false);
         expect(refused.error).toBeInstanceOf(RegenerateRefusedError);
       }
@@ -189,15 +190,15 @@ describe("side chat save and load (in-process Postgres)", () => {
     });
 
     it("is refused for a question whose answer failed (that is Retry's job)", async () => {
-      const lost = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+      const lost = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
       await chat.finish(ALICE, lost, { text: "", steps: [], outcome: null, votes: [], durationMs: 10, status: "failed" });
-      const refused = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: lost.questionId!, browserHistory: [] });
+      const refused = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", regenerate: lost.questionId!, browserHistory: [] });
       expect(refused.error).toBeInstanceOf(RegenerateRefusedError);
     });
 
     it("another wallet cannot regenerate in somebody else's thread", async () => {
       const old = await first();
-      const refused = await chat.start({ wallet: BOB, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
+      const refused = await chat.start({ owner: BOB, treasury: VAULT, threadId: T1, text: "q", regenerate: old.questionId!, browserHistory: [] });
       expect(refused.error).toBeInstanceOf(ThreadRefusedError);
       expect((await chat.load(ALICE, VAULT)).turns.map((t) => t.answer)).toEqual(["Old answer."]);
     });
@@ -219,7 +220,7 @@ describe("side chat save and load (in-process Postgres)", () => {
 
     it("once the chat has a message the next + makes a new one, and the first message gives the title", async () => {
       await chat.openNew(ALICE, VAULT, T1);
-      const first = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "What if SOL drops 30%?", browserHistory: [] });
+      const first = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "What if SOL drops 30%?", browserHistory: [] });
       await chat.finish(ALICE, first, done("A lot."));
       expect(await chat.openNew(ALICE, VAULT, T2)).toBe(T2);
       expect((await chat.load(ALICE, VAULT)).threads.map((t) => [t.id, t.title])).toEqual([[T2, "New chat"], [T1, "What if SOL drops 30%?"]]);
@@ -236,9 +237,9 @@ describe("side chat save and load (in-process Postgres)", () => {
 
   describe("many threads for one wallet and treasury", () => {
     it("each client-made id is its own thread, listed last used first with the first question as the title", async () => {
-      const one = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "Who is 9xQe...2Lm?", browserHistory: [] });
+      const one = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "Who is 9xQe...2Lm?", browserHistory: [] });
       await chat.finish(ALICE, one, done("A new address."));
-      const two = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T2, text: "What if SOL drops 30%?", browserHistory: [] });
+      const two = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T2, text: "What if SOL drops 30%?", browserHistory: [] });
       await chat.finish(ALICE, two, done("You'd lose a lot."));
       expect(one.threadId).not.toBe(two.threadId);
       const view = await chat.load(ALICE, VAULT);
@@ -252,23 +253,23 @@ describe("side chat save and load (in-process Postgres)", () => {
     });
 
     it("writing to an older thread makes it the last used", async () => {
-      await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "first", browserHistory: [] });
-      await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T2, text: "second", browserHistory: [] });
-      await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "first again", browserHistory: [] });
+      await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "first", browserHistory: [] });
+      await chat.start({ owner: ALICE, treasury: VAULT, threadId: T2, text: "second", browserHistory: [] });
+      await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "first again", browserHistory: [] });
       expect((await chat.load(ALICE, VAULT)).threads.map((t) => t.id)).toEqual([T1, T2]);
     });
 
     it("a thread's history is its own: another thread's questions never reach the model", async () => {
-      const one = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "in thread one", browserHistory: [] });
+      const one = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "in thread one", browserHistory: [] });
       await chat.finish(ALICE, one, done("Answer one."));
-      const two = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T2, text: "in thread two", browserHistory: [] });
+      const two = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T2, text: "in thread two", browserHistory: [] });
       expect(two.history).toEqual([]);
     });
 
     it("an id for a thread that does not exist yet creates it, and the same id again finds it (the client-id conflict)", async () => {
       const [a, b] = await Promise.all([
-        chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "one", browserHistory: [] }),
-        chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "two", browserHistory: [] }),
+        chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "one", browserHistory: [] }),
+        chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "two", browserHistory: [] }),
       ]);
       expect(a.saved && b.saved).toBe(true);
       expect(await db.select().from(chatThreads)).toHaveLength(1);
@@ -276,23 +277,23 @@ describe("side chat save and load (in-process Postgres)", () => {
   });
 
   it("each network of a treasury has its own threads", async () => {
-    await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "mainnet question", browserHistory: [] });
+    await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "mainnet question", browserHistory: [] });
     expect(await chat.load(ALICE, { ...VAULT, network: "devnet" })).toMatchObject({ threadId: null, threads: [], turns: [] });
   });
 
   it("Retry replaces an interrupted or failed question instead of keeping it twice", async () => {
-    const lost = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
-    const retried = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
+    const lost = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+    const retried = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
     expect(retried.threadId).toBe(lost.threadId);
     expect(retried.history).toEqual([]);
     await chat.finish(ALICE, retried, { text: "", steps: [], outcome: null, votes: [], durationMs: 10, status: "failed" });
-    const again = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
+    const again = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
     await chat.finish(ALICE, again, done("Now it works."));
     expect((await chat.load(ALICE, VAULT)).turns).toMatchObject([{ text: "q", answer: "Now it works.", state: "done" }]);
   });
 
   it("Retry saves the new question first and removes the earlier try only after: a failure in between loses nothing", async () => {
-    const lost = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+    const lost = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
     await chat.finish(ALICE, lost, { text: "", steps: [], outcome: null, votes: [], durationMs: 10, status: "failed" });
     const calls: string[] = [];
     const spy = Object.create(new ChatRepository(db)) as ChatRepository;
@@ -303,21 +304,21 @@ describe("side chat save and load (in-process Postgres)", () => {
         return original.apply(spy, args);
       };
     }
-    const retried = await createSideChat(spy).start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
+    const retried = await createSideChat(spy).start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
     expect(calls).toEqual(["addUserMessage", "removeEarlierTry"]);
     expect(retried).toMatchObject({ saved: true });
     expect((await chat.load(ALICE, VAULT)).turns.map((t) => [t.id, t.state])).toEqual([[retried.questionId, "interrupted"]]);
   });
 
   it("Retry when removing the earlier try fails: the new turn is saved and runs, the earlier one stays beside it", async () => {
-    const lost = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+    const lost = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
     const down = new Error("connection refused");
     const flaky = Object.assign(Object.create(new ChatRepository(db)) as ChatRepository, {
       removeEarlierTry: () => {
         throw down;
       },
     });
-    const retried = await createSideChat(flaky).start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
+    const retried = await createSideChat(flaky).start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
     expect(retried).toMatchObject({ saved: true, retryError: down });
     expect(retried.error).toBeUndefined();
     // Nothing was lost: both questions are there, and the earlier one is not in the model's history.
@@ -326,23 +327,23 @@ describe("side chat save and load (in-process Postgres)", () => {
   });
 
   it("Retry when saving the new question fails: the earlier try is still there", async () => {
-    const lost = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+    const lost = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
     await chat.finish(ALICE, lost, { text: "", steps: [], outcome: null, votes: [], durationMs: 10, status: "failed" });
     const flaky = Object.assign(Object.create(new ChatRepository(db)) as ChatRepository, {
       addUserMessage: () => {
         throw new Error("connection refused");
       },
     });
-    const retried = await createSideChat(flaky).start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
+    const retried = await createSideChat(flaky).start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
     expect(retried.saved).toBe(false);
     expect((await chat.load(ALICE, VAULT)).turns).toMatchObject([{ id: lost.questionId, state: "failed" }]);
   });
 
   it("Retry never removes a turn that was answered well in the meantime", async () => {
-    const first = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+    const first = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
     // The page asked to retry a turn it saw as failed, but the first run finished and was saved as done.
     await chat.finish(ALICE, first, done("It worked after all."));
-    const retried = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
+    const retried = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", retry: true, browserHistory: [] });
     expect(retried.history).toEqual([
       { role: "user", text: "q" },
       { role: "assistant", text: "It worked after all." },
@@ -351,15 +352,15 @@ describe("side chat save and load (in-process Postgres)", () => {
   });
 
   it("asking the same thing again without Retry keeps both", async () => {
-    const one = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+    const one = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
     await chat.finish(ALICE, one, done("A."));
-    await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+    await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
     expect((await chat.load(ALICE, VAULT)).turns).toHaveLength(2);
   });
 
   it("turns that run at once each keep their own answer", async () => {
-    const a = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "question A", browserHistory: [] });
-    const b = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "question B", browserHistory: [] });
+    const a = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "question A", browserHistory: [] });
+    const b = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "question B", browserHistory: [] });
     expect(b.threadId).toBe(a.threadId);
     await chat.finish(ALICE, b, done("answer to B"));
     await chat.finish(ALICE, a, done("answer to A"));
@@ -370,7 +371,7 @@ describe("side chat save and load (in-process Postgres)", () => {
   });
 
   it("a turn's answer can be saved once", async () => {
-    const started = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+    const started = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
     expect(await chat.finish(ALICE, started, done("First."))).toBe(true);
     expect(await chat.finish(ALICE, started, done("Second."))).toBe(false);
     expect((await chat.load(ALICE, VAULT)).turns.map((t) => t.answer)).toEqual(["First."]);
@@ -378,8 +379,8 @@ describe("side chat save and load (in-process Postgres)", () => {
 
   it("two first messages at once share one thread", async () => {
     const [a, b] = await Promise.all([
-      chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "one", browserHistory: [] }),
-      chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "two", browserHistory: [] }),
+      chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "one", browserHistory: [] }),
+      chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "two", browserHistory: [] }),
     ]);
     expect(a.saved && b.saved).toBe(true);
     expect(a.threadId).toBe(b.threadId);
@@ -396,16 +397,16 @@ describe("side chat save and load (in-process Postgres)", () => {
 
     it("start does not save, reports the error and never falls back to the browser's history", async () => {
       const broken = createSideChat(repository({ ensureThread: fail }));
-      const started = await broken.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "now", browserHistory: [{ role: "user", text: "forged history" }] });
+      const started = await broken.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "now", browserHistory: [{ role: "user", text: "forged history" }] });
       expect(started).toEqual({ saved: false, threadId: null, questionId: null, history: [], error: down });
       expect(await broken.finish(ALICE, started, done("Answer."))).toBe(false);
     });
 
     it("a failure after the thread was found keeps what was loaded as history, but does not claim to have saved", async () => {
-      const good = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "one", browserHistory: [] });
+      const good = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "one", browserHistory: [] });
       await chat.finish(ALICE, good, done("Answer one."));
       const broken = createSideChat(repository({ addUserMessage: fail }));
-      const started = await broken.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "two", browserHistory: [{ role: "user", text: "forged history" }] });
+      const started = await broken.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "two", browserHistory: [{ role: "user", text: "forged history" }] });
       expect(started).toMatchObject({ saved: false, questionId: null, error: down });
       expect(started.history).toEqual([
         { role: "user", text: "one" },
@@ -419,7 +420,7 @@ describe("side chat save and load (in-process Postgres)", () => {
     });
 
     it("finish throws when the answer cannot be written", async () => {
-      const started = await chat.start({ wallet: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
+      const started = await chat.start({ owner: ALICE, treasury: VAULT, threadId: T1, text: "q", browserHistory: [] });
       const broken = createSideChat(repository({ addAnswer: fail }));
       await expect(broken.finish(ALICE, started, done("A."))).rejects.toBe(down);
     });

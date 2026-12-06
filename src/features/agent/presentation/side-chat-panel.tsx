@@ -133,7 +133,7 @@ function DrawerBody({ address, network, page, wallet, open }: { address: string;
   useEffect(() => {
     const controller = new AbortController();
     readChats(address, network, undefined, controller.signal)
-      .catch((): Loaded => ({ loggedIn: wallet !== null, threadId: null, threads: [], turns: [], saveFailed: wallet !== null }))
+      .catch((): Loaded => ({ loggedIn: wallet !== null, threadId: null, threads: [], turns: [], saveFailed: true }))
       .then((view) => {
         if (!controller.signal.aborted) setLoaded({ key, threads: view.threads, conversation: conversationOf(view), saveFailed: view.saveFailed === true });
       });
@@ -184,17 +184,13 @@ function DrawerBody({ address, network, page, wallet, open }: { address: string;
     );
   };
   /**
-   * "+": logged in, the new chat is created on the server now (it shows in the history as "New chat"), or the empty one the wallet
+   * "+": the new chat is created on the server now (it shows in the history as "New chat"), or the empty one the visitor
    * already has is opened; `preferId` is the open conversation's own id when it is empty, so it becomes that chat and nothing is
-   * replaced. Logged out nothing can be saved, so the new chat is only local. If the server cannot be reached the chat is local until its first message.
+   * replaced. A guest who has not chatted yet has no cookie, so the server only hands the id back: the chat is saved with its first message.
+   * If the server cannot be reached the chat is local until its first message.
    */
   const startNew = (preferId?: string) => {
     const id = preferId ?? crypto.randomUUID();
-    if (wallet === null) {
-      reads.cancel();
-      update({ conversation: { id, turns: [] } });
-      return;
-    }
     const controller = reads.begin();
     createChat(address, network, id, controller.signal).then(
       (threadId) => {
@@ -260,7 +256,7 @@ async function readChats(address: string, network: SolanaNetwork, thread: string
   return (await response.json()) as Loaded;
 }
 
-/** "Log in to keep this chat": the chat works logged out, nothing is saved. */
+/** "Log in to keep your chats on every device": a guest's chats are saved in this browser, and move to the wallet at login. */
 function LoginLine() {
   const login = useWalletLogin();
   return (
@@ -352,8 +348,8 @@ function SideChatConversation({
     settledRef.current = onSettled;
   });
   useEffect(() => {
-    if (wallet !== null && (phase === "done" || phase === "error") && chat.turns.length > savedCount) settledRef.current();
-  }, [phase, wallet, chat.turns.length, savedCount]);
+    if ((phase === "done" || phase === "error") && chat.turns.length > savedCount) settledRef.current();
+  }, [phase, chat.turns.length, savedCount]);
 
   // Keeps the newest words in view while the answer streams in, but only for a reader who is at the bottom.
   useEffect(() => {
@@ -398,32 +394,18 @@ function SideChatConversation({
         <AgentAvatar size={30} className="rounded-[7px]" />
         <div className="flex min-w-0 flex-col gap-px">
           <span className="font-bold">{AGENT_NAME}</span>
-          {wallet !== null ? (
-            <button type="button" onClick={toggleListing} aria-expanded={listing} className="flex min-w-0 cursor-pointer items-center gap-1 self-start text-xs text-dim outline-none hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring">
-              <span className="truncate">{title}</span>
-              <ChevronDownIcon className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          ) : (
-            <span className="truncate text-xs text-dim">{title}</span>
-          )}
+          <button type="button" onClick={toggleListing} aria-expanded={listing} className="flex min-w-0 cursor-pointer items-center gap-1 self-start text-xs text-dim outline-none hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring">
+            <span className="truncate">{title}</span>
+            <ChevronDownIcon className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          </button>
         </div>
         <div className="ml-auto flex items-center gap-0.5">
-          {wallet !== null && (
-            <>
-              <button
-                type="button"
-                onClick={startNew}
-                aria-label="New chat"
-                title="New chat"
-                className={ICON_BUTTON}
-              >
-                <PlusIcon className="size-4" strokeWidth={1.75} />
-              </button>
-              <button type="button" onClick={toggleListing} aria-label="Chat history" title="Chat history" aria-pressed={listing} className={cn(ICON_BUTTON, listing && "bg-raise text-foreground")}>
-                <HistoryIcon className="size-4" strokeWidth={1.75} />
-              </button>
-            </>
-          )}
+          <button type="button" onClick={startNew} aria-label="New chat" title="New chat" className={ICON_BUTTON}>
+            <PlusIcon className="size-4" strokeWidth={1.75} />
+          </button>
+          <button type="button" onClick={toggleListing} aria-label="Chat history" title="Chat history" aria-pressed={listing} className={cn(ICON_BUTTON, listing && "bg-raise text-foreground")}>
+            <HistoryIcon className="size-4" strokeWidth={1.75} />
+          </button>
           <button type="button" onClick={() => state?.setWide(!state.wide)} aria-label={state?.wide ? "Make it narrower" : "Make it wider"} title={state?.wide ? "Narrower" : "Wider"} className={ICON_BUTTON}>
             {state?.wide ? <Minimize2Icon className="size-4" strokeWidth={1.75} /> : <Maximize2Icon className="size-4" strokeWidth={1.75} />}
           </button>

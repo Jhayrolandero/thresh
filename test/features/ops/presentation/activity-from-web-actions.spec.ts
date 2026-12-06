@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   checkEditRights: vi.fn(),
   readServerSession: vi.fn(),
+  ensureServerOwner: vi.fn(),
+  recordWatcher: vi.fn(),
   resolveWatchOwner: vi.fn(),
   recordAfterResponse: vi.fn(),
   startWatching: vi.fn(),
@@ -19,6 +21,7 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/features/auth/application/server-auth", () => ({
   checkEditRights: mocks.checkEditRights,
   readServerSession: mocks.readServerSession,
+  ensureServerOwner: mocks.ensureServerOwner,
   resolveWatchOwner: mocks.resolveWatchOwner,
 }));
 vi.mock("@/features/ops/application/server-activity", () => ({ recordAfterResponse: mocks.recordAfterResponse }));
@@ -29,7 +32,7 @@ vi.mock("@/features/rules/application/manage-rules", async (importOriginal) => (
   setRuleEnabled: mocks.setRuleEnabled,
   deleteRule: mocks.deleteRule,
 }));
-vi.mock("@/features/rules/application/server-rules", () => ({ compileRuleFor: vi.fn(), ruleRepositories: () => ({}), ruleGuardDeps: () => ({}) }));
+vi.mock("@/features/rules/application/server-rules", () => ({ compileRuleFor: vi.fn(), recordWatcher: mocks.recordWatcher, ruleRepositories: () => ({}), ruleGuardDeps: () => ({}) }));
 vi.mock("@/features/treasury/application/server-treasuries", () => ({ renameServerTreasury: mocks.renameServerTreasury }));
 vi.mock("@/features/vote-drafts/application/server-vote-drafts", () => ({ draftVoteForRule: mocks.draftVoteForRule }));
 vi.mock("@/features/telegram/application/server-telegram", () => ({ issueServerLinkCode: mocks.issueServerLinkCode, unlinkServerTreasury: mocks.unlinkServerTreasury }));
@@ -54,7 +57,9 @@ beforeEach(() => {
   mocks.readServerSession.mockResolvedValue({ wallet: WALLET, walletName: null, expiresAt: Date.now() + 60_000 });
   mocks.resolveWatchOwner.mockResolvedValue({ kind: "squads_vault", multisigAddress: null });
   mocks.recordAfterResponse.mockReturnValue(undefined);
-  mocks.startWatching.mockResolvedValue({ treasury: {}, added: [{ text: "Keep 20% in stables" }, { text: "Max 40% in one coin" }] });
+  mocks.ensureServerOwner.mockResolvedValue({ kind: "wallet", id: WALLET });
+  mocks.recordWatcher.mockResolvedValue(undefined);
+  mocks.startWatching.mockResolvedValue({ treasury: { id: "treasury-1" }, added: [{ text: "Keep 20% in stables" }, { text: "Max 40% in one coin" }] });
   mocks.addRule.mockResolvedValue(RULE);
   mocks.setRuleEnabled.mockResolvedValue(RULE);
   mocks.deleteRule.mockResolvedValue(undefined);
@@ -74,6 +79,25 @@ describe("web actions note what they did, with the session wallet", () => {
       { action: "rule_add", wallet: WALLET, treasury: onTreasury, detail: "Keep 20% in stables" },
       { action: "rule_add", wallet: WALLET, treasury: onTreasury, detail: "Max 40% in one coin" },
     ]);
+  });
+
+  it("Start watching records the visitor as a watcher of the shared treasury row (a guest when nobody is logged in)", async () => {
+    await startWatchingAction({ ...target, kind: "squads_vault", multisigAddress: null, rules: [] });
+    expect(mocks.recordWatcher).toHaveBeenCalledWith("treasury-1", { kind: "wallet", id: WALLET });
+    mocks.ensureServerOwner.mockResolvedValue({ kind: "guest", id: "AAAAAAAAAAAAAAAAAAAAAA" });
+    await startWatchingAction({ ...target, kind: "squads_vault", multisigAddress: null, rules: [] });
+    expect(mocks.recordWatcher).toHaveBeenLastCalledWith("treasury-1", { kind: "guest", id: "AAAAAAAAAAAAAAAAAAAAAA" });
+  });
+
+  it("Start watching with no way to make a guest (no SESSION_SECRET) still watches, with no watcher row", async () => {
+    mocks.ensureServerOwner.mockResolvedValue(null);
+    expect((await startWatchingAction({ ...target, kind: "squads_vault", multisigAddress: null, rules: [] })).ok).toBe(true);
+    expect(mocks.recordWatcher).not.toHaveBeenCalled();
+  });
+
+  it("Start watching that cannot record the watcher says it could not save (trying again is safe)", async () => {
+    mocks.recordWatcher.mockRejectedValue(new Error("db down"));
+    expect(await startWatchingAction({ ...target, kind: "squads_vault", multisigAddress: null, rules: [] })).toMatchObject({ ok: false });
   });
 
   it("Start watching logged out (watching is open to anyone) names nobody and records nothing", async () => {

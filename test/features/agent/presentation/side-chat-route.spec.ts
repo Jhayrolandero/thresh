@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createSideChat } from "@/features/agent/application/side-chat";
 import type { OnboardingDeps } from "@/features/agent/application/onboarding-session";
 import { ChatRepository } from "@/features/agent/data/chat-repository";
+import { guestOwner, walletOwner } from "@/features/auth/domain/owner";
 import { ACTION_LINES, readTurns } from "@/features/agent/domain/side-chat";
 import type { OnboardUIMessage } from "@/features/agent/presentation/onboard-message";
 import { createSideChatHandlers } from "@/features/agent/presentation/side-chat-route";
@@ -20,9 +21,12 @@ import { failingModel, scriptedModel } from "../application/scripted-model";
 const HOOK_TIMEOUT_MS = 30_000;
 const ALICE = "EtY4VmhXo66kgqJm9fRtEca1aPxGgiTpCjP2CY4ciz8F";
 const BOB = "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2";
+const GUEST_1 = "AAAAAAAAAAAAAAAAAAAAAA";
+const GUEST_2 = "BBBBBBBBBBBBBBBBBBBBBB";
 const TREASURY = "F2iVtu542e6BxB2eu224d2jyQ3CCG9zTZvkzMokfDdeW";
 const T1 = "11111111-1111-4111-8111-111111111111";
 const T2 = "22222222-2222-4222-8222-222222222222";
+const T3 = "33333333-3333-4333-8333-333333333333";
 
 function deps(wallet: string | null = null): OnboardingDeps {
   const rpc = () => createSolanaRpc({ url: "https://rpc.test", fetch: fakeRpc(["account-pyth-multisig"]).fetch, sleep: async () => {} });
@@ -42,10 +46,16 @@ describe("side chat route handlers (in-process Postgres)", () => {
   const client = new PGlite();
   const db = drizzle(client, { schema });
   const chat = createSideChat(new ChatRepository(db));
-  /** The wallet of a test request is its x-wallet header: a stand-in for the session cookie. */
-  const wallet = (request: Request) => request.headers.get("x-wallet");
+  /** Who a test request is: its x-wallet header (a stand-in for the session cookie), else its x-guest header (the guest cookie). */
+  const owner = (request: Request) => {
+    const wallet = request.headers.get("x-wallet");
+    const guest = request.headers.get("x-guest");
+    return wallet ? walletOwner(wallet) : guest ? guestOwner(guest) : null;
+  };
+  /** A first guest message makes this guest and sets this cookie. */
+  const MINTED = { owner: guestOwner(GUEST_1), setCookie: "thresh_guest=g1.minted; Path=/; HttpOnly; SameSite=Lax" };
   const handlers = (model: () => ReturnType<typeof scriptedModel> | ReturnType<typeof failingModel>, overrides: Partial<Parameters<typeof createSideChatHandlers>[0]> = {}) =>
-    createSideChatHandlers({ deps, model, wallet, chat: () => chat, ...overrides });
+    createSideChatHandlers({ deps, model, owner, newGuest: () => null, chat: () => chat, ...overrides });
 
   beforeAll(async () => {
     await migrate(db, { migrationsFolder: "drizzle" });
@@ -61,11 +71,11 @@ describe("side chat route handlers (in-process Postgres)", () => {
   async function send(
     post: (request: Request) => Promise<Response>,
     text: string,
-    options: { as?: string | null; earlier?: OnboardUIMessage[]; body?: Record<string, unknown>; signal?: AbortSignal } = {},
+    options: { as?: string | null; guest?: string; earlier?: OnboardUIMessage[]; body?: Record<string, unknown>; signal?: AbortSignal } = {},
   ): Promise<OnboardUIMessage> {
     const transport = new DefaultChatTransport<OnboardUIMessage>({
       api: "/api/side-chat",
-      headers: options.as ? { "x-wallet": options.as } : undefined,
+      headers: options.as ? { "x-wallet": options.as } : options.guest ? { "x-guest": options.guest } : undefined,
       fetch: (url, init) => post(new Request(new URL(String(url), "http://localhost"), { ...(init as RequestInit), signal: options.signal })),
     });
     const stream = await transport.sendMessages({
@@ -81,6 +91,8 @@ describe("side chat route handlers (in-process Postgres)", () => {
     return last!;
   }
 
+  const getAsGuest = (handler: (request: Request) => Promise<Response>, guest: string, query = `address=${TREASURY}`) =>
+    handler(new Request(`http://localhost/api/side-chat?${query}`, { headers: { "x-guest": guest } }));
   const get = (get: (request: Request) => Promise<Response>, as: string | null, query = `address=${TREASURY}`) =>
     get(new Request(`http://localhost/api/side-chat?${query}`, { headers: as ? { "x-wallet": as } : {} }));
 
@@ -312,7 +324,7 @@ describe("side chat route handlers (in-process Postgres)", () => {
       expect(unsaved(message)).toBe(true);
       expect(reported.lines.map((l) => l.message)).toEqual(["side chat: the answer could not be saved"]);
       // The question was kept; with no answer it reads as interrupted.
-      expect(readTurns(await new ChatRepository(db).messages(ALICE, (await db.select().from(chatThreads))[0].id))).toMatchObject([{ text: "what is this?", state: "interrupted" }]);
+      expect(readTurns(await new ChatRepository(db).messages(walletOwner(ALICE), (await db.select().from(chatThreads))[0].id))).toMatchObject([{ text: "what is this?", state: "interrupted" }]);
     });
 
     it("a turn that is saved is not flagged", async () => {
@@ -511,9 +523,24 @@ describe("side chat route handlers (in-process Postgres)", () => {
       expect(await db.select().from(chatThreads)).toHaveLength(1);
     });
 
-    it("needs a login (401), a well-formed body (400), and refuses somebody else's id (403)", async () => {
+    it("a visitor with no owner yet gets their own id back, nothing is saved and no cookie is made (the first message makes the guest)", async () => {
+      const { NEW } = handlers(() => failingModel(), { newGuest: () => MINTED });
+      const res = await plus(NEW, null, { treasury, threadId: T1 });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ threadId: T1 });
+      expect(res.headers.get("set-cookie")).toBeNull();
+      expect(await db.select().from(chatThreads)).toEqual([]);
+    });
+
+    it("a guest's + creates their own empty chat", async () => {
       const { NEW } = handlers(() => failingModel());
-      expect((await plus(NEW, null, { treasury, threadId: T1 })).status).toBe(401);
+      const res = await NEW(new Request("http://localhost/api/side-chat/threads", { method: "POST", headers: { "x-guest": GUEST_1 }, body: JSON.stringify({ treasury, threadId: T1 }) }));
+      expect(await res.json()).toEqual({ threadId: T1 });
+      expect(await db.select().from(chatThreads)).toMatchObject([{ id: T1, wallet: null, guestId: GUEST_1 }]);
+    });
+
+    it("needs a well-formed body (400), and refuses somebody else's id (403)", async () => {
+      const { NEW } = handlers(() => failingModel());
       expect((await plus(NEW, ALICE, { treasury, threadId: "nope" })).status).toBe(400);
       expect((await plus(NEW, ALICE, { treasury: { address: "bad", network: "mainnet" }, threadId: T1 })).status).toBe(400);
       expect((await NEW(new Request("http://localhost/api/side-chat/threads", { method: "POST", headers: { "x-wallet": ALICE }, body: "{" }))).status).toBe(400);
@@ -555,5 +582,62 @@ describe("side chat route handlers (in-process Postgres)", () => {
     expect((await post({ messages, treasury: { address: TREASURY, network: "mainnet" }, page: "rules", threadId: "not-a-uuid" })).status).toBe(400);
     expect((await get(GET, null, "address=nope")).status).toBe(400);
     expect((await get(GET, null, `address=${TREASURY}&thread=nope`)).status).toBe(400);
+  });
+
+  describe("guests (a signed guest cookie owns the chats of a visitor who is not logged in)", () => {
+    it("the first guest message makes the guest: the chat is saved for them and the answer sets the guest cookie", async () => {
+      const { POST } = handlers(() => scriptedModel(["Hello guest."]), { newGuest: () => MINTED });
+      await send(POST, "hi from a guest", {});
+      expect(await db.select().from(chatThreads)).toMatchObject([{ id: T1, wallet: null, guestId: GUEST_1 }]);
+      expect(await db.select().from(chatMessages)).toHaveLength(2);
+    });
+
+    it("sets the cookie on the answer's response, and only when it made the guest", async () => {
+      const request = (headers: Record<string, string>) =>
+        new Request("http://localhost/api/side-chat", { method: "POST", headers, body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "dashboard", threadId: T1 }) });
+      const first = await handlers(() => scriptedModel(["One."]), { newGuest: () => MINTED }).POST(request({}));
+      expect(first.headers.get("set-cookie")).toBe(MINTED.setCookie);
+      const again = await handlers(() => scriptedModel(["Two."]), { newGuest: () => MINTED }).POST(request({ "x-guest": GUEST_1 }));
+      expect(again.headers.get("set-cookie")).toBeNull();
+      const loggedIn = await handlers(() => scriptedModel(["Three."]), { newGuest: () => MINTED }).POST(request({ "x-wallet": ALICE }));
+      expect(loggedIn.headers.get("set-cookie")).toBeNull();
+    });
+
+    it("a guest reads back only their own chats: not another guest's, not a wallet's", async () => {
+      const { POST, GET } = handlers(() => scriptedModel(["A.", "B.", "C."]));
+      await send(POST, "guest one asks", { guest: GUEST_1, body: { threadId: T1 } });
+      await send(POST, "guest two asks", { guest: GUEST_2, body: { threadId: T2 } });
+      await send(POST, "alice asks", { as: ALICE, body: { threadId: T3 } });
+      expect(await (await getAsGuest(GET, GUEST_1)).json()).toMatchObject({ loggedIn: false, threads: [{ id: T1, title: "guest one asks" }], turns: [{ text: "guest one asks" }] });
+      expect(await (await getAsGuest(GET, GUEST_2)).json()).toMatchObject({ threads: [{ id: T2 }] });
+      expect((await (await get(GET, ALICE)).json()).threads.map((t: { id: string }) => t.id)).toEqual([T3]);
+      expect(await (await getAsGuest(GET, GUEST_1, `address=${TREASURY}&thread=${T2}`)).json()).toMatchObject({ threadId: null, turns: [] });
+      expect(JSON.stringify(await (await getAsGuest(GET, GUEST_1)).json())).not.toContain(GUEST_1);
+    });
+
+    it("a guest cannot write into another guest's thread (403, nothing saved, the agent does not run)", async () => {
+      const model = scriptedModel(["Private."]);
+      const { POST } = handlers(() => model);
+      await send(POST, "guest one asks", { guest: GUEST_1 });
+      const res = await POST(
+        new Request("http://localhost/api/side-chat", {
+          method: "POST",
+          headers: { "x-guest": GUEST_2 },
+          body: JSON.stringify({ messages: [{ role: "user", parts: [{ type: "text", text: "into their thread" }] }], treasury: { address: TREASURY, network: "mainnet" }, page: "dashboard", threadId: T1 }),
+        }),
+      );
+      expect(res.status).toBe(403);
+      expect(model.doStreamCalls).toHaveLength(1);
+      expect(await db.select().from(chatMessages)).toHaveLength(2);
+    });
+
+    it("a visitor with no owner reads nothing (and no cookie is made on a read), and with no way to sign a guest nothing is saved", async () => {
+      const { POST, GET } = handlers(() => scriptedModel(["Answer."]));
+      const res = await get(GET, null);
+      expect(await res.json()).toEqual({ loggedIn: false, threadId: null, threads: [], turns: [] });
+      expect(res.headers.get("set-cookie")).toBeNull();
+      await send(POST, "no secret configured", {});
+      expect(await db.select().from(chatThreads)).toEqual([]);
+    });
   });
 });
