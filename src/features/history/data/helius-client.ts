@@ -22,6 +22,11 @@ export type TransferPage = {
   legs: TransferLeg[];
   /** Helius' opaque paginationToken for the next (older) page; null on the last page. */
   nextCursor: string | null;
+  /**
+   * The signature of the page's last row as Helius sent it, before rows that are not money are left out of legs;
+   * null for a page with no rows. Helius pages by row, so that transaction may go on into the next page.
+   */
+  lastSignature: string | null;
 };
 
 /** What history needs from a transfer source (Helius), newest first. */
@@ -43,7 +48,8 @@ export function createHeliusClient(options: HeliusClientOptions): HeliusClient {
       if (!Number.isInteger(limit) || limit < 1 || limit > MAX_TRANSFERS_PER_CALL) throw new RangeError(`limit must be 1 to ${MAX_TRANSFERS_PER_CALL}`);
       const config = { limit, sortOrder: "desc", ...(cursor ? { paginationToken: cursor } : {}) };
       const dto = await call(options, baseUrl, [address, config], transfersDto);
-      return { legs: toLegs(dto), nextCursor: dto.result.paginationToken ?? null };
+      const rows = dto.result.data;
+      return { legs: toLegs(dto), nextCursor: dto.result.paginationToken ?? null, lastSignature: rows.length > 0 ? rows[rows.length - 1].signature : null };
     },
   };
 }

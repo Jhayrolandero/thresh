@@ -5,8 +5,14 @@ import type { TransferLeg } from "../../domain/transfer-leg";
 /** The kinds of row that move an amount between two owners; the rest (changeOwner, fee withdrawals) are not money in or out. */
 const MONEY_TYPES = new Set(["transfer", "mint", "burn"]);
 
+/** A transaction signature is 64 bytes in base58 (86 to 88 characters). It ends up in an Explorer link, so nothing else gets through. */
+const signature = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{86,88}$/);
+
+/** Helius' tokens are short ("315073428:35:1:0:0:splTransfer"); "Load older" refuses a longer one, so the client refuses it first. */
+export const MAX_CURSOR_LENGTH = 200;
+
 const rowDto = z.object({
-  signature: z.string(),
+  signature,
   blockTime: z.number().nullable().optional(),
   type: z.string(),
   fromUserAccount: z.string().nullable().optional(),
@@ -18,7 +24,7 @@ const rowDto = z.object({
 
 /** getTransfersByAddress: result.data and the opaque paginationToken (null on the last page). */
 export const transfersDto = z.object({
-  result: z.object({ data: z.array(rowDto), paginationToken: z.string().nullable().optional() }),
+  result: z.object({ data: z.array(rowDto), paginationToken: z.string().min(1).max(MAX_CURSOR_LENGTH).nullable().optional() }),
 });
 
 /** The error body Helius sends for a refused JSON-RPC call. */

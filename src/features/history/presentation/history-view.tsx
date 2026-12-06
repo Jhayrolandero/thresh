@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 
 import type { HistoryPage } from "../application/get-history";
 import { HISTORY_FILTERS, matchesFilter, type HistoryFilter, type HistoryRow, type Tone } from "../domain/history-row";
+import { NO_HISTORY, addHistoryPage, shownLegs } from "../domain/history-pages";
 import { buildHistoryRows } from "../domain/history-rows";
 import { loadOlderHistoryAction } from "./actions";
 
@@ -27,24 +28,24 @@ const GRID = "grid grid-cols-[40px_minmax(0,1.6fr)_minmax(0,1.2fr)_minmax(0,1.1f
 /** "Transaction history": the filters and one table of transfers and Squads votes, newest first; each row opens Solana Explorer. */
 export function HistoryView({ address, network, initial }: { address: string; network: SolanaNetwork; initial: HistoryPage }) {
   const [filter, setFilter] = useState<HistoryFilter>("all");
-  const [legs, setLegs] = useState(initial.legs);
-  const [votes, setVotes] = useState(initial.votes);
-  const [next, setNext] = useState({ cursor: initial.nextCursor, windowStartMs: initial.windowStartMs });
+  const [history, setHistory] = useState(() => addHistoryPage(NO_HISTORY, initial));
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, startLoading] = useTransition();
 
-  const rows = useMemo(() => buildHistoryRows({ legs, votes, treasury: { address, network } }).filter((r) => matchesFilter(r, filter)), [legs, votes, address, network, filter]);
+  const rows = useMemo(
+    () => buildHistoryRows({ legs: shownLegs(history), votes: history.votes, treasury: { address, network } }).filter((r) => matchesFilter(r, filter)),
+    [history, address, network, filter],
+  );
 
   function loadOlder() {
-    if (!next.cursor) return;
-    const cursor = next.cursor;
+    if (!history.nextCursor) return;
+    const cursor = history.nextCursor;
+    const beforeMs = history.windowStartMs ?? undefined;
     startLoading(async () => {
-      const result = await loadOlderHistoryAction({ address, network, cursor, beforeMs: next.windowStartMs ?? undefined });
+      const result = await loadOlderHistoryAction({ address, network, cursor, beforeMs });
       if (!result.ok) return setLoadError(result.error);
       setLoadError(null);
-      setLegs((current) => [...current, ...result.page.legs]);
-      setVotes((current) => [...current, ...result.page.votes]);
-      setNext({ cursor: result.page.nextCursor, windowStartMs: result.page.windowStartMs });
+      setHistory((current) => addHistoryPage(current, result.page));
     });
   }
 
@@ -102,7 +103,7 @@ export function HistoryView({ address, network, initial }: { address: string; ne
         </div>
       </div>
 
-      {next.cursor && (
+      {history.nextCursor && (
         <div className="flex items-center gap-3">
           <button type="button" onClick={loadOlder} disabled={loading} className="cursor-pointer text-[13px] text-accent-text hover:underline disabled:opacity-60" data-history-older="">
             {loading ? "Loading…" : "Load older"}
