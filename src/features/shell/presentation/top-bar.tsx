@@ -5,7 +5,7 @@ import { AccountSlot, AccountSlotFallback } from "@/features/auth/presentation/a
 
 import { LogoMark } from "./logo-mark";
 
-/** The 48px top bar: the logo, linking home, then Connect wallet, or the logged-in wallet and New treasury. */
+/** The 48px top bar: the logo, linking home, then Connect wallet, or the logged-in wallet. */
 export function TopBar() {
   return (
     <header className="flex h-12 shrink-0 items-center gap-6 border-b border-border bg-background px-4">
