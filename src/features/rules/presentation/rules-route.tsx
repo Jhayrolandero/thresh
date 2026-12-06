@@ -75,7 +75,7 @@ async function draftingFor(rules: NonNullable<Awaited<ReturnType<typeof getServe
   const availability = await getDraftAvailability(rules.treasury);
   if (!availability.available) return availability;
   const broken = rules.rows.filter((r) => r.result?.status === "broken").map((r) => r.id);
-  const [drafts, suggestions] = await Promise.all([getOpenDrafts(rules.treasury, broken, availability.threshold), getOpenSuggestions(rules.treasury, broken)]);
+  const [drafts, suggestions] = await Promise.all([getOpenDrafts(rules.treasury, broken, availability.threshold, availability.voters), getOpenSuggestions(rules.treasury, broken)]);
   return { available: true, drafts, suggestions };
 }
 

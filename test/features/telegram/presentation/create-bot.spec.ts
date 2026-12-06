@@ -254,6 +254,7 @@ describe("createBot (grammY with a fake Telegram API)", () => {
           explorerUrl: "https://explorer.solana.com/tx/sig",
           squadsUrl: `https://app.squads.so/squads/${WALLET}/transactions`,
           threshold: 2,
+          voters: 2,
           proposal: { status: "Active", approvals: 0, rejections: 0 },
           transfer: null,
           swap: null,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cancelProgressLine, describeEffect, groupReasons, voteRights, type VoteContext } from "@/features/vote-drafts/domain/vote-rights";
+import { cancelProgressLine, describeEffect, groupReasons, voteRights, votersOf, type VoteContext } from "@/features/vote-drafts/domain/vote-rights";
 
 const VOTER = "EyCaVTrqM7H93RazvTFj8CKyWMQcar2MpM4DNNkzsS1q";
 const OTHER = "HqoEs6JbYH3sceAjozpvKWdotR1PkGQ8poVWRN8FbMW7";
@@ -144,5 +144,12 @@ describe("voteRights: cancel", () => {
     const closed = voteRights(ctx({ wallet: OTHER, proposal: { status: "Executed", approvedBy: [VOTER], rejectedBy: [], cancelledBy: [] } }));
     expect(groupReasons(closed).find((g) => g.actions.includes("approve"))).toEqual({ actions: ["approve", "reject"], reason: "Voting is closed: the proposal is Executed." });
     expect(groupReasons(voteRights(ctx({ wallet: null })))).toEqual([{ actions: ["approve", "reject", "execute", "cancel"], reason: "Log in with a member wallet to vote." }]);
+  });
+});
+
+describe("votersOf", () => {
+  it("counts the members with Vote permission (bit 2), not the proposers", () => {
+    expect(votersOf([{ key: PROPOSER, permissions: 1 }, { key: VOTER, permissions: 7 }, { key: OTHER, permissions: 2 }, { key: EXECUTOR, permissions: 4 }])).toBe(2);
+    expect(votersOf([])).toBe(0);
   });
 });
