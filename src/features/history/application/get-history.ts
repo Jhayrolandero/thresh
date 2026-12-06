@@ -36,13 +36,20 @@ export type HistoryInput = {
 export type TransfersState = "ok" | "unavailable" | "failed";
 
 export type HistoryPage = {
+  /** Every leg of the page, the held-back transaction's too: the client keeps them all and builds rows from what it has. */
   legs: TransferLeg[];
   transfers: TransfersState;
   /** Where the next, older, page of transfers starts; null when there is none. */
   nextCursor: string | null;
   /**
-   * While older transfers remain, votes older than this page's oldest transfer wait for a later page, so the
-   * list never shows a vote with transfers missing between it and the top. null: this page has everything older.
+   * The transaction that may go on into the next page (the one of the page's last Helius row): not shown yet, so a
+   * row never has legs missing. It shows, whole, after "Load older". null: the source ended, show everything.
+   */
+  heldSignature: string | null;
+  /**
+   * While older transfers remain, votes older than this page's oldest shown transaction wait for a later page, so
+   * the list never shows a vote with transfers missing between it and the top. A page that shows nothing sends no
+   * votes and carries the previous boundary on. null: no boundary yet, or no older page.
    */
   windowStartMs: number | null;
   votes: VoteEntry[];
@@ -59,20 +66,28 @@ export async function getHistoryPage(deps: HistoryDeps, input: HistoryInput): Pr
   const { address, network } = input;
   if (!(await deps.isMember(address, network))) return { status: "members_only" };
 
-  const { legs, transfers, nextCursor } = await readTransfers(deps.transfers, address, input.cursor);
-  const oldest = legs.length > 0 ? Math.min(...legs.map((l) => l.blockTime)) * 1000 : null;
-  const windowStartMs = nextCursor !== null && oldest !== null ? oldest : null;
-  const votes = await readVotes(deps, { address, network, from: windowStartMs, before: input.beforeMs });
-  return { status: "ok", page: { legs, transfers, nextCursor, windowStartMs, votes } };
+  const { legs, transfers, nextCursor, lastSignature } = await readTransfers(deps.transfers, address, input.cursor);
+  // The raw last row's signature, not the last leg's: rows left out of legs (not money) can still belong to it.
+  const heldSignature = nextCursor === null ? null : lastSignature;
+  const shown = legs.filter((l) => l.signature !== heldSignature);
+  const oldest = shown.length > 0 ? Math.min(...shown.map((l) => l.blockTime)) * 1000 : null;
+  // Older transfers remain but this page shows none: there is nothing to place a vote against, so the votes wait
+  // and the boundary stays where it was (resetting it would send every vote again on the next page).
+  const showsNothing = nextCursor !== null && oldest === null;
+  const windowStartMs = nextCursor === null ? null : (oldest ?? input.beforeMs ?? null);
+  const votes = showsNothing ? [] : await readVotes(deps, { address, network, from: windowStartMs, before: input.beforeMs });
+  return { status: "ok", page: { legs, transfers, nextCursor, heldSignature, windowStartMs, votes } };
 }
 
 async function readTransfers(source: TransfersSource | null, address: string, cursor: string | undefined) {
-  if (!source) return { legs: [], transfers: "unavailable" as const, nextCursor: null };
+  const none = { legs: [], nextCursor: null, lastSignature: null };
+  if (!source) return { ...none, transfers: "unavailable" as const };
   try {
+    // One Helius call per page: no look-ahead. A transaction cut by the page end is held back instead.
     const page = await source.getTransfers(address, { limit: HISTORY_PAGE_SIZE, cursor });
-    return { legs: page.legs, transfers: "ok" as const, nextCursor: page.nextCursor };
+    return { ...page, transfers: "ok" as const };
   } catch {
-    return { legs: [], transfers: "failed" as const, nextCursor: null };
+    return { ...none, transfers: "failed" as const };
   }
 }
 

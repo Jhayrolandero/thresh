@@ -5,6 +5,7 @@ import { z } from "zod";
 import { SOLANA_NETWORKS } from "@/features/treasury/domain/solana-account";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 
+import { MAX_CURSOR_LENGTH } from "../data/dto/transfers";
 import { readHistoryPage } from "../application/server-history";
 import type { HistoryPage } from "../application/get-history";
 
@@ -13,7 +14,7 @@ export type LoadOlderResult = { ok: true; page: HistoryPage } | { ok: false; err
 const input = z.object({
   address: z.string().refine(isSolanaAddress),
   network: z.enum(SOLANA_NETWORKS),
-  cursor: z.string().min(1).max(200),
+  cursor: z.string().min(1).max(MAX_CURSOR_LENGTH),
   beforeMs: z.number().int().nonnegative().optional(),
 });
 
