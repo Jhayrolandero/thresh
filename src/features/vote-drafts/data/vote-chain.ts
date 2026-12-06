@@ -140,7 +140,15 @@ export function matchesVote(signed: VersionedTransaction, member: string, expect
   }
   const reference = decompiled(compileVote(member, signed.message.recentBlockhash, expected));
   const same = JSON.stringify(withoutBudget(instructions)) === JSON.stringify(withoutBudget(reference));
-  return same ? { ok: true } : { ok: false, reason: "The signed transaction isn't the vote Thresh built." };
+  return same ? { ok: true } : { ok: false, reason: `The signed transaction isn't the vote Thresh built.${programDiff(withoutBudget(instructions), withoutBudget(reference))}` };
+}
+
+/** Which programs the wallet's version adds or drops (program ids are public), so a mismatch can be traced. */
+function programDiff(signed: { program: string }[], reference: { program: string }[]): string {
+  const added = signed.map((ix) => ix.program).filter((p) => !reference.some((r) => r.program === p));
+  const missing = reference.map((ix) => ix.program).filter((p) => !signed.some((s) => s.program === p));
+  const parts = [added.length ? `added ${[...new Set(added)].join(", ")}` : "", missing.length ? `missing ${[...new Set(missing)].join(", ")}` : ""].filter(Boolean);
+  return parts.length ? ` (wallet's version: ${parts.join("; ")})` : " (same programs, different accounts or data)";
 }
 
 const withoutBudget = (instructions: TransactionInstruction[]) =>
