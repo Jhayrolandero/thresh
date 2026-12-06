@@ -80,7 +80,7 @@ async function voteFor(treasury: WatchedTreasury, ruleId: string, drafts: SquadD
     const outcome = await draftVoteForRule({ address: treasury.address, network: treasury.network }, ruleId);
     if (outcome.status === "refused") return { status: "none", reason: outcome.reason };
     // Level 1: a suggestion (new or the rule's open one); the alert links its page.
-    if (isSuggestion(outcome)) return { status: "suggested", squadDraftId: outcome.suggestion.suggestionId, swap: suggestionSwapLine(outcome.suggestion) };
+    if (isSuggestion(outcome)) return { status: "suggested", squadDraftId: outcome.suggestion.suggestionId, swap: suggestionSwapLine(outcome.suggestion), sell: outcome.suggestion.sell, receive: outcome.suggestion.receive };
     const row = (await drafts.listByTreasury(treasury.id)).find((r) => r.proposalPda === outcome.draft.proposalPda);
     return { status: outcome.status, squadDraftId: row?.id ?? null };
   } catch {

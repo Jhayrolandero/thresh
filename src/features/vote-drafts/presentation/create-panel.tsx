@@ -10,22 +10,29 @@ import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import { cn } from "@/lib/utils";
 
 import type { CreatedProposal, PreparedCreateView } from "../application/create-proposal";
-import { CREATE_LOGGED_OUT_LINE } from "../domain/vote-suggestion";
+import { cardButtons, kickerOf, olderReadingNotice, swapTitle, whyLine } from "../domain/vote-card";
+import { explorerAddressUrl, squadsProposalUrl } from "../domain/vote-draft";
+import { quoteTime } from "../domain/swap-plan";
+import { CREATE_LOGGED_OUT_LINE, SUGGESTION_CLOSED_LINE, type VoteSuggestion } from "../domain/vote-suggestion";
+import { CardFrame, Details, amberNotice, detailLink, toneNotice } from "./card-frame";
 import { prepareCreateAction, submitCreateAction, suggestionStateAction, type CreatePanelState } from "./create-actions";
-import { SignVoteError, prepareWallets, signVoteTransaction } from "./sign-vote";
 import { CreateReview } from "./create-review";
+import { SignVoteError, prepareWallets, signVoteTransaction } from "./sign-vote";
+import type { CardRule } from "./vote-panel";
 import { BUTTON, PRIMARY } from "./vote-styles";
 
 type Step = { kind: "idle" } | { kind: "review"; prepared: PreparedCreateView } | { kind: "signing"; prepared: PreparedCreateView } | { kind: "done"; created: CreatedProposal };
 
 /**
- * "Create this proposal" under Thresh's suggestion (Level 1), for the logged-in wallet: a member with Propose
- * permission sees the button; anyone else sees why not, in words. Tapping it builds the proposal on the server from a
- * fresh Jupiter quote (no key), shows it for review with what it costs, then the member's wallet signs it in the
+ * The card of a vote Thresh suggests (Level 1; vote flow design): "Thresh suggests", the swap in words, why, and Create
+ * proposal for a member with Propose permission (nobody else sees a button). Create proposal opens a modal: the server
+ * builds the proposal from a fresh Jupiter quote (no key) and shows what it costs, then the member's wallet signs it in the
  * browser and the server sends it only if it is that same transaction at the multisig's next index. If someone created
- * another proposal first, it says so and builds it again.
+ * another proposal first, it says so and builds it again. Nothing is on chain until then.
+ * `rule` (the Rules tab) gives the reading now, for the why line and the older-reading notice.
  */
-export function CreatePanel({ suggestionId, initial, className }: { suggestionId: string; initial?: CreatePanelState; className?: string }) {
+export function CreatePanel({ suggestion, initial, rule, className }: { suggestion: VoteSuggestion; initial?: CreatePanelState; rule?: CardRule; className?: string }) {
+  const { suggestionId } = suggestion;
   const router = useRouter();
   const session = useSessionVersion();
   const [state, setState] = useState<CreatePanelState | null>(initial ?? null);
@@ -91,57 +98,84 @@ export function CreatePanel({ suggestionId, initial, className }: { suggestionId
       router.refresh();
     });
 
-  if (!state) {
-    return <div data-create-panel="" className={cn("border border-border bg-raise px-3.5 py-3 text-[13px] text-muted-foreground", className)}>{error ?? "Reading the Squad on chain…"}</div>;
-  }
-  const { view } = state;
   const busy = pending || step.kind === "signing";
   const reviewing = step.kind === "review" || step.kind === "signing";
+  const view = state?.view ?? null;
+  const open = view?.open ?? true;
+
+  const buttons = cardButtons({ state: "suggested", isSwap: true, rights: null, mayCreate: view !== null && view.wallet !== null && view.create.allowed, voted: null, member: false, redraft: false });
+  const notice = !open
+    ? toneNotice(SUGGESTION_CLOSED_LINE, "muted")
+    : ((text) => (text ? amberNotice(text) : null))(olderReadingNotice({ then: suggestion.now, now: rule?.now ?? null, madeAtMs: suggestion.quotedAt }));
+  const squads = squadsProposalUrl(suggestion.network, suggestion.vault);
 
   return (
-    <div data-create-panel="" className={cn("flex flex-col gap-3 border border-border bg-raise px-3.5 py-3", className)} aria-busy={busy || undefined}>
-      {view.wallet === null ? (
-        <div className="flex flex-wrap items-center gap-3" data-create-logged-out="">
-          <p className="text-[13px] text-muted-foreground">{CREATE_LOGGED_OUT_LINE}.</p>
-          <ConnectWalletButton />
-        </div>
-      ) : view.create.allowed ? (
-        step.kind !== "done" && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-1 text-[12.5px] text-dim">Creating as {shortenAddress(view.wallet)}</span>
-            <button type="button" data-create-proposal="" disabled={busy || reviewing} onClick={() => prepare()} className={cn(BUTTON, PRIMARY)}>
-              Create this proposal
-            </button>
+    <CardFrame
+      data-create-panel=""
+      data-card-state="suggested"
+      aria-busy={busy || undefined}
+      className={className}
+      state="suggested"
+      kicker={kickerOf({ state: "suggested", network: suggestion.network, transactionIndex: null })}
+      title={swapTitle(suggestion)}
+      why={whyLine({ ruleText: rule?.text ?? suggestion.ruleText, share: rule?.share ?? null, now: rule?.now ?? null, then: suggestion.now })}
+      notice={notice}
+      left={
+        view && view.wallet === null && open ? (
+          <div className="flex flex-wrap items-center gap-3" data-create-logged-out="">
+            <p className="text-[14px] text-muted-foreground">{CREATE_LOGGED_OUT_LINE}.</p>
+            <ConnectWalletButton />
           </div>
-        )
-      ) : (
-        <p data-create-reason="" className="text-[13px] text-muted-foreground">
-          {view.create.reason}
-        </p>
-      )}
-
-      {reviewing && (
-        <CreateReview prepared={step.prepared} signing={step.kind === "signing"} busy={busy} onSign={() => sign(step.prepared)} onClose={() => setStep({ kind: "idle" })} />
-      )}
-
-      {step.kind === "done" && (
-        <p data-create-done="" className="inline-flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
-          Proposal created on {view.suggestion.network}: members vote on it now.
-          <a href={step.created.explorerUrl} target="_blank" rel="noreferrer" data-create-tx="" className="inline-flex items-center gap-1 text-accent-text underline underline-offset-4">
-            {shortenAddress(step.created.signature, 6)}
-            <ExternalLinkIcon className="size-3.5" />
-          </a>
-          <a href={step.created.path} className="text-accent-text underline underline-offset-4">
-            Open the vote
-          </a>
-        </p>
-      )}
-
-      {error && (
-        <p role="alert" data-create-error="" className="text-[13px] font-medium text-accent-text">
-          {error}
-        </p>
-      )}
-    </div>
+        ) : null
+      }
+      right={
+        step.kind !== "done" &&
+        buttons.map((b) => (
+          <button key={b.id} type="button" data-create-proposal="" disabled={busy || reviewing} onClick={() => prepare()} className={cn(BUTTON, PRIMARY)}>
+            {b.label}
+          </button>
+        ))
+      }
+      details={
+        <Details>
+          <span data-quote-time="">Price from Jupiter at {quoteTime(suggestion.quotedAt)} · creating it takes a fresh price</span>
+          <span>
+            Nothing on chain yet · {suggestion.network} · squad {shortenAddress(suggestion.multisig)}
+          </span>
+          <span className="flex flex-wrap gap-4">
+            <a href={explorerAddressUrl(suggestion.multisig, suggestion.network)} target="_blank" rel="noreferrer" data-explorer-link="" className={detailLink}>
+              Solana Explorer ↗
+            </a>
+            {squads && (
+              <a href={squads} target="_blank" rel="noreferrer" data-squads-link="" className={detailLink}>
+                Squads app ↗
+              </a>
+            )}
+          </span>
+        </Details>
+      }
+      below={
+        <>
+          {reviewing && <CreateReview prepared={step.prepared} signing={step.kind === "signing"} busy={busy} onSign={() => sign(step.prepared)} onClose={() => setStep({ kind: "idle" })} />}
+          {step.kind === "done" && (
+            <p data-create-done="" className="inline-flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
+              Proposal created on {suggestion.network}: members vote on it now.
+              <a href={step.created.explorerUrl} target="_blank" rel="noreferrer" data-create-tx="" className="inline-flex items-center gap-1 text-accent-text underline underline-offset-4">
+                {shortenAddress(step.created.signature, 6)}
+                <ExternalLinkIcon className="size-3.5" />
+              </a>
+              <a href={step.created.path} className="text-accent-text underline underline-offset-4">
+                Open the vote
+              </a>
+            </p>
+          )}
+          {error && (
+            <p role="alert" data-create-error="" className="text-[13px] font-medium text-accent-text">
+              {error}
+            </p>
+          )}
+        </>
+      }
+    />
   );
 }

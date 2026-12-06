@@ -224,7 +224,7 @@ async function main() {
     const state = await readVoteState(connection, multisigAddress, draft.transactionIndex);
     console.log(`    page reads ${approve.count}; on chain: ${state.proposal?.status}, approved by ${state.proposal?.approvedBy.join(", ")}`);
     if (!state.proposal?.approvedBy.includes(member.publicKey.toBase58())) fail("the member's approval is not on chain");
-    if (approve.count !== `${state.proposal.approvedBy.length} of ${state.multisig?.threshold}`) fail(`the page reads ${approve.count}, the chain ${state.proposal.approvedBy.length}`);
+    if (approve.count !== `${state.proposal.approvedBy.length} of ${state.multisig?.threshold} approved`) fail(`the page reads ${approve.count}, the chain ${state.proposal.approvedBy.length}`);
 
     // 5. Execute from the Rules card (threshold 1 is met): the card keeps its confirmed link after the vote closes.
     await page.goto(new URL(`/t/${vault}/rules?network=${NETWORK}`, baseUrl).href, { timeout: PAGE_TIMEOUT_MS });
@@ -310,10 +310,10 @@ async function headerLogOutIn(page: Page, panel: ReturnType<Page["locator"]>, me
   await page.getByRole("radio", { name: new RegExp(TEST_WALLET_NAME) }).click();
   await panel.locator("[data-vote-action=approve]").waitFor({ timeout: PAGE_TIMEOUT_MS });
   if (await panel.locator("[data-vote-action=approve]").isDisabled()) fail(`${step}: after the header login, Approve is disabled for the member`);
-  const voting = `Voting as ${shortenAddress(member.publicKey.toBase58())}`;
-  if (!(await panel.innerText()).includes(voting)) fail(`${step}: after the header login, the panel is not voting as the member`);
+  // The card no longer says "Voting as <wallet>": a member sees their buttons and no login prompt.
+  if ((await panel.locator("[data-vote-logged-out]").count()) > 0) fail(`${step}: after the header login, the panel still asks for a member wallet`);
   if (!(await page.evaluate(() => (window as unknown as { __sameDocument?: boolean }).__sameDocument))) fail(`${step}: the page reloaded during log out/in`);
-  console.log(`[${step}] header Connect wallet: "${voting}", Approve enabled, same document`);
+  console.log(`[${step}] header Connect wallet: ${shortenAddress(member.publicKey.toBase58())} votes again, Approve enabled, same document`);
 }
 
 /** One action through the panel: click it, check the simulated review, sign with the test wallet, wait for the confirmed signature. */
@@ -332,7 +332,9 @@ async function act(page: Page, panel: ReturnType<Page["locator"]>, action: "appr
   const href = (await panel.locator("[data-vote-tx]").getAttribute("href")) ?? "";
   const signature = /\/tx\/([1-9A-HJ-NP-Za-km-z]+)/.exec(href)?.[1] ?? fail(`${action}: no transaction link`);
   await page.waitForTimeout(SETTLE_MS);
-  const count = (await panel.locator("[data-vote-approvals]").innerText()).trim();
+  // A finished card (Done) shows no votes: the count is only read while it has them.
+  const counter = panel.locator("[data-vote-approvals]");
+  const count = (await counter.count()) > 0 ? (await counter.innerText()).trim() : "";
   console.log(`[${action === "approve" ? "4" : "5"} ${action} confirmed] ${signature}  ${href}`);
   await shot(page, `${action === "approve" ? "5" : "7"}-${action}-confirmed`);
   return { signature, count };

@@ -128,8 +128,8 @@ describe("voteRights: cancel", () => {
 
   it("another member's cancel doesn't stop this one; progress reads against the threshold", () => {
     expect(voteRights(ctx({ proposal: proposal("Approved", [OTHER]) })).cancel).toEqual({ allowed: true });
-    expect(cancelProgressLine(proposal("Approved", [OTHER]), 2)).toBe("Cancelled by 1 of 2");
-    expect(cancelProgressLine(proposal("Cancelled", [VOTER, OTHER]), 2)).toBe("Cancelled by 2 of 2");
+    expect(cancelProgressLine(proposal("Approved", [OTHER]), 2)).toBe("1 of 2 cancelled");
+    expect(cancelProgressLine(proposal("Cancelled", [VOTER, OTHER]), 2)).toBe("2 of 2 cancelled");
     expect(cancelProgressLine(proposal("Approved"), 2)).toBeNull();
     expect(cancelProgressLine(null, 2)).toBeNull();
   });

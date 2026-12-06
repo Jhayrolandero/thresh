@@ -58,6 +58,9 @@ export type VoteSuggestion = {
   memo: string;
   /** The suggestion's page in the app (the vote page path, by its id). */
   path: string;
+  /** The rule's own words, and the reading that broke it ("SOL 77.9%"), as stored when it was suggested. */
+  ruleText: string;
+  now: string;
 };
 
 /** The card's heading until a member creates it (brief, 2026-12-06: not "Squads proposal"), and its status pill. */
@@ -83,6 +86,8 @@ export function toVoteSuggestion(row: { id: string; ruleId: string; multisig: st
     quotedAt,
     memo,
     path: votePagePath(treasury.address, treasury.network, row.id),
+    ruleText: row.suggestion.ruleText,
+    now: row.suggestion.now,
   };
 }
 
@@ -90,13 +95,20 @@ export function toVoteSuggestion(row: { id: string; ruleId: string; multisig: st
 export const suggestionSwapLine = (s: Pick<VoteSuggestion, "sell" | "receive" | "quotedAt">) =>
   `sell ${s.sell} for ~${s.receive} inside the vault (Jupiter quote ${quoteTime(s.quotedAt)})`;
 
+/** "Thresh suggests: sell 0.01 SOL for about 1.37 USDC." (vote flow polish, 2026-12-06). */
+export const suggestsLine = (s: { sell: string; receive: string }) => `Thresh suggests: sell ${s.sell} for about ${s.receive}.`;
+/** The line under it: a suggestion puts nothing on chain. */
+export const NOTHING_TRADED_LINE = "Nothing has been traded yet.";
+/** The button under a suggestion's Telegram message; it opens the suggestion's page, where a member creates the proposal. */
+export const CREATE_PROPOSAL_LABEL = "Create proposal";
+
 /**
- * The Telegram line for a suggestion (brief, 2026-12-06): "Thresh suggests: <swap line>. A member with Propose
- * permission creates it: <link>", then the mainnet warning on mainnet. Never "Thresh drafted". Pure.
+ * The Telegram message for a suggestion made in a chat (vote flow polish, 2026-12-06): "Thresh suggests: sell X for
+ * about Y." / "Nothing has been traded yet.", then the mainnet warning on mainnet. The Create proposal button opens its
+ * page; `link` is only for where no button can (it is then added under the text). Never "Thresh drafted". Pure.
  */
-export function suggestionMessage(s: Pick<VoteSuggestion, "sell" | "receive" | "quotedAt" | "network">, link: string | null): string {
-  const lead = suggestionLine(suggestionSwapLine(s), link);
-  return s.network === "mainnet" ? `${lead}\n${MAINNET_VOTE_WARNING}` : lead;
+export function suggestionMessage(s: Pick<VoteSuggestion, "sell" | "receive" | "network">, link: string | null): string {
+  return [suggestsLine(s), NOTHING_TRADED_LINE, ...(s.network === "mainnet" ? [MAINNET_VOTE_WARNING] : []), ...(link ? [link] : [])].join("\n");
 }
 
 /** "Thresh suggests: <swap line>. A member with Propose permission creates it: <link>" (the alert's line, from its stored swap line). */

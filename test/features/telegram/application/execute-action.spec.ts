@@ -123,19 +123,16 @@ describe("the reply for a suggestion (Level 1: Thresh can't create it on chain)"
     quotedAt: Date.UTC(2026, 11, 6, 4, 30),
     memo: "memo",
     path: `/t/${WALLET}/votes/5d2b1c7e-1f2a-4b3c-8d4e-5f6a7b8c9d0e`,
+    ruleText: "Keep SOL at or below 65% of the treasury",
+    now: "SOL 84.6%",
   };
 
-  it("says Thresh suggests, the swap, who creates it with the link, and the mainnet warning; no vote buttons, nothing logged as drafted", async () => {
+  it("says Thresh suggests, the swap, that nothing is traded, and the mainnet warning, with a Create proposal button to its page; nothing logged as drafted", async () => {
     const d = { ...deps({ status: "suggested", suggestion: SUGGESTION }), voteLinks: { appBaseUrl: "https://thresh.example/", miniAppUrl: "https://t.me/bot/app" } };
     const reply = await executeAction(d, { address: WALLET, network: "mainnet" }, voteAction("mainnet"));
-    expect(reply.line).toBe(
-      [
-        `Thresh suggests: sell 0.01474 SOL for ~0.86619 USDC inside the vault (Jupiter quote 2026-12-06 04:30 UTC). A member with Propose permission creates it: https://thresh.example${SUGGESTION.path}`,
-        "mainnet · approving trades real funds inside the vault",
-      ].join("\n"),
-    );
+    expect(reply.line).toBe(["Thresh suggests: sell 0.01474 SOL for about 0.86619 USDC.", "Nothing has been traded yet.", "mainnet · approving trades real funds inside the vault"].join("\n"));
     expect(reply.line).not.toMatch(/drafted/i);
-    expect(reply.buttons).toEqual([]);
+    expect(reply.buttons).toEqual([{ text: "Create proposal", url: `https://t.me/bot/app?startapp=${SUGGESTION.suggestionId}` }]);
   });
 
   it("an open suggestion asked for again gets the same words", async () => {

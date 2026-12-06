@@ -75,10 +75,10 @@ function cancelRight(member: string, proposal: ProposalVotes): ActionRight {
   return no(`Only an approved proposal can be cancelled (it is ${proposal.status}).`);
 }
 
-/** "Cancelled by 1 of 2": cancel votes so far against the threshold; null while nobody has cancelled. */
+/** "1 of 2 cancelled": cancel votes so far against the threshold; null while nobody has cancelled. */
 export function cancelProgressLine(proposal: ProposalVotes | null, threshold: number | null): string | null {
   if (!proposal || (proposal.cancelledBy.length === 0 && proposal.status !== "Cancelled")) return null;
-  return `Cancelled by ${proposal.cancelledBy.length} of ${threshold ?? "?"}`;
+  return `${proposal.cancelledBy.length} of ${threshold ?? "?"} cancelled`;
 }
 
 /** Disabled actions grouped by their reason, so one reason shows once ("Approve, Reject: ..."). */

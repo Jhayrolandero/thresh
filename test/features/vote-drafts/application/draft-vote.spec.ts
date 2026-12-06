@@ -39,6 +39,7 @@ const state = (permissions: number, transactionIndex = 4): DecodedMultisigState 
   threshold: 2,
   transactionIndex,
   staleTransactionIndex: 0,
+  rentCollector: null,
   members: [
     { key: PROPOSER, permissions },
     { key: "EyCaVTrqM7H93RazvTFj8CKyWMQcar2MpM4DNNkzsS1q", permissions: 7 },

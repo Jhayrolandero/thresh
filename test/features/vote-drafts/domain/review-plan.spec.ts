@@ -10,7 +10,7 @@ describe("planReview", () => {
   it("a swap whose execute fails says the route is stale and points to Cancel proposal; no signing", () => {
     const plan = planReview({ action: "execute", isSwap: true, simulationOk: false, cancelAllowed: true });
     expect(plan).toEqual({ lead: STALE_ROUTE_LINE, canSign: false, offerCancel: true });
-    expect(STALE_ROUTE_LINE).toBe("This swap's route is out of date (the price moved), so it can't execute. Cancel the proposal, then draft a new vote.");
+    expect(STALE_ROUTE_LINE).toBe("The price moved, so this swap can't run any more. Nothing was traded.");
   });
 
   it("the stale-route text is only for a swap's execute: a memo-only or devnet execute, or any other action, gets the plain line", () => {

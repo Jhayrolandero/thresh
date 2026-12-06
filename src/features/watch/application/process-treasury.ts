@@ -3,7 +3,7 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 import { treasuryLabel } from "@/features/treasury/domain/treasury-label";
 import { treasuryHeading } from "@/features/telegram/domain/copy";
-import { voteButtons } from "@/features/telegram/domain/vote-buttons";
+import { suggestionButtons, voteButtons } from "@/features/telegram/domain/vote-buttons";
 import { MAINNET_VOTE_WARNING, votePagePath } from "@/features/vote-drafts/domain/vote-draft";
 
 import type { AlertStore, AlertToStore, StoredAlert } from "../data/alert-repository";
@@ -45,7 +45,7 @@ export type TreasuryWorld = {
  */
 export type VoteResult =
   | { status: "drafted" | "already_open"; squadDraftId: string | null }
-  | { status: "suggested"; squadDraftId: string; swap: string }
+  | { status: "suggested"; squadDraftId: string; swap: string; sell?: string; receive?: string }
   | { status: "none"; reason: string };
 
 export type ProcessDeps = {
@@ -119,7 +119,7 @@ export const emptyResult = (t: WatchedTreasury): TreasuryResult => ({
 });
 
 const withVote = (draft: AlertDraft, result: VoteResult): AlertDraft => {
-  const fact: VoteFact = result.status === "none" ? result : result.status === "suggested" ? { status: "suggested", swap: result.swap } : { status: result.status };
+  const fact: VoteFact = result.status === "none" ? result : result.status === "suggested" ? { status: "suggested", swap: result.swap, ...(result.sell ? { sell: result.sell } : {}), ...(result.receive ? { receive: result.receive } : {}) } : { status: result.status };
   const facts = draft.facts as RuleFacts;
   return { ...draft, facts: { ...facts, vote: fact }, squadDraftId: result.status === "none" ? null : result.squadDraftId };
 };
@@ -234,12 +234,17 @@ async function post(deps: ProcessDeps, treasury: WatchedTreasury, chatId: number
     const suggested = vote?.status === "suggested";
     // A suggestion's link is its page in the app, where a member creates it (it has no proposal on chain yet).
     const voteUrl = !alert.squadDraftId ? null : suggested ? `${deps.appBaseUrl.replace(/\/+$/, "")}${votePagePath(treasury.address, treasury.network, alert.squadDraftId)}` : await deps.voteUrl(alert.squadDraftId);
+    const config = { appBaseUrl: deps.appBaseUrl, miniAppUrl: deps.miniAppUrl ?? null };
+    // A suggestion's button is Create proposal (to its page); a drafted vote's are Vote and Open in Squads.
+    const buttons = !alert.squadDraftId || !voteUrl
+      ? []
+      : suggested
+        ? suggestionButtons(config, { suggestionId: alert.squadDraftId, address: treasury.address, network: treasury.network })
+        : voteButtons(config, { draftId: alert.squadDraftId, address: treasury.address, network: treasury.network });
     const text = telegramText(
       { title: alert.title, body: alert.body, source: alert.source, facts: alert.facts as AlertFacts },
-      { voteUrl, alertsUrl: alertsTabUrl(deps.appBaseUrl, treasury.address, treasury.network), voteWarning: treasury.network === "mainnet" ? MAINNET_VOTE_WARNING : null, heading },
+      { voteUrl, alertsUrl: alertsTabUrl(deps.appBaseUrl, treasury.address, treasury.network), voteWarning: treasury.network === "mainnet" ? MAINNET_VOTE_WARNING : null, heading, createButton: suggested && buttons.length > 0 },
     );
-    // The Vote and Open in Squads buttons, under a rule alert that links a drafted vote.
-    const buttons = alert.squadDraftId && voteUrl && !suggested ? voteButtons({ appBaseUrl: deps.appBaseUrl, miniAppUrl: deps.miniAppUrl ?? null }, { draftId: alert.squadDraftId, address: treasury.address, network: treasury.network }) : [];
     const messageId = await deps.telegram.post(chatId, text, buttons);
     await deps.alerts.markPosted(alert.id, messageId, chatId);
     return true;

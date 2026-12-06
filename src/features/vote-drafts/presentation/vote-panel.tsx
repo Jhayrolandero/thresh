@@ -7,40 +7,68 @@ import { ExternalLinkIcon } from "lucide-react";
 import { ConnectWalletButton } from "@/features/auth/presentation/connect-wallet-button";
 import { OpenInWallet } from "@/features/auth/presentation/open-in-wallet";
 import { sessionVersion, useSessionVersion } from "@/features/auth/presentation/session-signal";
+import type { ShareLimit } from "@/features/rules/domain/share-limit";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import { cn } from "@/lib/utils";
 
 import type { PreparedVote, SubmittedVote } from "../application/vote-on-draft";
+import { STALE_ROUTE_LINE } from "../domain/review-plan";
+import { cardButtons, cardStateOf, kickerOf, olderReadingNotice, readingFromMemo, refundsLine, swapTitle, TURN_ON_REFUNDS, votesSummary, whyLine as whyOf, type CardButtonId } from "../domain/vote-card";
 import { isOpen, isSuggestion, votePagePath } from "../domain/vote-draft";
-import { LOGGED_OUT_LINE, VOTE_ACTIONS, cancelProgressLine, groupReasons, type VoteAction } from "../domain/vote-rights";
+import { LOGGED_OUT_LINE, cancelProgressLine, type VoteAction } from "../domain/vote-rights";
 import { draftVoteAction } from "./actions";
+import { CardFrame, Details, Seats, amberNotice, detailLink, toneNotice } from "./card-frame";
 import { syncPanel } from "./panel-sync";
 import { SignVoteError, prepareWallets, signVoteTransaction } from "./sign-vote";
-import { Review } from "./vote-review";
-import { BUTTON, CAP, MUTED, PRIMARY, SECONDARY } from "./vote-styles";
 import { prepareVoteAction, submitVoteAction, voteStateAction, type VotePanelState } from "./vote-actions";
+import { Review } from "./vote-review";
+import { BUTTON, PRIMARY, SECONDARY } from "./vote-styles";
 
-const LABEL: Record<VoteAction, string> = { approve: "Approve", reject: "Reject", execute: "Execute", cancel: "Cancel proposal" };
-const DONE: Record<VoteAction, string> = { approve: "Approved", reject: "Rejected", execute: "Executed", cancel: "Your cancel vote" };
-/** Once a cancel reaches the threshold (brief, 2026-12-06): the "Draft a new vote" button below it makes the replacement. */
-const CANCELLED_LINE = "Cancelled. Draft a new vote to get a fresh route.";
+const DONE: Record<VoteAction, string> = { approve: "Approved", reject: "Rejected", execute: "Done", cancel: "Your cancel vote" };
+/** Once a cancel reaches the threshold: "Make a fresh one" on the card makes the replacement. */
+const CANCELLED_LINE = "Cancelled. Make a fresh one to get a new price.";
 
 type Step = { kind: "idle" } | { kind: "review"; prepared: PreparedVote } | { kind: "signing"; prepared: PreparedVote } | { kind: "done"; action: VoteAction; sent: SubmittedVote };
 
+/** What the Rules tab knows of the rule behind the vote: its words, its reading now, and its limit when it is a share rule. */
+export type CardRule = { text: string; now: string | null; share: ShareLimit | null };
+/** A simulation that failed, kept after its modal closes so Details can still show it. */
+type Failure = { error: string; logs: string[] };
+
 /**
- * Approve, Reject, Execute and Cancel proposal for the logged-in wallet, on the vote page and
- * under every proposal card. The vote is read on chain (who approved, of how
- * many); each action is built and simulated on the server with no key, shown,
- * then signed by the logged-in wallet in the browser and sent by the server
- * only if it is that same vote. Logged out it asks for a member wallet.
- * `walletBrowse` (the vote page): on a phone with no wallet, offer to reopen
- * the vote in Phantom's or Solflare's browser.
+ * The vote card for a drafted vote (vote flow design): the kicker and status, the swap in words, why, the notice,
+ * the votes and the buttons the logged-in wallet can use now, and Details. The vote is read on chain (who approved, of
+ * how many); each action is built and simulated on the server with no key, shown in a modal, then signed by the
+ * logged-in wallet in the browser and sent by the server only if it is that same vote. Logged out it asks for a member wallet.
+ * `walletBrowse` (the vote page): on a phone with no wallet, offer to reopen the vote in Phantom's or Solflare's browser.
+ * `rule` (the Rules tab) gives the reading now: with it the card says why live and warns when the swap was sized for an older
+ * reading; without it (the vote page) it says what the rule read when the vote was made. `madeAtMs` and `minimumReceive` come
+ * from the draft when the page has it.
  */
-export function VotePanel({ draftId, initial, walletBrowse = false, className }: { draftId: string; initial?: VotePanelState; walletBrowse?: boolean; className?: string }) {
+export function VotePanel({
+  draftId,
+  initial,
+  rule,
+  madeAtMs = null,
+  minimumReceive,
+  walletBrowse = false,
+  className,
+}: {
+  draftId: string;
+  initial?: VotePanelState;
+  rule?: CardRule;
+  madeAtMs?: number | null;
+  minimumReceive?: string;
+  walletBrowse?: boolean;
+  className?: string;
+}) {
   const router = useRouter();
   const [state, setState] = useState<VotePanelState | null>(initial ?? null);
   const [error, setError] = useState<string | null>(null);
   const [step, setStep] = useState<Step>({ kind: "idle" });
+  // An approved swap whose execute failed its simulation: found when someone tries to run it ("Out of date").
+  const [stale, setStale] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
   const [pending, start] = useTransition();
   // Bumped to read the vote through the server action; 0 while the server's own props are current.
   const [want, setWant] = useState(initial ? 0 : 1);
@@ -97,6 +125,10 @@ export function VotePanel({ draftId, initial, walletBrowse = false, className }:
       const result = await prepareVoteAction({ draftId, action });
       if (sessionVersion() !== at) return; // logged in or out meanwhile: it was built for the other wallet
       if (!result.ok) return setError(result.error);
+      const { simulation } = result.data;
+      if (!simulation.ok) setFailure({ error: simulation.error ?? "It would fail on chain.", logs: simulation.logs });
+      // Running a swap that fails its simulation is how an out-of-date route shows (as before); one that passes clears it.
+      if (action === "execute" && state?.vote.swap) setStale(!simulation.ok);
       setStep({ kind: "review", prepared: result.data });
     });
 
@@ -141,6 +173,7 @@ export function VotePanel({ draftId, initial, walletBrowse = false, className }:
         return setError(result.error);
       }
       setStep({ kind: "done", action: prepared.action, sent: result.data });
+      setStale(false);
       const fresh = await reload();
       // The page's own data catches up while the vote is open. A closed one (executed, rejected) drops off the Rules
       // tab on refresh, which would take this panel and its transaction link with it: that waits for the next visit.
@@ -149,119 +182,165 @@ export function VotePanel({ draftId, initial, walletBrowse = false, className }:
 
   if (!state) {
     return (
-      <div data-vote-panel="" className={cn("border border-border bg-raise px-3.5 py-3 text-[13px] text-muted-foreground", className)}>
+      <div data-vote-panel="" className={cn("border border-border bg-card p-5 text-[13px] text-muted-foreground", className)}>
         {error ?? "Reading the vote on chain…"}
       </div>
     );
   }
   const { vote } = state;
-  const reasons = groupReasons(vote.rights);
-  const cancelProgress = cancelProgressLine(vote.proposal, vote.threshold);
+  const status = vote.proposal?.status ?? null;
+  const cardState = cardStateOf(status, stale);
   const busy = pending || step.kind === "signing";
+  const reviewing = step.kind === "review" || step.kind === "signing";
+
+  const voted = vote.wallet && vote.proposal ? (vote.proposal.approvedBy.includes(vote.wallet) ? "approved" : vote.proposal.rejectedBy.includes(vote.wallet) ? "rejected" : null) : null;
+  const buttons = cardButtons({ state: cardState, isSwap: vote.swap !== null, rights: vote.rights, mayCreate: false, voted, member: vote.member, redraft: vote.redraft });
+  const summary = votesSummary({ state: cardState, approved: vote.proposal?.approvedBy.length ?? 0, rejected: vote.proposal?.rejectedBy.length ?? 0, threshold: vote.threshold, voted });
+  const cancelProgress = cancelProgressLine(vote.proposal, vote.threshold);
+  const refunds = refundsLine(cardState, vote.depositRefunds);
+
+  const memo = readingFromMemo(vote.memo);
+  const ruleText = rule?.text ?? memo?.ruleText ?? null;
+  const then = memo?.now ?? null;
+  const why = whyOf({ ruleText, share: rule?.share ?? null, now: rule?.now ?? null, then });
+  const notice =
+    cardState === "stale"
+      ? toneNotice(STALE_ROUTE_LINE, "stale")
+      : cardState === "open"
+        ? ((text) => (text ? amberNotice(text) : null))(olderReadingNotice({ then, now: rule?.now ?? null, madeAtMs }))
+        : null;
+
+  const act = (id: CardButtonId) => (id === "fresh" ? redraft() : prepare(id as VoteAction));
 
   return (
-    <div data-vote-panel="" data-vote-status={vote.proposal?.status ?? "Unknown"} className={cn("flex flex-col gap-3 border border-border bg-raise px-3.5 py-3", className)} aria-busy={busy || undefined}>
-      <div className="flex flex-wrap items-start gap-5">
-        <div className="flex flex-col gap-0.5">
-          <span className={CAP}>Votes</span>
-          <span data-vote-approvals="" className="font-mono text-[13px]">
-            {vote.proposal ? vote.proposal.approvedBy.length : "?"} of {vote.threshold ?? "?"}
-          </span>
-        </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className={CAP}>Approved by</span>
-          <span data-vote-approved-by="" className="font-mono text-[12.5px] text-muted-foreground [overflow-wrap:anywhere]">
-            {vote.proposal && vote.proposal.approvedBy.length > 0 ? vote.proposal.approvedBy.map((k) => shortenAddress(k)).join(", ") : "nobody yet"}
-            {vote.proposal && vote.proposal.rejectedBy.length > 0 ? ` · rejected by ${vote.proposal.rejectedBy.map((k) => shortenAddress(k)).join(", ")}` : ""}
-          </span>
-          {cancelProgress && (
-            <span data-vote-cancels="" className="font-mono text-[12.5px] text-muted-foreground">
-              {cancelProgress}
-              {vote.proposal && vote.proposal.cancelledBy.length > 0 ? `: ${vote.proposal.cancelledBy.map((k) => shortenAddress(k)).join(", ")}` : ""}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {vote.wallet === null ? (
-        <div className="flex flex-wrap items-center gap-3" data-vote-logged-out="">
-          <p className="text-[13px] text-muted-foreground">{LOGGED_OUT_LINE}.</p>
-          <ConnectWalletButton />
-        </div>
-      ) : (
+    <CardFrame
+      data-vote-panel=""
+      data-vote-status={status ?? "Unknown"}
+      data-card-state={cardState}
+      aria-busy={busy || undefined}
+      className={className}
+      state={cardState}
+      kicker={kickerOf({ state: cardState, network: vote.network, transactionIndex: vote.transactionIndex })}
+      title={vote.swap ? swapTitle(vote.swap) : vote.effect}
+      titleHook={{ "data-vote-effect": "" }}
+      why={why}
+      notice={notice}
+      left={
         <>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-1 text-[12.5px] text-dim">Voting as {shortenAddress(vote.wallet)}</span>
-            {VOTE_ACTIONS.map((action) => (
-              <button
-                key={action}
-                type="button"
-                data-vote-action={action}
-                disabled={busy || step.kind === "review" ? true : !vote.rights[action].allowed}
-                title={vote.rights[action].allowed ? undefined : vote.rights[action].reason}
-                onClick={() => prepare(action)}
-                className={cn(BUTTON, !vote.rights[action].allowed ? MUTED : action === "approve" ? PRIMARY : SECONDARY)}
-              >
-                {LABEL[action]}
-              </button>
-            ))}
-          </div>
-          {vote.redraft && step.kind !== "review" && step.kind !== "signing" && (
-            <div className="flex flex-wrap items-center gap-3" data-vote-redraft="">
-              <button type="button" data-vote-redraft-button="" disabled={busy} onClick={redraft} className={cn(BUTTON, PRIMARY)}>
-                Draft a new vote
-              </button>
-              <span className="text-[12.5px] text-dim">This proposal can&apos;t run any more. Thresh drafts a fresh route for the rule, if it is still broken.</span>
+          {vote.wallet === null && (
+            <div className="flex flex-wrap items-center gap-3" data-vote-logged-out="">
+              <p className="text-[14px] text-muted-foreground">{LOGGED_OUT_LINE}.</p>
+              <ConnectWalletButton />
             </div>
           )}
-          {reasons.length > 0 && step.kind !== "review" && step.kind !== "signing" && (
-            <ul className="flex flex-col gap-0.5 text-[12.5px] text-dim" data-vote-reasons="">
-              {reasons.map(({ actions, reason }) => (
-                <li key={reason}>
-                  {actions.map((a) => LABEL[a]).join(", ")}: {reason}
-                </li>
-              ))}
-            </ul>
+          {summary && (
+            <>
+              <Seats seats={summary.seats} />
+              <span data-vote-approvals="" className="text-[14px]">
+                {summary.line}
+              </span>
+              {summary.note && <span className="text-[14px] text-muted-foreground">{summary.note}</span>}
+            </>
+          )}
+          {cancelProgress && (
+            <span data-vote-cancels="" className="text-[14px] text-muted-foreground">
+              {cancelProgress}
+            </span>
+          )}
+          {refunds && (
+            <span data-refunds-off="" className="text-[14px] text-muted-foreground">
+              {refunds}
+            </span>
           )}
         </>
-      )}
-
-      {walletBrowse && (
-        <OpenInWallet
-          path={votePagePath(vote.vault, vote.network, vote.draftId)}
-          lead="No wallet in this browser. Open this vote in your wallet's browser to log in and sign:"
-          orLead="Or open this vote in your wallet's browser to log in and sign:"
-        />
-      )}
-
-      {(step.kind === "review" || step.kind === "signing") && (
-        <Review
-          prepared={step.prepared}
-          isSwap={vote.swap !== null}
-          cancelAllowed={vote.rights.cancel.allowed}
-          signing={step.kind === "signing"}
-          busy={busy}
-          onSign={() => sign(step.prepared)}
-          onCancelProposal={() => prepare("cancel")}
-          onClose={() => setStep({ kind: "idle" })}
-        />
-      )}
-
-      {step.kind === "done" && (
-        <p data-vote-done="" className="inline-flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
-          {step.action === "cancel" && vote.proposal?.status === "Cancelled" ? CANCELLED_LINE : `${DONE[step.action]}: confirmed on ${vote.network}.`}
-          <a href={step.sent.explorerUrl} target="_blank" rel="noreferrer" data-vote-tx="" className="inline-flex items-center gap-1 text-accent-text underline underline-offset-4">
-            {shortenAddress(step.sent.signature, 6)}
-            <ExternalLinkIcon className="size-3.5" />
-          </a>
-        </p>
-      )}
-
-      {error && (
-        <p role="alert" data-vote-error="" className="text-[13px] font-medium text-accent-text">
-          {error}
-        </p>
-      )}
-    </div>
+      }
+      right={
+        <>
+          {refunds && vote.squadsUrl && (
+            <a href={vote.squadsUrl} target="_blank" rel="noreferrer" data-refunds-link="" className={cn(BUTTON, SECONDARY)}>
+              {TURN_ON_REFUNDS}
+            </a>
+          )}
+          {buttons.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              {...(b.id === "fresh" ? { "data-vote-redraft-button": "" } : { "data-vote-action": b.id })}
+              disabled={busy || reviewing}
+              onClick={() => act(b.id)}
+              className={cn(BUTTON, b.primary ? PRIMARY : SECONDARY)}
+            >
+              {b.label}
+            </button>
+          ))}
+        </>
+      }
+      details={
+        <Details>
+          {vote.swap && (
+            <span data-quote-time="">
+              Price from Jupiter at {vote.swap.quotedAt}
+              {minimumReceive ? ` · at least ${minimumReceive} or it doesn't run` : ""}
+            </span>
+          )}
+          <span>
+            Squads proposal #{vote.transactionIndex} · {vote.network} · squad {shortenAddress(vote.multisig)} · {status ?? "status unknown"}
+          </span>
+          <span className="flex flex-wrap gap-4">
+            <a href={vote.explorerUrl} target="_blank" rel="noreferrer" data-explorer-link="" className={detailLink}>
+              Solana Explorer ↗
+            </a>
+            {vote.squadsUrl && (
+              <a href={vote.squadsUrl} target="_blank" rel="noreferrer" data-squads-link="" className={detailLink}>
+                Squads app ↗
+              </a>
+            )}
+          </span>
+          {failure && (
+            <span data-vote-failure="" className="[overflow-wrap:anywhere]">
+              Last check failed: {failure.error}
+              {failure.logs.length > 0 && <pre className="mt-1 max-h-40 overflow-auto bg-background p-2 text-[11px] leading-normal whitespace-pre-wrap">{failure.logs.join("\n")}</pre>}
+            </span>
+          )}
+        </Details>
+      }
+      below={
+        <>
+          {walletBrowse && (
+            <OpenInWallet
+              path={votePagePath(vote.vault, vote.network, vote.draftId)}
+              lead="No wallet in this browser. Open this vote in your wallet's browser to log in and sign:"
+              orLead="Or open this vote in your wallet's browser to log in and sign:"
+            />
+          )}
+          {reviewing && (
+            <Review
+              prepared={step.prepared}
+              isSwap={vote.swap !== null}
+              cancelAllowed={vote.rights.cancel.allowed}
+              signing={step.kind === "signing"}
+              busy={busy}
+              onSign={() => sign(step.prepared)}
+              onCancelProposal={() => prepare("cancel")}
+              onClose={() => setStep({ kind: "idle" })}
+            />
+          )}
+          {step.kind === "done" && (
+            <p data-vote-done="" className="inline-flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
+              {step.action === "cancel" && vote.proposal?.status === "Cancelled" ? CANCELLED_LINE : `${DONE[step.action]}: confirmed on ${vote.network}.`}
+              <a href={step.sent.explorerUrl} target="_blank" rel="noreferrer" data-vote-tx="" className="inline-flex items-center gap-1 text-accent-text underline underline-offset-4">
+                {shortenAddress(step.sent.signature, 6)}
+                <ExternalLinkIcon className="size-3.5" />
+              </a>
+            </p>
+          )}
+          {error && (
+            <p role="alert" data-vote-error="" className="text-[13px] font-medium text-accent-text">
+              {error}
+            </p>
+          )}
+        </>
+      }
+    />
   );
 }

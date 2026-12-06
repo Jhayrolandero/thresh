@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isPublicHttpUrl, miniAppVoteUrl, urlKeyboard, voteButtons } from "@/features/telegram/domain/vote-buttons";
+import { isPublicHttpUrl, miniAppVoteUrl, suggestionButtons, urlKeyboard, voteButtons } from "@/features/telegram/domain/vote-buttons";
 
 const DRAFT = "2b7c9a51-0d2e-4f43-9b8a-5c1d2e3f4a5b";
 const VAULT = "3AKLyQqJy2vtwPD1gbCXB7bCGxhyYf6k7nCRKPwS3idi";
@@ -28,6 +28,19 @@ describe("voteButtons", () => {
       expect(voteButtons({ appBaseUrl, miniAppUrl: null }, { draftId: DRAFT, address: VAULT, network: "mainnet" }).map((b) => b.text)).toEqual(["Open in Squads"]);
     }
     expect(voteButtons({ appBaseUrl: "http://localhost:3100", miniAppUrl: null }, { draftId: DRAFT, address: VAULT, network: "devnet" })).toEqual([]);
+  });
+});
+
+describe("suggestionButtons", () => {
+  it("one button, Create proposal, to the suggestion's page; the Mini App on it when one is set up", () => {
+    expect(suggestionButtons(PUBLIC, { suggestionId: DRAFT, address: VAULT, network: "mainnet" })).toEqual([{ text: "Create proposal", url: `https://thresh.example/t/${VAULT}/votes/${DRAFT}` }]);
+    expect(suggestionButtons({ ...PUBLIC, miniAppUrl: "https://t.me/thresh_treasury_bot/vote" }, { suggestionId: DRAFT, address: VAULT, network: "mainnet" })).toEqual([
+      { text: "Create proposal", url: `https://t.me/thresh_treasury_bot/vote?startapp=${DRAFT}` },
+    ]);
+  });
+
+  it("none where Telegram can't open the link (the text carries it then)", () => {
+    expect(suggestionButtons({ appBaseUrl: "http://localhost:3100", miniAppUrl: null }, { suggestionId: DRAFT, address: VAULT, network: "mainnet" })).toEqual([]);
   });
 });
 

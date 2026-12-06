@@ -25,6 +25,6 @@ export async function readRules(
     if (!r.result) return [];
     const rule = byId.get(r.id);
     const oneShot = rule ? oneShotOf(rule) : undefined;
-    return [{ id: r.id, text: r.text, status: r.result.status, now: r.result.now, detail: r.result.detail, ...(oneShot ? { oneShot } : {}) }];
+    return [{ id: r.id, text: r.text, status: r.result.status, now: r.result.now, detail: r.result.detail, ...(r.share ? { limitPct: r.share.limitPct } : {}), ...(oneShot ? { oneShot } : {}) }];
   });
 }
