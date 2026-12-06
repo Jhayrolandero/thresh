@@ -16,6 +16,7 @@ export const SETUP_VARS = [
   "ADMIN_WALLETS",
   "E2E_SQUAD_MULTISIG",
   "DATABASE_URL",
+  "DATABASE_HTTP_ENDPOINT",
   "AI_PROXY_BASE_URL",
   "AI_PROXY_API_KEY",
   "OPENAI_API_KEY",
@@ -29,6 +30,11 @@ export const SETUP_VARS = [
   "TELEGRAM_BOT_TOKEN",
   "TELEGRAM_BOT_USERNAME",
   "TELEGRAM_MINIAPP_URL",
+  "DEV_BOT_TOKEN",
+  "TELEGRAM_WEBHOOK_SECRET",
+  "TELEGRAM_POLL_FORWARD_URL",
+  "TELEGRAM_API_ROOT",
+  "TELEGRAM_RUN_QUESTION_CAP",
 ] as const;
 
 export type SetupRow = { name: string; set: boolean; /** Only AI_MODEL_AGENT: which provider it points at. */ provider: string | null };

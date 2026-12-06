@@ -11,6 +11,7 @@ import {
 import { PLACEHOLDER_DONE_LINE, PLACEHOLDER_LINE } from "@/features/telegram/domain/copy";
 
 const TARGET = { chatId: -100, messageId: 7 };
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function setup(options: { deleteFails?: boolean; editFails?: boolean; sendFails?: boolean } = {}) {
   const log: string[] = [];
@@ -56,16 +57,21 @@ describe("answer progress", () => {
 
   it("edits to the current step, at most once per 1.5 s and only when the text changes", async () => {
     const { progress, log, advance } = setup();
+    // show() returns at once and edits in the background: let each one land before the clock moves.
+    const show = async (text: string) => {
+      progress.show(TARGET, text);
+      await flush();
+    };
     await progress.start(TARGET);
     advance(PROGRESS_EDIT_EVERY_MS - 1);
-    progress.show(TARGET, "Reading coin prices…"); // too soon
+    await show("Reading coin prices…"); // too soon
     advance(1);
-    progress.show(TARGET, "Reading coin prices…");
-    progress.show(TARGET, "Reading coin prices…"); // same text
+    await show("Reading coin prices…");
+    await show("Reading coin prices…"); // same text
     advance(100);
-    progress.show(TARGET, "Reading the votes…"); // too soon after the edit
+    await show("Reading the votes…"); // too soon after the edit
     advance(PROGRESS_EDIT_EVERY_MS);
-    progress.show(TARGET, "Reading the votes…");
+    await show("Reading the votes…");
     expect(log.filter((l) => l.startsWith("edit"))).toEqual(["edit:55:Reading coin prices…", "edit:55:Reading the votes…"]);
   });
 

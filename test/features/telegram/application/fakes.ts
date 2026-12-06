@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 
 import * as schema from "@/features/treasury/data/db/schema";
-import { treasuries } from "@/features/treasury/data/db/schema";
+import { telegramAnswerProgress, telegramChatTurns, telegramQuestions, treasuries } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { RuleRepository } from "@/features/rules/data/rule-repository";
 import { TelegramRepository } from "@/features/telegram/data/telegram-repository";
@@ -25,12 +25,16 @@ export function testDatabase() {
   const client = new PGlite();
   const db = drizzle(client, { schema });
   return {
+    db,
     treasuries: new TreasuryRepository(db),
     telegram: new TelegramRepository(db),
     rules: new RuleRepository(db),
     migrate: () => migrate(db, { migrationsFolder: "drizzle" }),
     reset: async () => {
       await db.delete(treasuries);
+      await db.delete(telegramQuestions);
+      await db.delete(telegramChatTurns);
+      await db.delete(telegramAnswerProgress);
     },
     close: () => client.close(),
   };

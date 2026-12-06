@@ -65,6 +65,11 @@ describe("createAskThresh", () => {
     }
   });
 
+  it("shows the credit once when the model wrote it in its answer too", async () => {
+    const { ask } = asker({ reply: `SOL is $57.54.\n\n${COINGECKO_ATTRIBUTION}`, steps: [holdingsStep({ tool: "coin_market", id: "m" })] });
+    expect((await ask(QUESTION)).text).toBe(`SOL is $57.54.\n\n${COINGECKO_ATTRIBUTION}`);
+  });
+
   it("no credit when the CoinGecko read failed or never ran", async () => {
     expect((await asker({ result: { kind: "wallet", summary: "No luck." }, steps: [holdingsStep({ status: "failed" })] }).ask(QUESTION)).text).toBe("No luck.");
     expect((await asker({ reply: "Hi!" }).ask(QUESTION)).text).toBe("Hi!");

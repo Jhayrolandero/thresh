@@ -1,4 +1,6 @@
 allowBuilds:
+  "@swc/core": false
+  cbor-extract: false
   bigint-buffer: false
   bufferutil: false
   esbuild: false

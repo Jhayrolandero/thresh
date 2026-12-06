@@ -17,13 +17,13 @@ import {
   pickedTreasuryLine,
   treasuryHeading,
 } from "../domain/copy";
-import { EXPIRED_TEXT, cancelledText, failedText, parseCallbackData, savedText, type PendingAction } from "../domain/pending-action";
+import { EXPIRED_TEXT, UNCONFIRMED_TEXT, cancelledText, failedText, parseCallbackData, savedText, type PendingAction } from "../domain/pending-action";
 import { senderLabel, type IncomingCallback } from "../domain/telegram-message";
 import { choicePage, parseMoreData, parsePickData, type TreasuryChoiceRequest } from "../domain/treasury-choice";
 import { ActionFailedError, type ActionReply } from "./execute-action";
 import type { UrlButton } from "../domain/vote-buttons";
 import { groupTreasuries } from "./group-treasuries";
-import type { TelegramApi } from "./handle-message";
+import type { TelegramApi } from "../domain/telegram-api";
 import { CHOOSE_TREASURY_LINE } from "../domain/copy";
 
 export type CallbackHandlerDeps = {
@@ -32,12 +32,81 @@ export type CallbackHandlerDeps = {
   treasuries: Pick<TreasuryRepository, "getById">;
   /** Makes the confirmed change (done by the Telegram user who tapped Save): the line to show and its link buttons; throws ActionFailedError with a reason safe to show. */
   execute: (target: TreasuryTarget, action: PendingAction["action"], by: number) => Promise<ActionReply>;
-  /** Continues a member's kept question for the treasury a "Which treasury?" button picked (the message handler's resume). */
-  resume?: (choice: TreasuryChoiceRequest, treasuryId: string) => Promise<void>;
+  /** Continues a member's kept question for the treasury a "Which treasury?" button picked (the message handler's resume); updateId is the tap's. */
+  resume?: (choice: TreasuryChoiceRequest, treasuryId: string, updateId?: number) => Promise<void>;
   now: () => number;
-  /** Where Save's work runs (see MessageHandlerDeps.background): a vote can take a while, the tap is answered first. */
+  /**
+   * Hands a claimed Save to whatever makes the change: the webhook starts a durable workflow run (a vote can
+   * take a while, and the tap is answered first). Absent: it runs in this process (see background). A throw
+   * means it could not be handed over: the action is marked failed and the group told.
+   */
+  dispatchSave?: (job: SaveJob) => Promise<void>;
+  /** Where Save's work runs without dispatchSave (see MessageHandlerDeps.background). */
   background?: (work: Promise<void>) => void;
 };
+
+/** A claimed Save, as plain JSON (a workflow run's input): the action (status "running") and the tap that claimed it. */
+export type SaveJob = { actionId: string; callback: IncomingCallback };
+
+type FinishDeps = Pick<CallbackHandlerDeps, "api" | "telegram" | "treasuries" | "execute" | "now">;
+
+/** The treasury's name as the first line, when the group follows several treasuries; null otherwise. */
+async function headingFor(deps: Pick<CallbackHandlerDeps, "telegram" | "treasuries">, chatId: number, treasuryId: string): Promise<string | null> {
+  try {
+    const links = await deps.telegram.listByChat(chatId);
+    if (links.length < 2) return null;
+    const treasury = await deps.treasuries.getById(treasuryId);
+    return treasury ? treasuryHeading(treasuryLabel(treasury)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Makes a claimed change and edits its message to say how it went (saved, or failed with a reason). Runs
+ * once per claim: the claim (pending to running) already decided that this tap is the one. finishById is
+ * the workflow step's entry: an action that is no longer "running" was finished already and is left alone.
+ */
+export function createActionFinisher(deps: FinishDeps) {
+  const edit = (chatId: number, messageId: number, text: string, buttons?: readonly UrlButton[]) => deps.api.editMessage(chatId, messageId, text, buttons).catch(() => {});
+
+  async function finish(action: PendingAction, callback: IncomingCallback) {
+    const messageId = action.messageId ?? callback.messageId;
+    let detail: ActionReply;
+    const heading = await headingFor(deps, action.chatId, action.treasuryId);
+    try {
+      const treasury = await deps.treasuries.getById(action.treasuryId);
+      if (!treasury) throw new ActionFailedError("this treasury isn't watched any more.");
+      detail = await deps.execute({ address: treasury.address, network: treasury.network }, action.action, callback.from.id);
+    } catch (error) {
+      await deps.telegram.finishAction(action.id, "failed", new Date(deps.now())).catch(() => {});
+      const reason = error instanceof ActionFailedError ? error.message : "something went wrong. Nothing was confirmed.";
+      return void (await edit(action.chatId, messageId, headed(heading, failedText(reason))));
+    }
+    // The change is made: whatever happens to the bookkeeping, the group must not be told it failed.
+    await deps.telegram.finishAction(action.id, "saved", new Date(deps.now())).catch(() => {});
+    await edit(action.chatId, messageId, headed(heading, savedText(senderLabel(callback.from), detail.line)), detail.buttons);
+  }
+
+  async function finishById(actionId: string, callback: IncomingCallback) {
+    const action = await deps.telegram.getAction(actionId);
+    if (!action || action.status !== "running") return;
+    await finish(action, callback);
+  }
+
+  /**
+   * The run making the change died mid-way: whether it went through is unknown. An action still "running" is
+   * marked failed and its message says to check Squads before trying again; one already finished is left alone.
+   */
+  async function unconfirmed(actionId: string, callback: IncomingCallback) {
+    const action = await deps.telegram.getAction(actionId);
+    if (!action || action.status !== "running") return;
+    await deps.telegram.finishAction(action.id, "failed", new Date(deps.now()));
+    await edit(action.chatId, action.messageId ?? callback.messageId, headed(await headingFor(deps, action.chatId, action.treasuryId), UNCONFIRMED_TEXT));
+  }
+
+  return { finish, finishById, unconfirmed };
+}
 
 /**
  * A tap on Save, Cancel or a "Which treasury?" button. Only a group admin's tap counts (checked now, not
@@ -60,17 +129,8 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     }
   }
 
-  /** The treasury's name as the first line, when the group follows several treasuries; null otherwise. */
-  async function headingOf(chatId: number, treasuryId: string): Promise<string | null> {
-    try {
-      const links = await deps.telegram.listByChat(chatId);
-      if (links.length < 2) return null;
-      const treasury = await deps.treasuries.getById(treasuryId);
-      return treasury ? treasuryHeading(treasuryLabel(treasury)) : null;
-    } catch {
-      return null;
-    }
-  }
+  const headingOf = (chatId: number, treasuryId: string) => headingFor(deps, chatId, treasuryId);
+  const finisher = createActionFinisher(deps);
 
   /** The action's own message is edited, wherever the tap came from. */
   async function expire(action: PendingAction, callback: IncomingCallback, now: Date) {
@@ -87,25 +147,14 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     const claimed = await deps.telegram.claimAction(action.id, "running", callback.from.id, now);
     if (!claimed) return answer(callback.id, HANDLED_LINE);
     await answer(callback.id, SAVING_LINE);
-    background(finish(claimed, callback));
-  }
-
-  async function finish(action: PendingAction, callback: IncomingCallback) {
-    const messageId = action.messageId ?? callback.messageId;
-    let detail: ActionReply;
-    const heading = await headingOf(action.chatId, action.treasuryId);
+    if (!deps.dispatchSave) return background(finisher.finish(claimed, callback));
     try {
-      const treasury = await deps.treasuries.getById(action.treasuryId);
-      if (!treasury) throw new ActionFailedError("this treasury isn't watched any more.");
-      detail = await deps.execute({ address: treasury.address, network: treasury.network }, action.action, callback.from.id);
-    } catch (error) {
-      await deps.telegram.finishAction(action.id, "failed", new Date(deps.now())).catch(() => {});
-      const reason = error instanceof ActionFailedError ? error.message : "something went wrong. Nothing was confirmed.";
-      return void (await edit(action.chatId, messageId, headed(heading, failedText(reason))));
+      await deps.dispatchSave({ actionId: claimed.id, callback });
+    } catch {
+      // Not handed over: nothing will make the change, so it must not stay "running".
+      await deps.telegram.finishAction(claimed.id, "failed", new Date(deps.now())).catch(() => {});
+      await edit(claimed.chatId, claimed.messageId ?? callback.messageId, headed(await headingOf(claimed.chatId, claimed.treasuryId), failedText("something went wrong. Nothing was changed.")));
     }
-    // The change is made: whatever happens to the bookkeeping, the group must not be told it failed.
-    await deps.telegram.finishAction(action.id, "saved", new Date(deps.now())).catch(() => {});
-    await edit(action.chatId, messageId, headed(heading, savedText(senderLabel(callback.from), detail.line)), detail.buttons);
   }
 
   /**
@@ -140,7 +189,7 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     if (!claimed) return void (await answer(callback.id, HANDLED_LINE));
     await answer(callback.id);
     await edit(callback.chatId, callback.messageId, pickedTreasuryLine(treasuryLabel(treasury)));
-    await deps.resume(claimed, treasury.id);
+    await deps.resume(claimed, treasury.id, callback.updateId);
   }
 
   /** "More…": the next page of treasury buttons, on the same message. Picks nothing, so it claims nothing. */
