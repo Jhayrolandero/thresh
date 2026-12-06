@@ -42,7 +42,7 @@ export function ProposalCard({ draft, note, rule, className }: { draft: VoteDraf
 function StaticCard({ draft, rule }: { draft: VoteDraft; rule?: CardRule }) {
   const state = cardStateOf(draft.proposal?.status ?? null, false);
   const memo = readingFromMemo(draft.memo);
-  const summary = votesSummary({ state, approved: draft.proposal?.approvals ?? 0, rejected: draft.proposal?.rejections ?? 0, threshold: draft.threshold, voted: null });
+  const summary = votesSummary({ state, approved: draft.proposal?.approvals ?? 0, rejected: draft.proposal?.rejections ?? 0, threshold: draft.threshold, voters: draft.voters, voted: null });
   return (
     <CardFrame
       state={state}

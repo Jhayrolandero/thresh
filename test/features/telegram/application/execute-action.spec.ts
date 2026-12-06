@@ -18,6 +18,7 @@ const BASE: VoteDraft = {
   explorerUrl: "https://explorer.solana.com/tx/sig?cluster=devnet",
   squadsUrl: null,
   threshold: 2,
+  voters: 2,
   proposal: { status: "Active", approvals: 0, rejections: 0 },
   transfer: null,
   swap: null,

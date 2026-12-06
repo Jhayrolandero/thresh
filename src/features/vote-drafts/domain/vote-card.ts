@@ -114,22 +114,43 @@ export function cardButtons(input: {
 
 export type VotesSummary = { seats: ("green" | "red" | "empty")[]; line: string; note: string | null };
 
-/** Never more bars than this: a Squad with a large threshold still fits one row. */
+/** Never more bars than this: a Squad with a large threshold still fits one row. The counts in the text are never capped. */
 const MAX_SEATS = 12;
 
 /**
- * The left of the footer: a bar per vote needed ("N of M approved"), and what the viewer did ("You approved · waiting
- * for N more"). A rejected proposal shows its rejections in red; suggested, cancelled and done show none. Pure.
+ * Squads v4 rejection cutoff: a proposal is rejected once its rejections reach voters - threshold + 1, because the
+ * threshold can no longer be met. Wording only: the on-chain status stays the source of truth for the card's state.
  */
-export function votesSummary(input: { state: CardState; approved: number; rejected: number; threshold: number | null; voted: "approved" | "rejected" | null }): VotesSummary | null {
-  const { state, approved, rejected, threshold, voted } = input;
-  const seats = (filled: number, color: "green" | "red") => Array.from({ length: Math.min(Math.max(threshold ?? 0, filled), MAX_SEATS) }, (_, i) => (i < filled ? color : ("empty" as const)));
-  if (state === "open" || state === "ready" || state === "stale") {
+export const rejectionsToReject = (voters: number, threshold: number): number => voters - threshold + 1;
+
+/**
+ * The footer's votes. Bars: one per member who can vote, green for each approval, then red for each rejection, then
+ * grey for those who haven't voted (cancelled votes are not drawn). Text while open: "2 approved · 1 rejected · needs 2
+ * to pass" (the rejected part only when there is one); ready and done: "2 approved" (plus the rejected part); rejected:
+ * "1 rejected". The viewer's own line stays on an open vote. Suggested, cancelled and unknown show none. Pure.
+ */
+export function votesSummary(input: {
+  state: CardState;
+  approved: number;
+  rejected: number;
+  threshold: number | null;
+  /** Members with Vote permission; null when the member list wasn't read (the bars then follow the threshold). */
+  voters: number | null;
+  voted: "approved" | "rejected" | null;
+}): VotesSummary | null {
+  const { state, approved, rejected, threshold, voters, voted } = input;
+  if (state === "suggested" || state === "cancelled" || state === "unknown") return null;
+  const total = Math.min(Math.max(voters ?? threshold ?? 0, approved + rejected), MAX_SEATS);
+  const green = Math.min(approved, total);
+  const red = Math.min(rejected, total - green);
+  const seats = Array.from({ length: total }, (_, i): "green" | "red" | "empty" => (i < green ? "green" : i < green + red ? "red" : "empty"));
+  if (state === "rejected") return { seats, line: `${rejected} rejected`, note: null };
+  const rejectedPart = rejected > 0 ? ` · ${rejected} rejected` : "";
+  if (state === "open") {
     const note = voted === "approved" ? `You approved · waiting for ${Math.max((threshold ?? approved + 1) - approved, 1)} more` : voted === "rejected" ? "You rejected" : null;
-    return { seats: seats(approved, "green"), line: `${approved} of ${threshold ?? "?"} approved`, note: state === "open" ? note : null };
+    return { seats, line: `${approved} approved${rejectedPart} · needs ${threshold ?? "?"} to pass`, note };
   }
-  if (state === "rejected") return { seats: seats(rejected, "red"), line: `${rejected} rejected · nothing traded`, note: null };
-  return null;
+  return { seats, line: `${approved} approved${rejectedPart}`, note: null };
 }
 
 /** The reading of a share rule as the rules write it: "SOL 77.9%". Anything else (a dollar level, "1 in 24h") is not one. */

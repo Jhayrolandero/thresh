@@ -44,6 +44,8 @@ export type VoteDraft = {
   squadsUrl: string | null;
   /** Votes needed to pass. */
   threshold: number;
+  /** Members with Vote permission: one bar each on the card. */
+  voters: number;
   /** Read back from chain; null when the read failed. */
   proposal: ProposalState | null;
   /** The stand-in transfer (devnet); null for a draft read back from storage (the amount is on chain) and on mainnet. */

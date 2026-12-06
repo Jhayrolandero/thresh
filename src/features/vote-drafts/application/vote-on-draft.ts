@@ -9,7 +9,7 @@ import type { BuiltVote, VoteChainState, VoteInput, VoteMatch } from "../data/vo
 import { swapFromMemo, type SwapWords } from "../domain/draft-memo";
 import { refundsOf, type DepositRefunds } from "../domain/vote-card";
 import { draftLink, explorerTxUrl, offersRedraft, squadsProposalUrl } from "../domain/vote-draft";
-import { describeEffect, refuseAll, voteRights, type ProposalVotes, type VoteAction, type VoteRights } from "../domain/vote-rights";
+import { describeEffect, refuseAll, voteRights, votersOf, type ProposalVotes, type VoteAction, type VoteRights } from "../domain/vote-rights";
 
 /** One network's chain, as voting uses it. No key: the member's wallet signs. */
 export type VoteChain = {
@@ -56,6 +56,8 @@ export type VoteView = {
   /** Offer "Draft a new vote": this is the rule's latest proposal and it was cancelled or rejected. */
   redraft: boolean;
   threshold: number | null;
+  /** Members with Vote permission (one bar each on the card); null when the Squad wasn't read. */
+  voters: number | null;
   proposal: ProposalVotes | null;
   /** What executing it does, in words. */
   effect: string;
@@ -124,6 +126,7 @@ async function load(deps: VoteDeps, draftId: string, wallet: string | null): Pro
     ruleId: draft.ruleId,
     redraft: await isRedraftable(deps, found, state.proposal),
     threshold: state.multisig?.threshold ?? null,
+    voters: state.multisig ? votersOf(state.multisig.members) : null,
     proposal: state.proposal,
     effect: describeEffect(state.effect, shortenAddress),
     memo,

@@ -15,6 +15,11 @@ const EXECUTE = 4;
 
 export type VoteMember = { key: string; permissions: number };
 
+/** Members with Vote permission (bit 2): the vote card draws one bar for each of them. */
+export function votersOf(members: readonly VoteMember[]): number {
+  return members.filter((m) => (m.permissions & VOTE) !== 0).length;
+}
+
 /** A proposal as the vote panel reads it from chain: who voted, not only how many. */
 export type ProposalVotes = { status: ProposalStatus; approvedBy: string[]; rejectedBy: string[]; cancelledBy: string[] };
 

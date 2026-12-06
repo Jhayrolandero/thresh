@@ -96,7 +96,7 @@ function setup(options: SetupOptions = {}) {
 describe("checkDraftAvailability", () => {
   it("mainnet: available where Thresh can propose and nothing more, read on chain", async () => {
     const { deps, reader } = setup();
-    expect(await checkDraftAvailability(deps, MAINNET)).toEqual({ available: true, threshold: 2, transactionIndex: 4 });
+    expect(await checkDraftAvailability(deps, MAINNET)).toEqual({ available: true, threshold: 2, voters: 1, transactionIndex: 4 });
     expect(reader.readMultisig).toHaveBeenCalledWith(CHECK_MULTISIG);
   });
 
@@ -136,7 +136,7 @@ describe("checkDraftAvailability", () => {
 
   it("available with Initiate only", async () => {
     const { deps } = setup();
-    expect(await checkDraftAvailability(deps, TREASURY)).toEqual({ available: true, threshold: 2, transactionIndex: 4 });
+    expect(await checkDraftAvailability(deps, TREASURY)).toEqual({ available: true, threshold: 2, voters: 1, transactionIndex: 4 });
   });
 });
 

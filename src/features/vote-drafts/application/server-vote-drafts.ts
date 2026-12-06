@@ -24,6 +24,7 @@ import { brokenRuleInput } from "./broken-rule-source";
 import { checkDraftAvailability, draftVote, fromStored, settlePending, type DraftDeps, type DraftTreasury } from "./draft-vote";
 import { holdingsView } from "./holdings-view";
 import { readVoteStatus, type VoteStatusResult } from "./vote-status";
+import { votersOf } from "../domain/vote-rights";
 
 export type Target = { address: string; network: SolanaNetwork };
 
@@ -65,17 +66,17 @@ export function voteRefusalFor(network: SolanaNetwork): string | null {
 const toDraftTreasury = (t: WatchedTreasury): DraftTreasury => ({ id: t.id, network: t.network, address: t.address, multisig: t.multisigAddress });
 
 /** Whether the Rules tab offers "Draft a vote": Thresh drafts it ("draft"), or suggests it for a member to create ("suggest", Level 1). */
-export type DraftingAvailability = { available: true; threshold: number; mode: "draft" | "suggest" } | { available: false; reason: string };
+export type DraftingAvailability = { available: true; threshold: number; voters: number; mode: "draft" | "suggest" } | { available: false; reason: string };
 
 /** Whether the Rules tab offers "Draft a vote" for this treasury (devnet or mainnet), and why not. Never throws. */
 export async function getDraftAvailability(treasury: WatchedTreasury): Promise<DraftingAvailability> {
   try {
     const deps = serverDeps(treasury.network);
     const availability = await checkDraftAvailability(deps, toDraftTreasury(treasury));
-    if (availability.available) return { available: true, threshold: availability.threshold, mode: "draft" };
+    if (availability.available) return { available: true, threshold: availability.threshold, voters: availability.voters, mode: "draft" };
     if (!suggestsInstead(availability.code, treasury.network) || !treasury.multisigAddress) return { available: false, reason: availability.reason };
     const state = await deps.reader.readMultisig(treasury.multisigAddress);
-    return state ? { available: true, threshold: state.threshold, mode: "suggest" } : { available: false, reason: availability.reason };
+    return state ? { available: true, threshold: state.threshold, voters: votersOf(state.members), mode: "suggest" } : { available: false, reason: availability.reason };
   } catch {
     return { available: false, reason: readFailedLine(treasury.network) };
   }
@@ -98,7 +99,7 @@ export async function getOpenSuggestions(treasury: WatchedTreasury, ruleIds: str
  * shown while it is still Active or Draft. Empty when none, or when chain or
  * database could not be read: the page still shows the rules.
  */
-export async function getOpenDrafts(treasury: WatchedTreasury, ruleIds: string[], threshold: number): Promise<Record<string, VoteDraft>> {
+export async function getOpenDrafts(treasury: WatchedTreasury, ruleIds: string[], threshold: number, voters: number): Promise<Record<string, VoteDraft>> {
   if (ruleIds.length === 0) return {};
   try {
     const deps = serverDeps(treasury.network);
@@ -114,7 +115,7 @@ export async function getOpenDrafts(treasury: WatchedTreasury, ruleIds: string[]
         const proposal = await deps.reader.readProposal(row.multisig, row.transactionIndex);
         if (!proposal || !isOpen(proposal.status)) return null;
         const memo = await deps.reader.vaultMemo(row.multisig, row.transactionIndex).catch(() => null);
-        return [ruleId, fromStored(row, { threshold, proposal, network: treasury.network, vault: treasury.address, memo })] as const;
+        return [ruleId, fromStored(row, { threshold, voters, proposal, network: treasury.network, vault: treasury.address, memo })] as const;
       }),
     );
     return Object.fromEntries(entries.filter((e) => e !== null));

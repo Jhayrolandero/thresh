@@ -10,6 +10,7 @@ import { draftMemo, isSwapMemo } from "../domain/draft-memo";
 import { LAMPORTS_PER_SOL, formatSol, sizeDraft } from "../domain/draft-size";
 import { CANNOT_PROPOSE_LINE, MAINNET_READ_ONLY_LINE, NO_KEY_LINE, checkProposer } from "../domain/proposer-permission";
 import type { HoldingsView } from "../domain/swap-plan";
+import { votersOf } from "../domain/vote-rights";
 import { draftLink, isOpen, squadsProposalUrl, type DraftOutcome, type ProposalState, type VoteDraft } from "../domain/vote-draft";
 import { CREATE_HEADROOM_BYTES, pickFeePayer, suggestsInstead, toVoteSuggestion, type DraftRefusalCode, type SuggestionDetails } from "../domain/vote-suggestion";
 import { fitsMemberCreate } from "../data/squads-chain";
@@ -37,7 +38,7 @@ export type DraftDeps = {
   now?: () => number;
 };
 
-export type Availability = { available: true; threshold: number; transactionIndex: number } | { available: false; reason: string; code: DraftRefusalCode };
+export type Availability = { available: true; threshold: number; voters: number; transactionIndex: number } | { available: false; reason: string; code: DraftRefusalCode };
 
 /** Drafts only ever go to vault 0, the treasury's main vault. */
 const VAULT_INDEX = 0;
@@ -76,7 +77,7 @@ async function checkSquad(deps: Pick<DraftDeps, "reader" | "sender">, treasury: 
   if (!state) return { available: false, code: "other", reason: `${CANNOT_PROPOSE_LINE}: no Squads v4 multisig was found on ${treasury.network}.` };
   const proposer = checkProposer(state.members, deps.sender.proposer);
   if (!proposer.ok) return { available: false, code: proposer.code, reason: proposer.reason };
-  return { available: true, threshold: state.threshold, transactionIndex: state.transactionIndex };
+  return { available: true, threshold: state.threshold, voters: votersOf(state.members), transactionIndex: state.transactionIndex };
 }
 
 type Ready = { ok: true; availability: Extract<Availability, { available: true }>; multisig: string; sender: DraftSender } | { ok: false; reason: string; code: DraftRefusalCode };
@@ -157,7 +158,7 @@ export async function draftVote(deps: DraftDeps, treasury: DraftTreasury, rule: 
       const proposal = await deps.reader.readProposal(previous.multisig, previous.transactionIndex);
       if (proposal && isOpen(proposal.status)) {
         const memo = await deps.reader.vaultMemo(previous.multisig, previous.transactionIndex).catch(() => null);
-        return { status: "already_open", draft: fromStored(previous, { threshold: availability.threshold, proposal, network: treasury.network, vault: treasury.address, memo }) };
+        return { status: "already_open", draft: fromStored(previous, { threshold: availability.threshold, voters: availability.voters, proposal, network: treasury.network, vault: treasury.address, memo }) };
       }
     }
     // A suggestion made while Thresh couldn't create votes (e.g. before its key was topped up) is still creatable by a
@@ -187,6 +188,7 @@ export async function draftVote(deps: DraftDeps, treasury: DraftTreasury, rule: 
     explorerUrl: draftLink(signature, proposalPda, treasury.network),
     squadsUrl: squadsProposalUrl(treasury.network, treasury.address),
     threshold: availability.threshold,
+    voters: availability.voters,
     proposal: await readBack(deps.reader, multisig, transactionIndex),
     ...built.details,
   };
@@ -228,7 +230,7 @@ async function suggestVote(deps: DraftDeps, treasury: DraftTreasury, rule: Broke
     const proposal = await deps.reader.readProposal(previous.multisig, previous.transactionIndex);
     if (proposal && isOpen(proposal.status)) {
       const memo = await deps.reader.vaultMemo(previous.multisig, previous.transactionIndex).catch(() => null);
-      return { status: "already_open", draft: fromStored(previous, { threshold: state.threshold, proposal, network: treasury.network, vault: treasury.address, memo }) };
+      return { status: "already_open", draft: fromStored(previous, { threshold: state.threshold, voters: votersOf(state.members), proposal, network: treasury.network, vault: treasury.address, memo }) };
     }
   }
   const open = await deps.store.openSuggestionForRule(treasury.id, ruleId);
@@ -360,14 +362,14 @@ async function readBack(reader: SquadsReader, multisig: string, transactionIndex
   }
 }
 
-export type StoredContext = { threshold: number; proposal: ProposalState; network: SolanaNetwork; vault: string; memo: string | null };
+export type StoredContext = { threshold: number; voters: number; proposal: ProposalState; network: SolanaNetwork; vault: string; memo: string | null };
 
 /**
  * A stored draft as the app shows it. Only its address is stored: what it
  * does is on chain, so the memo is read back from the vault transaction (it
  * names the swap and its quote time on mainnet).
  */
-export function fromStored(row: StoredDraft, { threshold, proposal, network, vault, memo }: StoredContext): VoteDraft {
+export function fromStored(row: StoredDraft, { threshold, voters, proposal, network, vault, memo }: StoredContext): VoteDraft {
   return {
     draftId: row.id,
     ruleId: row.ruleId,
@@ -379,6 +381,7 @@ export function fromStored(row: StoredDraft, { threshold, proposal, network, vau
     explorerUrl: draftLink(row.signature, row.proposalPda, network),
     squadsUrl: squadsProposalUrl(network, vault),
     threshold,
+    voters,
     proposal,
     transfer: null,
     swap: null,

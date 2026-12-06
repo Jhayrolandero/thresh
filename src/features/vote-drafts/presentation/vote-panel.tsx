@@ -195,7 +195,7 @@ export function VotePanel({
 
   const voted = vote.wallet && vote.proposal ? (vote.proposal.approvedBy.includes(vote.wallet) ? "approved" : vote.proposal.rejectedBy.includes(vote.wallet) ? "rejected" : null) : null;
   const buttons = cardButtons({ state: cardState, isSwap: vote.swap !== null, rights: vote.rights, mayCreate: false, voted, member: vote.member, redraft: vote.redraft });
-  const summary = votesSummary({ state: cardState, approved: vote.proposal?.approvedBy.length ?? 0, rejected: vote.proposal?.rejectedBy.length ?? 0, threshold: vote.threshold, voted });
+  const summary = votesSummary({ state: cardState, approved: vote.proposal?.approvedBy.length ?? 0, rejected: vote.proposal?.rejectedBy.length ?? 0, threshold: vote.threshold, voters: vote.voters, voted });
   const cancelProgress = cancelProgressLine(vote.proposal, vote.threshold);
   const refunds = refundsLine(cardState, vote.depositRefunds);
 
