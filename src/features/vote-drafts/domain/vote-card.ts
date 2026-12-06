@@ -74,8 +74,10 @@ const button = (id: CardButtonId, primary: boolean, label: string = BUTTON_LABEL
 /**
  * The buttons this viewer can use right now, in order (secondary first, primary last): nothing disabled, nothing
  * with a reason. Logged out or not a member: none. A vote the viewer already cast hides Approve and Reject.
- * Cancel shows only on an out-of-date proposal. "Make a fresh one" is for members, on a cancelled or rejected one
- * that is its rule's latest. Pure.
+ * On an approved proposal, cancel is by permission: any member who may cancel sees a secondary "Cancel this proposal"
+ * next to "Run the swap" (primary, only for members who may execute), so a stale proposal can be cancelled by members who
+ * never pressed Run (Squads needs a threshold of cancels). Once a run failed its simulation the card is out of date and
+ * Cancel is the primary. "Make a fresh one" is for members, on a cancelled or rejected one that is its rule's latest. Pure.
  */
 export function cardButtons(input: {
   state: CardState;
@@ -99,7 +101,7 @@ export function cardButtons(input: {
       if (input.voted) return [];
       return [...(can("reject") ? [button("reject", false)] : []), ...(can("approve") ? [button("approve", true)] : [])];
     case "ready":
-      return can("execute") ? [button("execute", true, input.isSwap ? BUTTON_LABEL.execute : "Run it")] : [];
+      return [...(can("cancel") ? [button("cancel", false)] : []), ...(can("execute") ? [button("execute", true, input.isSwap ? BUTTON_LABEL.execute : "Run it")] : [])];
     case "stale":
       return can("cancel") ? [button("cancel", true)] : [];
     case "rejected":

@@ -75,19 +75,29 @@ describe("which buttons show, per state and viewer", () => {
     expect(ids({ state: "open", rights: null })).toEqual([]);
   });
 
-  it("ready to run: Run the swap only for a member who may execute (a non-swap says Run it)", () => {
+  it("ready to run: Run the swap (primary) only for a member who may execute; a non-swap says Run it", () => {
     expect(cardButtons({ state: "ready", isSwap: true, rights: rights(["execute"]), mayCreate: false, voted: null, member: true, redraft: false })).toEqual([{ id: "execute", label: "Run the swap", primary: true }]);
     expect(cardButtons({ state: "ready", isSwap: false, rights: rights(["execute"]), mayCreate: false, voted: null, member: true, redraft: false })[0].label).toBe("Run it");
-    expect(ids({ state: "ready", rights: rights(["approve", "reject", "cancel"]) })).toEqual([]);
+    expect(ids({ state: "ready", rights: rights(["approve", "reject"]) })).toEqual([]);
   });
 
-  it("out of date: Cancel this proposal, only for a member who may cancel; never Run the swap", () => {
-    expect(cardButtons({ state: "stale", isSwap: true, rights: rights(["cancel", "execute"]), mayCreate: false, voted: null, member: true, redraft: false }).map((b) => b.label)).toEqual(["Cancel this proposal"]);
+  it("ready to run: a vote-only member (no Execute) can cancel it, with a secondary Cancel this proposal and no Run", () => {
+    expect(cardButtons({ state: "ready", isSwap: true, rights: rights(["cancel"]), mayCreate: false, voted: null, member: true, redraft: false })).toEqual([{ id: "cancel", label: "Cancel this proposal", primary: false }]);
+  });
+
+  it("ready to run: a member who may execute and cancel sees Cancel (secondary) before Run the swap (primary); a second member sees Cancel without having pressed Run", () => {
+    const both = cardButtons({ state: "ready", isSwap: true, rights: rights(["execute", "cancel"]), mayCreate: false, voted: null, member: true, redraft: false });
+    expect(both).toEqual([
+      { id: "cancel", label: "Cancel this proposal", primary: false },
+      { id: "execute", label: "Run the swap", primary: true },
+    ]);
+    // Their own cancel already counted (rights.cancel is refused): only Run is left.
+    expect(ids({ state: "ready", rights: rights(["execute"]) })).toEqual(["execute"]);
+  });
+
+  it("out of date (a run failed its simulation): Cancel this proposal becomes the primary, only for a member who may cancel; never Run the swap", () => {
+    expect(cardButtons({ state: "stale", isSwap: true, rights: rights(["cancel", "execute"]), mayCreate: false, voted: null, member: true, redraft: false }).map((b) => [b.label, b.primary])).toEqual([["Cancel this proposal", true]]);
     expect(ids({ state: "stale", rights: rights([]) })).toEqual([]);
-  });
-
-  it("an approved proposal that still runs has no Cancel button", () => {
-    expect(ids({ state: "ready", rights: rights(["cancel"]) })).toEqual([]);
   });
 
   it("cancelled or rejected: Make a fresh one for a member when it is the rule's latest; nobody else, nothing otherwise", () => {
