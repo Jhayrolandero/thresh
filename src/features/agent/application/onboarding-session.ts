@@ -88,6 +88,8 @@ export type OnboardingDeps = {
   rename?: RenameChatDep;
   /** Without it the chat has no vote tools. */
   votes?: VoteChatDeps;
+  /** The refusal for a vote on this network when this server has no proposer key for it, else null. Checked before a group's vote is proposed or offered. */
+  voteRefusal?: (network: SolanaNetwork) => string | null;
   /** CoinGecko balances for a mainnet wallet. Only called for mainnet. The signal cancels the request. */
   getHoldings: (address: string, signal: AbortSignal) => Promise<HoldingsSummary>;
   /** Resolves the token a rule's swap action names (CoinGecko); without it such a rule is refused with the reason. */
@@ -587,6 +589,8 @@ export function createOnboardingSession(
 
   /** Group chat: a vote is only proposed (the rule must be broken now); an admin's Save drafts it. */
   function proposeVote(rule: ChatRule) {
+    const noKey = deps.voteRefusal?.(rule.treasury.network);
+    if (noKey) return { refused: noKey };
     if (rule.status !== "broken") return { refused: CHANGE_REFUSALS.notBroken };
     const recorded = propose({ kind: "draft_vote", ruleId: rule.id, ruleText: rule.text, network: rule.treasury.network });
     return isRefusal(recorded) ? recorded : { status: "proposed", note: PROPOSED_NOTE };
@@ -615,6 +619,10 @@ export function createOnboardingSession(
     const listed = ids.flatMap((id) => listedRules.get(id) ?? []);
     if (listed.length !== ids.length) return { refused: CHANGE_REFUSALS.choiceNeedsListedRules };
     const fits = action === "vote" ? listed.filter((r) => r.status === "broken") : listed;
+    if (action === "vote") {
+      const noKey = fits.map((r) => deps.voteRefusal?.(r.treasury.network)).find((refusal) => refusal);
+      if (noKey) return { refused: noKey };
+    }
     if (fits.length === 0) return { refused: CHANGE_REFUSALS.noneBroken };
     if (fits.length > MAX_CHOICE_RULES) return { refused: CHANGE_REFUSALS.tooManyToChoose };
     if (fits.length === 1) return action === "vote" ? proposeVote(fits[0]) : changeRule(fits[0].id, action);

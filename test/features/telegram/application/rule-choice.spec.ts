@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { RuleChoice } from "@/features/agent/domain/proposed-action";
 import type { AskThresh, GroupAnswer } from "@/features/telegram/application/ask-thresh";
 import { executeAction } from "@/features/telegram/application/execute-action";
+import { noKeyReason } from "@/features/vote-drafts/domain/proposer-permission";
 import { createCallbackHandler } from "@/features/telegram/application/handle-callback";
 import { createMessageHandler } from "@/features/telegram/application/handle-message";
 import { createChatLimiter } from "@/features/telegram/domain/chat-limiter";
@@ -40,6 +41,8 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
   let handle: ReturnType<typeof createMessageHandler>;
   let handleCallback: ReturnType<typeof createCallbackHandler>;
   let treasuryId: string;
+  /** Whether this server has no proposer key for the network (the picker's vote refusal). */
+  let keyless = false;
 
   const settle = () => Promise.all(work.splice(0));
   /** The member asks; Thresh finds several rules that fit and the picker is posted. */
@@ -57,6 +60,7 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
     treasuryId = (await database.treasuries.watch({ address: WALLET, network: "devnet", kind: "wallet", label: "Studio" })).id;
     await database.telegram.link({ treasuryId, chatId: CHAT, chatTitle: "Studio team", now: new Date(T0) });
     clock = T0;
+    keyless = false;
     api = fakeApi();
     ask = vi.fn<AskThresh>();
     work = [];
@@ -77,6 +81,7 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
       treasuries: database.treasuries,
       execute: (target, action, by) => executeAction(executeDeps as never, target, action, by),
       resume: handle.resume,
+      voteRefusal: (network) => (keyless ? noKeyReason(network) : null),
       now: () => clock,
       background: (w) => work.push(w),
     });
@@ -121,6 +126,27 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
       const picker = await asked({ ...offer("pause"), actions: [rename] });
       expect(api.buttons.map((b) => b.text)).toEqual([`${proposalText(rename)}\n\n${PROPOSAL_FOOTER}`]);
       expect(picker.text).toBe(`Which rule should I pause?\n\n1. ${SOL.text}\n2. ${COIN.text}`);
+    });
+  });
+
+  describe("no proposer key on this server", () => {
+    it("a stale vote picker tap gets the no-key sentence, and nothing is posted", async () => {
+      const picker = await asked(offer("vote"));
+      keyless = true;
+      const sent = api.sent.length;
+      await handleCallback(tap(picker.choices[0].data, MEMBER, { messageId: picker.messageId }));
+      await settle();
+      expect(api.answers.at(-1)).toMatchObject({ text: noKeyReason("devnet"), alert: true });
+      expect(api.sent.length).toBe(sent);
+      expect(api.edits).toEqual([]);
+    });
+
+    it("a pause picker still works without a key", async () => {
+      const picker = await asked(offer("pause"));
+      keyless = true;
+      await handleCallback(tap(picker.choices[0].data, MEMBER, { messageId: picker.messageId }));
+      await settle();
+      expect(api.edits).toEqual([{ chatId: CHAT, messageId: picker.messageId, text: `Which rule should I pause?\n\n1. ${SOL.text}\n2. ${COIN.text}\n\nPausing: 1. ${SOL.text}` }]);
     });
   });
 

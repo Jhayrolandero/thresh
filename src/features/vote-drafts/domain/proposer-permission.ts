@@ -1,3 +1,5 @@
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
+
 /** Squads v4 permission bits (state/multisig.rs): Initiate 1, Vote 2, Execute 4. */
 const INITIATE = 1;
 const VOTE = 2;
@@ -10,6 +12,13 @@ export type ProposerCheck = { ok: true } | { ok: false; reason: string };
 /** The menu's line where Thresh can't propose (brief, 2026-12-04). */
 export const CANNOT_PROPOSE_LINE = "Thresh can only draft votes on a Squads where it's a member with Propose permission";
 export const MAINNET_READ_ONLY_LINE = "mainnet: read-only";
+/** This server holds no proposer key for the network (THRESH_PROPOSER_SECRET / THRESH_MAINNET_PROPOSER_SECRET). */
+export const NO_KEY_LINE = "Thresh's proposer key isn't set up on this server, so it can't draft votes.";
+
+/** The refusal for drafting a vote on a network this server has no key for. Mainnet keeps its "mainnet: read-only" prefix. */
+export function noKeyReason(network: SolanaNetwork): string {
+  return network === "mainnet" ? `${MAINNET_READ_ONLY_LINE}. ${NO_KEY_LINE}` : NO_KEY_LINE;
+}
 
 /**
  * Thresh may draft only as a member that can propose and nothing more: with

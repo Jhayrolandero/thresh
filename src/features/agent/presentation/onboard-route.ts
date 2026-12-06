@@ -13,7 +13,7 @@ import { renameServerTreasuriesAt } from "@/features/treasury/application/server
 import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/server-client";
 import { readServerHoldings } from "@/features/treasury/data/coingecko/server-holdings";
 import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rpc";
-import { draftVoteForRule, listRulesAt, listVoteStatus } from "@/features/vote-drafts/application/server-vote-drafts";
+import { draftVoteForRule, listRulesAt, listVoteStatus, voteRefusalFor } from "@/features/vote-drafts/application/server-vote-drafts";
 import { checkEditRightsFor, resolveWatchOwner, sessionFromRequest } from "@/features/auth/application/server-auth";
 import { EditRefusedError, rowsAt } from "@/features/auth/domain/edit-rights";
 import { squadsVaultIndex } from "@/features/treasury/data/solana/squads";
@@ -172,6 +172,7 @@ export function createServerOnboardingDeps(wallet: string | null = null): Onboar
         return outcome;
       },
     },
+    voteRefusal: voteRefusalFor,
     resolveToken: createTokenResolver(coingecko),
     coingecko,
     // The same rule evaluation the dashboard shows; read-only.

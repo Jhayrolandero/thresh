@@ -17,6 +17,7 @@ import { readDraftDestination, readProposerSecret } from "../data/draft-env";
 import { createJupiterClient } from "../data/jupiter-client";
 import { SquadDraftRepository } from "../data/squad-draft-repository";
 import { createDraftSender, createSquadsReader, proposerKeypair, simulateVaultMessage } from "../data/squads-chain";
+import { noKeyReason } from "../domain/proposer-permission";
 import { isOpen, type ChatRule, type DraftOutcome, type VoteDraft } from "../domain/vote-draft";
 import { brokenRuleInput } from "./broken-rule-source";
 import { checkDraftAvailability, draftVote, fromStored, settlePending, type Availability, type DraftDeps, type DraftTreasury } from "./draft-vote";
@@ -47,6 +48,14 @@ function serverDeps(network: SolanaNetwork): DraftDeps & { store: SquadDraftRepo
     simulateVault: proposer ? (plan) => simulateVaultMessage(connection, plan, proposer.publicKey) : undefined,
     onStoreFailure: (draft) => console.error(`squad draft not marked submitted (stays pending): ${draft.proposalPda}`),
   };
+}
+
+/**
+ * The refusal for drafting a vote on this network when this server has no proposer key for it (the same key read
+ * serverDeps sends with); null when it has one. The chat and the picker refuse with it before anything is posted.
+ */
+export function voteRefusalFor(network: SolanaNetwork): string | null {
+  return readProposerSecret(network) ? null : noKeyReason(network);
 }
 
 const toDraftTreasury = (t: WatchedTreasury): DraftTreasury => ({ id: t.id, network: t.network, address: t.address, multisig: t.multisigAddress });

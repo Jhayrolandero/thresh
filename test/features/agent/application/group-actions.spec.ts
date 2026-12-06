@@ -5,6 +5,7 @@ import { groupInstructions } from "@/features/agent/application/onboarding-promp
 import { CHAT_COMPILE_RULE_DESCRIPTION, COMPILE_RULE_DESCRIPTION } from "@/features/rules/application/compile-rule";
 import type { OnboardingDeps } from "@/features/agent/application/onboarding-session";
 import { createSolanaRpc } from "@/features/treasury/data/solana/solana-rpc";
+import { noKeyReason } from "@/features/vote-drafts/domain/proposer-permission";
 import type { ChatRule } from "@/features/vote-drafts/domain/vote-draft";
 
 import { fakeRpc } from "../../treasury/data/solana/fake-rpc";
@@ -281,6 +282,46 @@ describe("a group chat that may propose changes", () => {
     expect(system).toContain("each of these tools only records a proposal");
     expect(system).toContain(groupInstructions(SCOPE, { propose: true }).slice(0, 200));
     expect(system).not.toContain(text);
+  });
+
+  describe("no proposer key for the treasury's network on this server", () => {
+    const NO_KEY = noKeyReason("mainnet");
+    const keyless = (deps: OnboardingDeps): OnboardingDeps => ({ ...deps, voteRefusal: () => NO_KEY });
+
+    it("a vote for a broken rule is refused at the tool: nothing is proposed and the model gets the sentence", async () => {
+      const { deps, draft } = setup();
+      const model = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [{ tool: "draft_vote", input: { ruleId: BROKEN.id } }],
+        "Thresh can't draft votes on this server.",
+      ]);
+      const run = await ask("draft a vote for the broken rule", keyless(deps), model);
+
+      expect(run.actions).toEqual([]);
+      expect(run.ruleChoice).toBeUndefined();
+      expect(draft).not.toHaveBeenCalled();
+      expect(JSON.stringify(model.doStreamCalls[2].prompt)).toContain(NO_KEY);
+    });
+
+    it("a vote offered as buttons is refused too, while a pause is still offered", async () => {
+      const { deps } = setup([BROKEN, BROKEN_TWO, OK]);
+      const vote = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [{ tool: "choose_rule", input: { action: "vote", ruleIds: [BROKEN.id, BROKEN_TWO.id] } }],
+        "Thresh can't draft votes on this server.",
+      ]);
+      const refused = await ask("draft a vote for the broken rules", keyless(deps), vote);
+      expect(refused.ruleChoice).toBeUndefined();
+      expect(JSON.stringify(vote.doStreamCalls[2].prompt)).toContain(NO_KEY);
+
+      const pause = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [{ tool: "choose_rule", input: { action: "pause", ruleIds: [BROKEN.id, BROKEN_TWO.id] } }],
+        "Which rule should I pause?",
+      ]);
+      const offered = await ask("pause a rule", keyless(deps), pause);
+      expect(offered.ruleChoice?.action).toBe("pause");
+    });
   });
 
   describe("more than one rule fits (choose_rule: the group gets buttons, not a question in text)", () => {

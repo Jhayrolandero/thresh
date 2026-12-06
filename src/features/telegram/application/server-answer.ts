@@ -10,7 +10,7 @@ import { RuleRepository } from "@/features/rules/data/rule-repository";
 import { getCachedSources } from "@/features/treasury/application/server-dashboard";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
-import { draftVoteForRule } from "@/features/vote-drafts/application/server-vote-drafts";
+import { draftVoteForRule, voteRefusalFor } from "@/features/vote-drafts/application/server-vote-drafts";
 import { AlertRepository } from "@/features/watch/data/alert-repository";
 import { readAppBaseUrl } from "@/features/watch/data/watch-env";
 
@@ -70,6 +70,7 @@ export function createServerTelegramDeps(options: { api?: TelegramApi } = {}) {
     now,
     record: recordActivity,
     execute: (target: Parameters<typeof executeAction>[1], action: Parameters<typeof executeAction>[2], by: number) => executeAction(executeDeps, target, action, by),
+    voteRefusal: voteRefusalFor,
   };
 }
 

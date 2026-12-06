@@ -1,3 +1,4 @@
+import { noKeyReason } from "@/features/vote-drafts/domain/proposer-permission";
 import { MAX_CHOICE_RULES, MAX_PROPOSED_ACTIONS } from "./proposed-action";
 
 /**
@@ -20,6 +21,7 @@ export const CHANGE_REFUSALS = {
   tooManyToChoose: `At most ${MAX_CHOICE_RULES} rules can be offered at once: ask the member which kind of rule they mean.`,
 } as const;
 
-const KNOWN: ReadonlySet<string> = new Set(Object.values(CHANGE_REFUSALS));
+/** The no-key refusals (one per network) are ours too: a vote tool may return either, so both are kept. */
+const KNOWN: ReadonlySet<string> = new Set([...Object.values(CHANGE_REFUSALS), noKeyReason("devnet"), noKeyReason("mainnet")]);
 
 export const isChangeRefusal = (text: string): boolean => KNOWN.has(text);

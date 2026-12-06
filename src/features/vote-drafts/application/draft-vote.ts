@@ -8,7 +8,7 @@ import type { DraftPlan, DraftSender, Simulation, SquadsReader } from "../data/s
 import type { BrokenRuleInput } from "../domain/broken-rule";
 import { draftMemo, isSwapMemo } from "../domain/draft-memo";
 import { LAMPORTS_PER_SOL, formatSol, sizeDraft } from "../domain/draft-size";
-import { CANNOT_PROPOSE_LINE, MAINNET_READ_ONLY_LINE, checkProposer } from "../domain/proposer-permission";
+import { CANNOT_PROPOSE_LINE, MAINNET_READ_ONLY_LINE, NO_KEY_LINE, checkProposer } from "../domain/proposer-permission";
 import type { HoldingsView } from "../domain/swap-plan";
 import { draftLink, isOpen, squadsProposalUrl, type DraftOutcome, type ProposalState, type VoteDraft } from "../domain/vote-draft";
 import { planMainnetVote } from "./swap-vote";
@@ -46,7 +46,6 @@ export const PENDING_EXPIRY_MS = 150_000;
 /** Thresh pays proposal rent and fees on mainnet: it refuses under this balance (brief, 2026-12-04). */
 export const MIN_MAINNET_PROPOSER_LAMPORTS = LAMPORTS_PER_SOL / 100;
 
-const NO_KEY_LINE = "Thresh's proposer key isn't set up on this server, so it can't draft votes.";
 const NOT_MAIN_VAULT_LINE = "Thresh drafts votes only for a Squads' main vault (vault 0), and this treasury is another address.";
 const NO_SOL_LINE = "The vault has no SOL to move, so there is nothing to draft.";
 const NO_QUOTER_LINE = "Thresh can't reach Jupiter from this server, so it can't draft a mainnet vote.";

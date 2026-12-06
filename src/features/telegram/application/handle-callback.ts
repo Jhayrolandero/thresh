@@ -1,4 +1,5 @@
 import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
+import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { TreasuryTarget } from "@/features/rules/application/manage-rules";
 import { treasuryLabel } from "@/features/treasury/domain/treasury-label";
 
@@ -48,6 +49,8 @@ export type CallbackHandlerDeps = {
   dispatchSave?: (job: SaveJob) => Promise<void>;
   /** Where Save's work runs without dispatchSave (see MessageHandlerDeps.background). */
   background?: (work: Promise<void>) => void;
+  /** The refusal for a vote on this network when this server has no proposer key for it, else null: a picked vote is answered with it, and nothing is posted. */
+  voteRefusal?: (network: SolanaNetwork) => string | null;
 };
 
 /** A claimed Save, as plain JSON (a workflow run's input): the action (status "running") and the tap that claimed it. */
@@ -214,6 +217,8 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     if (chosen.length === 0) return void (await answer(callback.id, STALE_BUTTON_LINE, true));
     const links = await deps.telegram.listByChat(callback.chatId);
     if (!links.some((link) => link.treasuryId === choice.treasuryId)) return void (await answer(callback.id, UNLINKED_TAP_LINE, true));
+    const noKey = choice.action === "vote" ? deps.voteRefusal?.(choice.network) : null;
+    if (noKey) return void (await answer(callback.id, noKey, true));
     // One statement decides: two fast taps give one set of proposals.
     const claimed = await deps.telegram.claimChoice(choice.id, new Date(deps.now()));
     if (!claimed) return void (await answer(callback.id, STALE_BUTTON_LINE, true));
