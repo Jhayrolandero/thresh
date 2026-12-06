@@ -49,7 +49,7 @@ describe("shownVote", () => {
   });
 
   it("shows Thresh's suggestion for a rule with no open vote, and an open vote over a suggestion (a member created it)", () => {
-    const suggestion: VoteSuggestion = { suggestionId: "s-1", ruleId: "r-1", network: "mainnet", multisig: "m", vault: "v", sell: "0.01 SOL", receive: "1.3 USDC", quotedAt: 0, memo: "memo", path: "/t/v/votes/s-1" };
+    const suggestion: VoteSuggestion = { suggestionId: "s-1", ruleId: "r-1", network: "mainnet", multisig: "m", vault: "v", sell: "0.01 SOL", receive: "1.3 USDC", quotedAt: 0, memo: "memo", path: "/t/v/votes/s-1", ruleText: "r", now: "n" };
     expect(shownVote(null, { available: true, drafts: {}, suggestions: { "r-1": suggestion } }, "r-1")).toEqual({ suggestion });
     expect(shownVote(null, { available: true, drafts: { "r-1": draft(5) }, suggestions: { "r-1": suggestion } }, "r-1")).toEqual({ draft: draft(5) });
     const before: DraftingView = { available: true, drafts: {}, suggestions: {} };

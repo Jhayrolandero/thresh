@@ -116,6 +116,17 @@ describe("processing a treasury", () => {
     expect(h.posts[0].buttons ?? []).toEqual([]);
   });
 
+  it("a suggestion for a share rule (vote flow design): the three lines, the limit stored in the alert's facts, and a Create proposal button to its page", async () => {
+    h.deps.appBaseUrl = "https://thresh.example";
+    vi.mocked(h.deps.vote).mockResolvedValue({ status: "suggested", squadDraftId: "sugg-1", swap: "sell 0.0147 SOL for ~0.88 USDC inside the vault (Jupiter quote x)", sell: "0.0147 SOL", receive: "0.88 USDC" });
+    h.current.world = world({ rules: [{ ...rule("broken"), now: "SOL 84.6%", limitPct: 65 }] });
+    await h.run();
+    expect(h.alerts.rows[0]).toMatchObject({ facts: { limit: 65, vote: { status: "suggested", sell: "0.0147 SOL", receive: "0.88 USDC" } } });
+    expect(h.posts[0].text).toContain("Rule broken: SOL is 84.6% of the treasury. Your limit is 65%.\n\nThresh suggests: sell 0.0147 SOL for about 0.88 USDC.\n\nNothing has been traded yet.");
+    expect(h.posts[0].text).not.toContain("votes/sugg-1");
+    expect(h.posts[0].buttons).toEqual([{ text: "Create proposal", url: "https://thresh.example/t/VAULT/votes/sugg-1?network=devnet" }]);
+  });
+
   it("closes the open suggestions of rules that read ok or close (not broken, not unknown)", async () => {
     const closeSuggestions = vi.fn(async () => {});
     h.deps.closeSuggestions = closeSuggestions;

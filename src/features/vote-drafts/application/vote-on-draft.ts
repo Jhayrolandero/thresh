@@ -7,6 +7,7 @@ import type { DraftWithTreasury } from "../data/squad-draft-repository";
 import type { Simulation } from "../data/squads-chain";
 import type { BuiltVote, VoteChainState, VoteInput, VoteMatch } from "../data/vote-chain";
 import { swapFromMemo, type SwapWords } from "../domain/draft-memo";
+import { refundsOf, type DepositRefunds } from "../domain/vote-card";
 import { draftLink, explorerTxUrl, offersRedraft, squadsProposalUrl } from "../domain/vote-draft";
 import { describeEffect, refuseAll, voteRights, type ProposalVotes, type VoteAction, type VoteRights } from "../domain/vote-rights";
 
@@ -65,6 +66,10 @@ export type VoteView = {
   squadsUrl: string | null;
   /** The logged-in wallet, null when nobody is. */
   wallet: string | null;
+  /** The logged-in wallet is a member of the Squad (any permission), read on chain. */
+  member: boolean;
+  /** Whether the Squad refunds the rent of closed proposals (its rentCollector); unknown when the Squad wasn't read. */
+  depositRefunds: DepositRefunds;
   rights: VoteRights;
 };
 
@@ -126,6 +131,8 @@ async function load(deps: VoteDeps, draftId: string, wallet: string | null): Pro
     explorerUrl: draftLink(draft.signature, draft.proposalPda, treasury.network),
     squadsUrl: squadsProposalUrl(treasury.network, treasury.address),
     wallet,
+    member: wallet !== null && (state.multisig?.members.some((m) => m.key === wallet) ?? false),
+    depositRefunds: refundsOf(state.multisig ? state.multisig.rentCollector : undefined),
     rights,
   };
   return { found, chain, state, view };

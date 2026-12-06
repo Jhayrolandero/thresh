@@ -8,7 +8,7 @@ import {
   decodeSquadsMultisigState,
   deriveSquadsVault,
 } from "@/features/treasury/data/solana/squads";
-import { decodeBase58 } from "@/features/treasury/domain/base58";
+import { decodeBase58, encodeBase58 } from "@/features/treasury/domain/base58";
 
 import { solanaFixture } from "./fake-rpc";
 
@@ -90,7 +90,22 @@ describe("decodeSquadsMultisigState", () => {
         { key: "HqoEs6JbYH3sceAjozpvKWdotR1PkGQ8poVWRN8FbMW7", permissions: 7 },
         { key: "JBR3bzmqRQWJp3upZ77KqcSbNAxtnvQ45fmxL6nc8fiC", permissions: 7 },
       ],
+      rentCollector: null,
     });
+  });
+
+  it("reads the rent collector when the squad has one (Option tag 1, then the key), and the members after it", () => {
+    const none = accountData("devnet-account-multisig");
+    const collector = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+    // Option<Pubkey> None is one byte (0) at 94; Some is the tag (1) and 32 key bytes. The members follow the bump byte.
+    const some = new Uint8Array(none.length + 32);
+    some.set(none.subarray(0, 94), 0);
+    some[94] = 1;
+    some.set(collector, 95);
+    some.set(none.subarray(95), 127);
+    const state = decodeSquadsMultisigState(some);
+    expect(state?.rentCollector).toBe(encodeBase58(collector));
+    expect(state?.members).toEqual(decodeSquadsMultisigState(none)?.members);
   });
 
   it("is null when the members list is cut off or the account is not a multisig", () => {

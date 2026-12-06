@@ -56,12 +56,15 @@ export type DecodedMultisigState = {
   /** Transactions at or below this index are stale (a config change happened after them). */
   staleTransactionIndex: number;
   members: SquadsMember[];
+  /** Where the rent of closed proposal accounts is refunded (Squads "deposit refunds"); null when the squad has none set. */
+  rentCollector: string | null;
 };
 
 /**
  * The parts of a Squads v4 Multisig account a proposer needs: every member
- * with its permission mask, and the transaction indexes (u64 at 78 and 86,
- * read as numbers: they count transactions, far below 2^53). Null when the
+ * with its permission mask, the transaction indexes (u64 at 78 and 86,
+ * read as numbers: they count transactions, far below 2^53) and the rent
+ * collector (Option at 94: tag, then the key). Null when the
  * bytes do not fit the layout or the members list is cut off.
  */
 export function decodeSquadsMultisigState(data: Uint8Array): DecodedMultisigState | null {
@@ -80,6 +83,7 @@ export function decodeSquadsMultisigState(data: Uint8Array): DecodedMultisigStat
     transactionIndex: Number(view.getBigUint64(78, true)),
     staleTransactionIndex: Number(view.getBigUint64(86, true)),
     members,
+    rentCollector: data[94] === 1 ? encodeBase58(data.subarray(95, 127)) : null,
   };
 }
 

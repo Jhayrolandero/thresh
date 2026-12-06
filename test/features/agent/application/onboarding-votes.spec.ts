@@ -70,7 +70,7 @@ describe("chat vote tools", () => {
   });
 
   it("a suggestion (Level 1) comes back as 'Thresh suggests' words, nothing on chain, no proposal card, one per message", async () => {
-    const suggestion = { suggestionId: "s-1", ruleId: "r-1", network: "mainnet" as const, multisig: "m", vault: VAULT, sell: "0.01 SOL", receive: "1.37 USDC", quotedAt: Date.UTC(2026, 11, 6, 10), memo: "memo", path: "/t/v/votes/s-1" };
+    const suggestion = { suggestionId: "s-1", ruleId: "r-1", network: "mainnet" as const, multisig: "m", vault: VAULT, sell: "0.01 SOL", receive: "1.37 USDC", quotedAt: Date.UTC(2026, 11, 6, 10), memo: "memo", path: "/t/v/votes/s-1", ruleText: "r", now: "n" };
     const { s, deps } = session({ draft: vi.fn(async () => ({ status: "suggested" as const, suggestion })) });
     await s.listRules(VAULT);
     const result = await s.draftVote("r-1");
@@ -83,7 +83,7 @@ describe("chat vote tools", () => {
   });
 
   it("an open suggestion asked for again says it is already suggested", async () => {
-    const suggestion = { suggestionId: "s-1", ruleId: "r-1", network: "mainnet" as const, multisig: "m", vault: VAULT, sell: "0.01 SOL", receive: "1.37 USDC", quotedAt: 0, memo: "memo", path: "/p" };
+    const suggestion = { suggestionId: "s-1", ruleId: "r-1", network: "mainnet" as const, multisig: "m", vault: VAULT, sell: "0.01 SOL", receive: "1.37 USDC", quotedAt: 0, memo: "memo", path: "/p", ruleText: "r", now: "n" };
     const { s } = session({ draft: vi.fn(async () => ({ status: "already_open" as const, suggestion })) });
     await s.listRules(VAULT);
     expect(await s.draftVote("r-1")).toMatchObject({ status: "already_suggested" });

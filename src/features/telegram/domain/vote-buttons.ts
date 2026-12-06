@@ -1,5 +1,6 @@
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import { squadsProposalUrl, votePagePath } from "@/features/vote-drafts/domain/vote-draft";
+import { CREATE_PROPOSAL_LABEL } from "@/features/vote-drafts/domain/vote-suggestion";
 
 /** An inline button that opens a link (a plain url button: it works in groups, unlike web_app buttons). */
 export type UrlButton = { text: string; url: string };
@@ -45,6 +46,17 @@ export function miniAppVoteUrl(miniAppUrl: string, draftId: string): string {
   const url = new URL(miniAppUrl);
   url.searchParams.set("startapp", draftId);
   return url.toString();
+}
+
+/**
+ * The button under a suggestion's message: "Create proposal", opening the suggestion's page (or the Mini App on it when one is
+ * set up; both are the same target the text link had). Empty where Telegram can't open either link: the message then
+ * carries the link in its text.
+ */
+export function suggestionButtons(config: VoteLinkConfig, suggestion: { suggestionId: string; address: string; network: SolanaNetwork }): UrlButton[] {
+  const base = config.appBaseUrl.replace(/\/+$/, "");
+  if (config.miniAppUrl) return [{ text: CREATE_PROPOSAL_LABEL, url: miniAppVoteUrl(config.miniAppUrl, suggestion.suggestionId) }];
+  return isPublicHttpUrl(base) ? [{ text: CREATE_PROPOSAL_LABEL, url: `${base}${votePagePath(suggestion.address, suggestion.network, suggestion.suggestionId)}` }] : [];
 }
 
 /**

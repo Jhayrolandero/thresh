@@ -85,6 +85,12 @@ export type PreparedCreateView = {
   summary: string;
   /** What the swap does, in words, with the fresh quote. */
   does: string;
+  /** "Sell 0.0147 SOL → about 0.88 USDC": the modal's first row. */
+  swapText: string;
+  /** What the member pays now in lamports; null when it couldn't be measured. */
+  costLamports: number | null;
+  /** Approvals the proposal needs before the vault moves money; null when the Squad wasn't read. */
+  threshold: number | null;
   /** "Creating this costs about X SOL from your wallet (...)"; null when it couldn't be measured. */
   cost: string | null;
   feePayer: string;
@@ -187,6 +193,9 @@ export async function prepareCreate(deps: CreateDeps, id: string, wallet: string
         transactionIndex,
         summary: `Create proposal #${transactionIndex} on Squad ${shortenAddress(row.multisig)} (${treasury.network})`,
         does: `Swap inside the vault: sell ${swap.sell} for ~${swap.receive} (at least ${swap.minimumReceive}, Jupiter quote ${quoteTime(swap.quotedAt)}).`,
+        swapText: `Sell ${swap.sell} → about ${swap.receive}`,
+        costLamports: built.costLamports,
+        threshold: state.threshold,
         cost: built.costLamports !== null ? creationCostLine(built.costLamports) : null,
         feePayer: member,
         simulation: { ...built.simulation, logs: built.simulation.ok ? [] : built.simulation.logs.slice(-SIMULATION_LOG_LINES) },

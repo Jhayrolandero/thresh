@@ -11,7 +11,7 @@ import { formatSol } from "@/features/vote-drafts/domain/draft-size";
 import { MAINNET_VOTE_WARNING, STALE_QUOTE_LINE, draftLink, isSuggestion, type DraftOutcome, type VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
 import { suggestionMessage } from "@/features/vote-drafts/domain/vote-suggestion";
 
-import { voteButtons, type UrlButton, type VoteLinkConfig } from "../domain/vote-buttons";
+import { suggestionButtons, voteButtons, type UrlButton, type VoteLinkConfig } from "../domain/vote-buttons";
 
 /** A change that could not be made: the message is safe to show in the group. */
 export class ActionFailedError extends Error {
@@ -87,9 +87,11 @@ async function run(deps: ExecuteDeps, target: TreasuryTarget, action: ProposedAc
 function voteReply(outcome: DraftOutcome, target: TreasuryTarget, links: VoteLinkConfig | undefined): ActionReply {
   if (outcome.status === "refused") throw new ActionFailedError(outcome.reason);
   if (isSuggestion(outcome)) {
-    // Level 1: "Thresh suggests: <swap>. A member with Propose permission creates it: <link>" (never "Vote drafted"), no vote buttons.
-    const link = links ? `${links.appBaseUrl.replace(/\/+$/, "")}${outcome.suggestion.path}` : null;
-    return { line: suggestionMessage(outcome.suggestion, link), buttons: [] };
+    // Level 1: "Thresh suggests: sell X for about Y." / "Nothing has been traded yet." (never "Vote drafted"), and a Create proposal
+    // button to its page; where no button can open it, the link goes in the text.
+    const buttons = links ? suggestionButtons(links, { suggestionId: outcome.suggestion.suggestionId, address: target.address, network: target.network }) : [];
+    const link = buttons.length === 0 && links ? `${links.appBaseUrl.replace(/\/+$/, "")}${outcome.suggestion.path}` : null;
+    return { line: suggestionMessage(outcome.suggestion, link), buttons };
   }
   const { draft } = outcome;
   const link = draftLink(draft.signature, draft.proposalPda, draft.network);

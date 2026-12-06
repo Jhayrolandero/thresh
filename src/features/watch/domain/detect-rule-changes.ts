@@ -9,6 +9,8 @@ export type RuleReading = {
   status: RuleStatus;
   now: string;
   detail: string;
+  /** A share rule's limit in percent (keep SOL at or below 65%); absent for any other rule. */
+  limitPct?: number;
   /**
    * A price-level rule: when it breaks it is switched off after its alert (see SignalSpec.priceLevel). armedAt is its
    * arm (rules.armed_at, ISO): each time the rule is turned on it is tracked and alerted as new, never from the arm before.
@@ -73,6 +75,7 @@ export function ruleAlertDraft(treasuryId: string, change: RuleChange, since: Da
     now: reading.now,
     detail: reading.detail,
     vote: null,
+    ...(kind === "rule_broken" && reading.limitPct !== undefined ? { limit: reading.limitPct } : {}),
     ...(kind === "rule_broken" && reading.oneShot ? { turnedOff: true as const } : {}),
     ...(reading.oneShot ? { armedAt: reading.oneShot.armedAt } : {}),
   };

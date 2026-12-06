@@ -1,7 +1,7 @@
 import type { VoteAction } from "./vote-rights";
 
 /** Shown for a swap whose execute fails its simulation: its frozen Jupiter route no longer matches the pools (brief, 2026-12-06). */
-export const STALE_ROUTE_LINE = "This swap's route is out of date (the price moved), so it can't execute. Cancel the proposal, then draft a new vote.";
+export const STALE_ROUTE_LINE = "The price moved, so this swap can't run any more. Nothing was traded.";
 /** Shown for any other simulation failure. */
 export const WOULD_FAIL_LINE = "This would fail on chain right now, so it can't be signed.";
 

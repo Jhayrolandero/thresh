@@ -26,7 +26,7 @@ const draft = (index: number, over: Partial<StoredDraft> = {}): StoredDraft => (
 
 function deps(drafts: StoredDraft[], over: Partial<VoteStatusDeps["reader"]> = {}) {
   const reader = {
-    readMultisig: vi.fn(async () => ({ threshold: 2, transactionIndex: 9, staleTransactionIndex: 0, members: [] })),
+    readMultisig: vi.fn(async () => ({ threshold: 2, transactionIndex: 9, staleTransactionIndex: 0, rentCollector: null, members: [] })),
     readProposal: vi.fn(async () => ({ status: "Active" as const, approvals: 1, rejections: 0 })),
     ...over,
   };

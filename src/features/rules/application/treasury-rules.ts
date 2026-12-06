@@ -6,6 +6,7 @@ import type { RuleRepository } from "../data/rule-repository";
 import { needsHistory, parseCheck } from "../domain/check";
 import { checkFamilies, describeCheck } from "../domain/describe";
 import { STATUS_RANK, evaluateCheck, type RuleCheck, type RuleStatus } from "../domain/evaluate";
+import { shareLimitOf, type ShareLimit } from "../domain/share-limit";
 import type { Rule, RuleAuthor } from "../domain/rule";
 import type { Family } from "../domain/signals";
 import type { RuleSnapshot } from "../domain/snapshot";
@@ -21,6 +22,8 @@ export type RuleRow = {
   preview: string | null;
   /** null while the rule is off: it is not checked. */
   result: RuleCheck | null;
+  /** The limit of a share rule ("keep SOL at or below 65%"); null for any other rule. */
+  share: ShareLimit | null;
 };
 
 export type TreasuryRules = {
@@ -48,10 +51,10 @@ export function evaluateRules(rules: Rule[], snapshot: RuleSnapshot | null): Rul
     const parsed = parseCheck(rule.check);
     const base = { id: rule.id, text: rule.text, enabled: rule.enabled, addedBy: rule.addedBy };
     if (!parsed.ok) {
-      return { ...base, families: [], preview: null, result: rule.enabled ? { status: "unknown", now: "unknown", detail: UNREADABLE, ratio: null } : null };
+      return { ...base, families: [], preview: null, share: null, result: rule.enabled ? { status: "unknown", now: "unknown", detail: UNREADABLE, ratio: null } : null };
     }
     const result = rule.enabled && snapshot ? evaluateCheck(parsed.check, snapshot) : null;
-    return { ...base, families: checkFamilies(parsed.check), preview: describeCheck(parsed.check), result };
+    return { ...base, families: checkFamilies(parsed.check), preview: describeCheck(parsed.check), share: shareLimitOf(parsed.check), result };
   });
   return sortByUrgency(rows);
 }

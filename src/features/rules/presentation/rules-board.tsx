@@ -246,9 +246,14 @@ function RuleRowView({
       ) : (
         <span />
       )}
-      {vote && ("draft" in vote ? <ProposalCard draft={vote.draft} note={vote.note} className="col-span-full mt-1" /> : <SuggestionCard suggestion={vote.suggestion} note={vote.note} className="col-span-full mt-1" />)}
+      {vote && ("draft" in vote ? <ProposalCard draft={vote.draft} note={vote.note} rule={ruleOf(row)} className="col-span-full mt-1" /> : <SuggestionCard suggestion={vote.suggestion} note={vote.note} rule={ruleOf(row)} className="col-span-full mt-1" />)}
     </li>
   );
+}
+
+/** The rule behind a card under it: its words, its reading now (none while it can't be read) and its limit when it is a share rule. */
+function ruleOf(row: RuleRow) {
+  return { text: row.text, now: row.result && row.result.status !== "unknown" ? row.result.now : null, share: row.share };
 }
 
 type VoteItem = { onDraft: (() => void) | null; disabledReason: string | null } | null;

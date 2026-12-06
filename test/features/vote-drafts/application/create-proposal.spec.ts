@@ -39,6 +39,7 @@ async function setup(options: Options = {}) {
     threshold: 2,
     transactionIndex: 4,
     staleTransactionIndex: 0,
+    rentCollector: null,
     members: [
       { key: member.publicKey.toBase58(), permissions: 1 },
       { key: voter.publicKey.toBase58(), permissions: 2 | 4 },

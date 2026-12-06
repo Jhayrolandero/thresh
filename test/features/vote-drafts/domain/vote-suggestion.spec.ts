@@ -65,10 +65,10 @@ describe("checkPrepared", () => {
 
 describe("words", () => {
   it("Telegram: Thresh suggests, the swap, who creates it and the link, then the mainnet warning; never 'drafted'", () => {
-    const text = suggestionMessage(suggestion, "https://app.example/t/v/votes/s1");
-    expect(text).toBe(
-      `Thresh suggests: sell 0.01 SOL for ~1.37 USDC inside the vault (Jupiter quote 2026-12-06 10:00 UTC). A member with Propose permission creates it: https://app.example/t/v/votes/s1\n${MAINNET_VOTE_WARNING}`,
-    );
+    const text = suggestionMessage(suggestion, null);
+    expect(text).toBe(`Thresh suggests: sell 0.01 SOL for about 1.37 USDC.\nNothing has been traded yet.\n${MAINNET_VOTE_WARNING}`);
+    // Where no Create proposal button can open the page, its link goes under the text.
+    expect(suggestionMessage(suggestion, "https://app.example/t/v/votes/s1")).toBe(`${text}\nhttps://app.example/t/v/votes/s1`);
     expect(text).not.toMatch(/drafted/i);
     expect(suggestionLine("x", null)).toBe("Thresh suggests: x. A member with Propose permission creates it from the treasury's Rules tab.");
   });
@@ -96,7 +96,7 @@ describe("words", () => {
       },
       { address: "vault", network: "mainnet" },
     );
-    expect(view).toEqual({ suggestionId: "s1", ruleId: "r1", network: "mainnet", multisig: "ms", vault: "vault", sell: "0.002294766 SOL", receive: "0.137424 USDC", quotedAt: 5, memo: "memo", path: "/t/vault/votes/s1" });
+    expect(view).toEqual({ suggestionId: "s1", ruleId: "r1", network: "mainnet", multisig: "ms", vault: "vault", sell: "0.002294766 SOL", receive: "0.137424 USDC", quotedAt: 5, memo: "memo", path: "/t/vault/votes/s1", ruleText: "r", now: "n" });
   });
 });
 

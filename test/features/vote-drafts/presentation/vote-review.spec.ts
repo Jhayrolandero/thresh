@@ -26,12 +26,12 @@ const render = (p: PreparedVote, over: { isSwap?: boolean; cancelAllowed?: boole
   renderToStaticMarkup(createElement(Review, { prepared: p, isSwap: true, cancelAllowed: true, signing: false, busy: false, onSign: () => {}, onCancelProposal: () => {}, onClose: () => {}, ...over }));
 
 describe("Review (the step before the wallet signs)", () => {
-  it("a stale swap route: one plain sentence, no Sign with wallet, Cancel proposal, raw error only under collapsed Technical details", () => {
+  it("a stale swap route: one plain sentence, no Sign with wallet, Cancel this proposal, raw error only under collapsed Technical details", () => {
     const html = render(prepared("execute", failed));
     expect(html).toContain(esc(STALE_ROUTE_LINE));
     expect(html).not.toContain("data-vote-sign");
     expect(html).not.toContain("Sign with wallet");
-    expect(html).toContain("Cancel proposal");
+    expect(html).toContain("Cancel this proposal");
     expect(html).toContain(">Close<");
     const [outside, details] = html.split("<details");
     expect(outside).not.toContain(RAW_ERROR.slice(0, 20));
@@ -48,20 +48,23 @@ describe("Review (the step before the wallet signs)", () => {
     expect(render(prepared("approve", failed))).toContain(esc(WOULD_FAIL_LINE));
   });
 
-  it("Cancel proposal only when this member may cancel; otherwise just Close", () => {
+  it("Cancel this proposal only when this member may cancel; otherwise just Close", () => {
     const html = render(prepared("execute", failed), { cancelAllowed: false });
-    expect(html).not.toContain("Cancel proposal");
+    expect(html).not.toContain("Cancel this proposal");
     expect(html).toContain(">Close<");
     expect(html).not.toContain("data-vote-sign");
     // The cancel's own failed simulation doesn't offer to cancel again.
-    expect(render(prepared("cancel", failed))).not.toContain("Cancel proposal");
+    expect(render(prepared("cancel", failed))).not.toContain("data-vote-cancel-proposal");
   });
 
-  it("a simulation that passes keeps Sign with wallet, Cancel, and no details or lead sentence", () => {
+  it("a simulation that passes: a modal titled with the action, its three rows, Back and Sign with wallet, and no details or lead sentence", () => {
     const html = render(prepared("execute", passed));
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('aria-label="Run the swap"');
+    for (const label of ["What it does", "Simulated now", "Fee payer"]) expect(html).toContain(label);
     expect(html).toContain("data-vote-sign");
     expect(html).toContain("Sign with wallet");
-    expect(html).toContain(">Cancel<");
+    expect(html).toContain(">Back<");
     expect(html).not.toContain("<details");
     expect(html).not.toContain("data-vote-lead");
     expect(html).toContain("31,204 compute units");

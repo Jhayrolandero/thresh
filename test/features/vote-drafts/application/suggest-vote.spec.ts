@@ -49,7 +49,7 @@ function setup(options: Options = {}) {
     { key: MEMBER, permissions: 7 },
     { key: RICH_MEMBER, permissions: 7 },
   ];
-  const state: DecodedMultisigState = { threshold: 2, transactionIndex: 4, staleTransactionIndex: 0, members };
+  const state: DecodedMultisigState = { threshold: 2, transactionIndex: 4, staleTransactionIndex: 0, rentCollector: null, members };
   const proposals = { ...options.proposals };
   const balances: Record<string, number> = { [PROPOSER]: options.proposerLamports ?? SOL / 50, [MEMBER]: SOL / 100, [RICH_MEMBER]: 3 * SOL };
   const reader: SquadsReader = {

@@ -22,7 +22,7 @@ const found: DraftWithTreasury = {
 };
 
 const state = (over: Partial<VoteChainState> = {}): VoteChainState => ({
-  multisig: { threshold: 2, transactionIndex: 12, staleTransactionIndex: 0, members: [{ key: proposer.publicKey.toBase58(), permissions: 1 }, { key: member.publicKey.toBase58(), permissions: 7 }] },
+  multisig: { threshold: 2, transactionIndex: 12, staleTransactionIndex: 0, rentCollector: null, members: [{ key: proposer.publicKey.toBase58(), permissions: 1 }, { key: member.publicKey.toBase58(), permissions: 7 }] },
   proposal: { status: "Active", approvedBy: [], rejectedBy: [], cancelledBy: [] },
   effect: { transfers: [{ lamports: 9_000_000, to: "AQLXbkYSS4epcwgmh7MLMjxN8C6bNsds7tLYZfwu5dQx" }], memo: "Thresh draft: Keep SOL under 40% broke: SOL 55%", otherInstructions: 0 },
   ...over,
@@ -81,6 +81,18 @@ describe("loadVote", () => {
     expect(await loadVote(harness().deps, "00000000-0000-4000-8000-000000000000", null)).toBeNull();
     const view = await loadVote(harness().deps, DRAFT_ID, null);
     expect(view?.rights.approve).toEqual({ allowed: false, reason: "Log in with a member wallet to vote." });
+  });
+
+  it("says whether the wallet is a member (any permission) and whether the squad refunds deposits (its rentCollector)", async () => {
+    const m = member.publicKey.toBase58();
+    expect(await loadVote(harness().deps, DRAFT_ID, m)).toMatchObject({ member: true, depositRefunds: "off" });
+    expect(await loadVote(harness().deps, DRAFT_ID, proposer.publicKey.toBase58())).toMatchObject({ member: true });
+    expect(await loadVote(harness().deps, DRAFT_ID, outsider.publicKey.toBase58())).toMatchObject({ member: false });
+    expect(await loadVote(harness().deps, DRAFT_ID, null)).toMatchObject({ member: false });
+    const refunding = state();
+    const view = await loadVote(harness({ ...refunding, multisig: { ...refunding.multisig!, rentCollector: VAULT } }).deps, DRAFT_ID, m);
+    expect(view?.depositRefunds).toBe("on");
+    expect((await loadVote(harness(state({ multisig: null })).deps, DRAFT_ID, m))?.depositRefunds).toBe("unknown");
   });
 
   it("names the network when the Squad isn't found there", async () => {
