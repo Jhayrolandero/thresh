@@ -7,15 +7,18 @@ import { describeEffect } from "@/features/vote-drafts/domain/vote-rights";
 import type { JupiterInstruction } from "@/features/vote-drafts/data/jupiter-client";
 import {
   EXECUTE_COMPUTE_UNITS,
+  MAX_LOADED_ACCOUNTS_DATA_BYTES,
   MAX_TRANSACTION_BYTES,
   MEMO_PROGRAM_ID,
+  chooseExecuteLimits,
   executeTransactionShape,
   lookupTableAccounts,
   proposalAddress,
+  setLoadedAccountsDataSizeLimit,
   vaultInstructions,
   type DraftPlan,
 } from "@/features/vote-drafts/data/squads-chain";
-import { compileVote, matchesVote, readVoteState, voteInstructions, type VoteConnection } from "@/features/vote-drafts/data/vote-chain";
+import { compileVote, matchesVote, measuredVoteInstructions, readVoteState, voteInstructions, withExecuteLimits, type MeasuringConnection, type VoteConnection } from "@/features/vote-drafts/data/vote-chain";
 
 import { CHECK_MULTISIG, jupiterFixture, recordedAlt } from "../jupiter-fixtures";
 
@@ -204,7 +207,10 @@ describe("execute of a mainnet swap vote (recorded Jupiter route with its lookup
     const built = await voteInstructions(connection, { action: "execute", multisig: CHECK_MULTISIG, transactionIndex: 2, member: member.publicKey.toBase58() });
     expect(built.lookupTables.map((t) => t.key.toBase58())).toEqual([recordedAlt().key]);
     const tx = compileVote(member.publicKey.toBase58(), BLOCKHASH, built);
-    const bytes = tx.serialize().length;
+    expect(tx.serialize().length).toBeLessThanOrEqual(MAX_TRANSACTION_BYTES);
+    // The size probe counts both budget limits: it equals the tightened execute (any limit values encode to the same size).
+    const tight = withExecuteLimits(built, { units: 216_022, loadedBytes: 8_322_846 });
+    const bytes = compileVote(member.publicKey.toBase58(), BLOCKHASH, tight).serialize().length;
     expect(bytes).toBeLessThanOrEqual(MAX_TRANSACTION_BYTES);
     expect(executeTransactionShape(plan).bytes).toBe(bytes);
     const signed = compileVote(member.publicKey.toBase58(), BLOCKHASH, built);
@@ -216,6 +222,101 @@ describe("execute of a mainnet swap vote (recorded Jupiter route with its lookup
     const state = await readVoteState(connection, CHECK_MULTISIG, 2);
     expect(state.effect?.memo).toBe(memo);
     expect(describeEffect(state.effect, (a) => a)).toBe("Swap inside the vault: sell 0.003762 SOL for ~0.24764 USDC (Jupiter quote 2026-12-04 14:07 UTC)");
+  });
+});
+
+describe("execute budget limits (Phantom needs explicit compute unit and loaded-data limits to simulate)", () => {
+  const measure = { ok: true, unitsConsumed: 180_018, loadedAccountsDataSize: 6_935_705 };
+
+  it("chooses each measured number plus 20% (the mainnet proposal 3 execute, 2026-12-06)", () => {
+    expect(chooseExecuteLimits(measure)).toEqual({ units: 216_022, loadedBytes: 8_322_846 });
+  });
+
+  it("caps the data size at 64 MiB and the compute units at the generous limit", () => {
+    expect(chooseExecuteLimits({ ...measure, loadedAccountsDataSize: 60_000_000 })?.loadedBytes).toBe(MAX_LOADED_ACCOUNTS_DATA_BYTES);
+    expect(MAX_LOADED_ACCOUNTS_DATA_BYTES).toBe(67_108_864);
+    expect(chooseExecuteLimits({ ...measure, unitsConsumed: 1_300_000 })?.units).toBe(EXECUTE_COMPUTE_UNITS);
+  });
+
+  it("chooses nothing when the simulation failed or lacks a number", () => {
+    expect(chooseExecuteLimits({ ...measure, ok: false })).toBeNull();
+    expect(chooseExecuteLimits({ ...measure, unitsConsumed: null })).toBeNull();
+    expect(chooseExecuteLimits({ ...measure, loadedAccountsDataSize: null })).toBeNull();
+    expect(chooseExecuteLimits({ ...measure, loadedAccountsDataSize: 0 })).toBeNull();
+    expect(chooseExecuteLimits({ ...measure, unitsConsumed: Number.NaN })).toBeNull();
+  });
+
+  it("encodes SetLoadedAccountsDataSizeLimit as discriminator 4 then a u32 LE", () => {
+    const ix = setLoadedAccountsDataSizeLimit(8_322_846);
+    expect(ix.programId.equals(ComputeBudgetProgram.programId)).toBe(true);
+    expect(ix.keys).toEqual([]);
+    expect([...ix.data]).toEqual([4, 30, 255, 126, 0]);
+    expect([...setLoadedAccountsDataSizeLimit(MAX_LOADED_ACCOUNTS_DATA_BYTES).data]).toEqual([4, 0, 0, 0, 4]);
+  });
+
+  /** A connection whose simulateTransaction answers with this value (and counts calls). */
+  const measuring = (value: object | Error) => {
+    const calls: unknown[] = [];
+    const connection = {
+      ...fakeConnection(),
+      simulateTransaction: async (tx: unknown) => {
+        calls.push(tx);
+        if (value instanceof Error) throw value;
+        return { context: { slot: 1 }, value };
+      },
+    } as unknown as MeasuringConnection;
+    return { connection, calls };
+  };
+  const memberKey = member.publicKey.toBase58();
+  const dataLimit = (data: Uint8Array) => Buffer.from(data).readUInt32LE(1);
+
+  it("execute: both limits first, then vault_transaction_execute, simulated once", async () => {
+    const { connection, calls } = measuring({ err: null, logs: [], unitsConsumed: 180_018, loadedAccountsDataSize: 6_935_705 });
+    const built = await measuredVoteInstructions(connection, input("execute"));
+    expect(calls).toHaveLength(1);
+    expect(built.instructions).toHaveLength(3);
+    expect(built.instructions[0].data).toEqual(ComputeBudgetProgram.setComputeUnitLimit({ units: 216_022 }).data);
+    expect(built.instructions[1].programId.equals(ComputeBudgetProgram.programId)).toBe(true);
+    expect(dataLimit(built.instructions[1].data)).toBe(8_322_846);
+    expect(built.instructions[2].programId.equals(multisig.PROGRAM_ID)).toBe(true);
+    expect(compileVote(memberKey, BLOCKHASH, built).serialize().length).toBeLessThanOrEqual(MAX_TRANSACTION_BYTES);
+  });
+
+  it("keeps the generous limits (1.4M units, no data limit) when the simulation errors, lacks numbers or throws", async () => {
+    const generous = await voteInstructions(fakeConnection(), input("execute"));
+    const failures = [
+      { err: { InstructionError: [0, "Custom"] }, logs: [], unitsConsumed: 1, loadedAccountsDataSize: 1 },
+      { err: null, logs: [], unitsConsumed: 180_018 },
+      { err: null, logs: [], loadedAccountsDataSize: 6_935_705 },
+      new Error("rpc down"),
+    ];
+    for (const failure of failures) {
+      const built = await measuredVoteInstructions(measuring(failure).connection, input("execute"));
+      expect(built.instructions).toHaveLength(2);
+      expect(built.instructions[0].data).toEqual(generous.instructions[0].data);
+      expect(built.instructions[1].data).toEqual(generous.instructions[1].data);
+    }
+  });
+
+  it("approve and reject are not measured", async () => {
+    for (const action of ["approve", "reject"] as const) {
+      const { connection, calls } = measuring({ err: null, logs: [], unitsConsumed: 1, loadedAccountsDataSize: 1 });
+      expect((await measuredVoteInstructions(connection, input(action))).instructions).toHaveLength(1);
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  it("matchesVote accepts the tightened execute against a generous or tightened expectation, either way round", async () => {
+    const generous = await voteInstructions(fakeConnection(), input("execute"));
+    const tight = withExecuteLimits(generous, { units: 216_022, loadedBytes: 8_322_846 });
+    const signedBy = (built: typeof generous) => {
+      const tx = compileVote(memberKey, BLOCKHASH, built);
+      tx.sign([member]);
+      return tx;
+    };
+    expect(matchesVote(signedBy(tight), memberKey, tight)).toEqual({ ok: true });
+    expect(matchesVote(signedBy(tight), memberKey, generous)).toEqual({ ok: true });
+    expect(matchesVote(signedBy(generous), memberKey, tight)).toEqual({ ok: true });
   });
 });
 

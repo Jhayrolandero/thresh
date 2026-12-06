@@ -248,6 +248,46 @@ export const fitsOneTransaction = (plan: DraftPlan) => draftTransactionSize(plan
  */
 export const EXECUTE_COMPUTE_UNITS = 1_400_000;
 
+/** The runtime's ceiling on loaded account data per transaction (64 MiB); also its default when no limit is set. */
+export const MAX_LOADED_ACCOUNTS_DATA_BYTES = 64 * 1024 * 1024;
+/** ComputeBudget instruction SetLoadedAccountsDataSizeLimit: discriminator 4, then a u32 LE byte limit (web3.js 1.99 has no helper). */
+const SET_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4;
+/** Margin over a measured simulation: ceil(measured * 6 / 5), i.e. 20% more (integer math, so no float drift). */
+const withHeadroom = (measured: number) => Math.ceil((measured * 6) / 5);
+
+export function setLoadedAccountsDataSizeLimit(bytes: number): TransactionInstruction {
+  const data = Buffer.alloc(5);
+  data.writeUInt8(SET_LOADED_ACCOUNTS_DATA_SIZE_LIMIT, 0);
+  data.writeUInt32LE(bytes, 1);
+  return new TransactionInstruction({ programId: ComputeBudgetProgram.programId, keys: [], data });
+}
+
+export type ExecuteLimits = { units: number; loadedBytes: number };
+
+/** What one simulation of the execute transaction reported (the node's own numbers). */
+export type ExecuteMeasure = { ok: boolean; unitsConsumed: number | null; loadedAccountsDataSize: number | null };
+
+const isPositiveNumber = (n: number | null): n is number => n !== null && Number.isFinite(n) && n > 0;
+
+/**
+ * The limits to ask for, from a simulation: each measured number plus 20%, the compute units capped at
+ * EXECUTE_COMPUTE_UNITS and the data size at 64 MiB. null (keep the generous default) when the simulation
+ * failed or lacks either number: an execute is never blocked because measuring failed. Pure.
+ */
+export function chooseExecuteLimits(measure: ExecuteMeasure): ExecuteLimits | null {
+  if (!measure.ok || !isPositiveNumber(measure.unitsConsumed) || !isPositiveNumber(measure.loadedAccountsDataSize)) return null;
+  return {
+    units: Math.min(withHeadroom(measure.unitsConsumed), EXECUTE_COMPUTE_UNITS),
+    loadedBytes: Math.min(withHeadroom(measure.loadedAccountsDataSize), MAX_LOADED_ACCOUNTS_DATA_BYTES),
+  };
+}
+
+/** The two budget instructions an execute transaction starts with: compute units, then loaded account data size. */
+export const executeBudgetInstructions = (limits: ExecuteLimits): TransactionInstruction[] => [
+  ComputeBudgetProgram.setComputeUnitLimit({ units: limits.units }),
+  setLoadedAccountsDataSizeLimit(limits.loadedBytes),
+];
+
 /**
  * Accounts one transaction may lock. 64 is the long-standing runtime limit;
  * kept as the bound (our choice) so a vote never relies on a raised limit.
@@ -258,7 +298,7 @@ export type ExecuteShape = { bytes: number; accounts: number };
 
 /**
  * The shape of the transaction a member sends to execute this vote
- * (a compute limit, then vault_transaction_execute): the Squads accounts, then the message's lookup
+ * (the compute unit and loaded-data limits, then vault_transaction_execute): the Squads accounts, then the message's lookup
  * tables and every account of the vault message as remaining accounts, the
  * same layout as the SDK's accountsForTransactionExecute, compiled with the
  * route's lookup tables. The message's data stays on chain, so this is what
@@ -277,8 +317,9 @@ export function executeTransactionShape(plan: DraftPlan, member: PublicKey = SIZ
     const [transaction] = multisig.getTransactionPda({ multisigPda, index: BigInt(plan.transactionIndex) });
     const [proposal] = multisig.getProposalPda({ multisigPda, transactionIndex: BigInt(plan.transactionIndex) });
     const execute = multisig.generated.createVaultTransactionExecuteInstruction({ multisig: multisigPda, proposal, transaction, member, anchorRemainingAccounts: remaining });
-    // With the compute limit the vote panel puts first (vote-chain.ts), so this is the transaction members are given.
-    const tx = compileWith(member, SIZE_PROBE_BLOCKHASH, [ComputeBudgetProgram.setComputeUnitLimit({ units: EXECUTE_COMPUTE_UNITS }), execute], tables);
+    // With both budget limits first (the data-size limit is a fixed-width u32, so any value probes the same size): the largest transaction members are given.
+    const budget = executeBudgetInstructions({ units: EXECUTE_COMPUTE_UNITS, loadedBytes: MAX_LOADED_ACCOUNTS_DATA_BYTES });
+    const tx = compileWith(member, SIZE_PROBE_BLOCKHASH, [...budget, execute], tables);
     const looked = tx.message.addressTableLookups.reduce((sum, l) => sum + l.writableIndexes.length + l.readonlyIndexes.length, 0);
     return { bytes: tx.serialize().length, accounts: tx.message.staticAccountKeys.length + looked };
   } catch {
@@ -423,7 +464,7 @@ export function createDraftSender(connection: Connection, proposer: Keypair, opt
 }
 
 /** Placeholder blockhash for simulations: the node replaces it (replaceRecentBlockhash). */
-const SIMULATION_BLOCKHASH = SIZE_PROBE_BLOCKHASH;
+export const SIMULATION_BLOCKHASH = SIZE_PROBE_BLOCKHASH;
 
 /** Simulates without a real signature or a fresh blockhash (the node replaces it). Sends nothing. */
 export async function simulate(connection: Pick<Connection, "simulateTransaction">, tx: VersionedTransaction): Promise<Simulation> {

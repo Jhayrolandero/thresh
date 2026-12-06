@@ -8,7 +8,7 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 import { SquadDraftRepository } from "../data/squad-draft-repository";
 import { confirmSignature, programLogs, simulate } from "../data/squads-chain";
-import { compileVote, matchesVote, readVoteState, voteInstructions } from "../data/vote-chain";
+import { compileVote, matchesVote, measuredVoteInstructions, readVoteState } from "../data/vote-chain";
 import { votePagePath } from "../domain/vote-draft";
 import type { VoteAction } from "../domain/vote-rights";
 import { VoteSendError, loadVote, prepareVote, submitVote, type VoteChain, type VoteDeps } from "./vote-on-draft";
@@ -22,7 +22,7 @@ export function serverVoteChain(network: SolanaNetwork): VoteChain {
   const connection = new Connection(readSolanaRpcUrl(network), "confirmed");
   return {
     read: (multisig, transactionIndex) => readVoteState(connection, multisig, transactionIndex),
-    instructions: (input) => voteInstructions(connection, input),
+    instructions: (input) => measuredVoteInstructions(connection, input),
     async compile(member, built) {
       const { blockhash } = await connection.getLatestBlockhash("confirmed");
       return compileVote(member, blockhash, built);

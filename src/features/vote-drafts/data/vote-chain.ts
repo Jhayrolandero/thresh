@@ -14,7 +14,18 @@ import { SQUADS_V4_PROGRAM_ID, decodeSquadsMultisigState, type DecodedMultisigSt
 
 import { PROPOSAL_STATUSES, type ProposalStatus } from "../domain/vote-draft";
 import type { ProposalVotes, VaultEffect, VoteAction } from "../domain/vote-rights";
-import { EXECUTE_COMPUTE_UNITS, MEMO_PROGRAM_ID, messageKeys, proposalAddress, type LookupTable } from "./squads-chain";
+import {
+  EXECUTE_COMPUTE_UNITS,
+  MAX_TRANSACTION_BYTES,
+  MEMO_PROGRAM_ID,
+  SIMULATION_BLOCKHASH,
+  chooseExecuteLimits,
+  executeBudgetInstructions,
+  messageKeys,
+  proposalAddress,
+  type ExecuteLimits,
+  type LookupTable,
+} from "./squads-chain";
 
 /**
  * Approve, reject and execute transactions for a Squads vote, built for the
@@ -144,6 +155,38 @@ export async function voteInstructions(connection: VoteConnection, input: VoteIn
   if (input.action === "reject") return { instructions: [multisig.instructions.proposalReject({ multisigPda, transactionIndex, member })], lookupTables: [] };
   const { instruction, lookupTableAccounts } = await multisig.instructions.vaultTransactionExecute({ connection: connection as Connection, multisigPda, transactionIndex, member });
   return { instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: EXECUTE_COMPUTE_UNITS }), instruction], lookupTables: lookupTableAccounts };
+}
+
+/** What measuring an execute needs from a connection, on top of reading. */
+export type MeasuringConnection = VoteConnection & Pick<Connection, "simulateTransaction">;
+
+/** Pure: the vote with its compute budget instructions replaced by these two limits, placed first. */
+export function withExecuteLimits(built: BuiltVote, limits: ExecuteLimits): BuiltVote {
+  const rest = built.instructions.filter((ix) => ix.programId.toBase58() !== COMPUTE_BUDGET_PROGRAM_ID);
+  return { ...built, instructions: [...executeBudgetInstructions(limits), ...rest] };
+}
+
+/**
+ * The vote's instructions; an execute carries tight, measured limits. Phantom warns "this dApp could be malicious"
+ * when it can't simulate a transaction, and its docs ask for explicit compute unit and loaded-data limits: the execute
+ * is simulated once with the generous limits (voteInstructions), then rebuilt with each measured number + 20%.
+ * If measuring fails, lacks the numbers or the rebuilt transaction doesn't fit, the generous one is returned: measuring
+ * never blocks an execute. Approve and reject are not measured.
+ */
+export async function measuredVoteInstructions(connection: MeasuringConnection, input: VoteInput): Promise<BuiltVote> {
+  const built = await voteInstructions(connection, input);
+  if (input.action !== "execute") return built;
+  try {
+    const { value } = await connection.simulateTransaction(compileVote(input.member, SIMULATION_BLOCKHASH, built), { sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" });
+    // web3.js 1.99 doesn't type loadedAccountsDataSize but passes it through from the node's response.
+    const loaded = (value as { loadedAccountsDataSize?: number }).loadedAccountsDataSize;
+    const limits = chooseExecuteLimits({ ok: value.err === null, unitsConsumed: value.unitsConsumed ?? null, loadedAccountsDataSize: loaded ?? null });
+    if (!limits) return built;
+    const tight = withExecuteLimits(built, limits);
+    return compileVote(input.member, SIMULATION_BLOCKHASH, tight).serialize().length <= MAX_TRANSACTION_BYTES ? tight : built;
+  } catch {
+    return built;
+  }
 }
 
 /** The unsigned transaction: the member pays the fee and is the only signer. Pure. */
