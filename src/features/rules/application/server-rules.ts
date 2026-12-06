@@ -117,10 +117,20 @@ export async function suggestNewRules(target: Target): Promise<OnboardRules> {
   return { ...found, cards: found.cards.filter((c) => c.check === null || !existing.some((r) => sameCheck(r.check, c.check))) };
 }
 
-/** Compiles a rule typed on the Rules tab, with the coins the treasury holds as context. */
+/**
+ * Compiles a rule typed on the Rules tab, with the coins the treasury holds as context. A price-level rule whose terms
+ * need the 7-day history is judged on the snapshot read with it, as Save reads it (guard and compile share treasurySnapshot).
+ */
 export async function compileRuleFor(target: Target, text: string): Promise<CompileResult> {
-  const snapshot = await ruleSnapshotFrom(getCachedSources(target.address, target.network), { needsHistory: false });
-  return compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), snapshot, resolveToken: createTokenResolver(createServerCoinGeckoClient()) });
+  const snapshot = await treasurySnapshot(target, { needsHistory: false });
+  return compileRule({
+    text,
+    model: getModel("fast"),
+    heldCoins: heldCoinsOf(snapshot),
+    snapshot,
+    readHistory: () => treasurySnapshot(target, { needsHistory: true }),
+    resolveToken: createTokenResolver(createServerCoinGeckoClient()),
+  });
 }
 
 /** The treasury as the watch tick reads it now, on the dashboard's own sources: what a price-level rule is held to. */

@@ -52,9 +52,9 @@ export type ProcessDeps = {
   vote(treasury: WatchedTreasury, ruleId: string): Promise<VoteResult>;
   explain(draft: AlertDraft): Promise<string>;
   /**
-   * Switches off, among these price-level rules, each one that is on and has fired since it was armed (a stored
-   * rule_broken alert at or after armed_at), deciding and writing in one step, so a rule turned on again meanwhile stays
-   * on. Returns the ids it switched off. Idempotent: a tick run again calls it again.
+   * Switches off, among these price-level rules, each one that is on and has fired under the arm it is on now (a stored
+   * rule_broken alert whose facts.armedAt is its armed_at), deciding and writing in one step, so a rule turned on again
+   * meanwhile stays on. Returns the ids it switched off. Idempotent: a tick run again calls it again.
    */
   switchOffFired(treasury: WatchedTreasury, ruleIds: readonly string[]): Promise<string[]>;
   telegram: TelegramPoster;
@@ -174,11 +174,11 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
     const stored = await deps.alerts.insertNew(treasury.id, explained.map((a): AlertToStore => ({ ...a, telegramStatus: initial(a.kind) })));
     result.alerts = stored.length;
 
-    // A price-level rule fires once. It counts as fired when a rule_broken alert for it is stored at or after the time it was
-    // armed (saved, or turned on), and then it is switched off: every tick, for each one that is on, whatever it reads now, so
-    // a switch-off that failed is retried, and a rule turned on again after its firing is not (its armed time is later than
-    // that alert, checked in the same statement that switches it off). Off, the rule leaves the statuses. This runs after the
-    // alert is stored, never before.
+    // A price-level rule fires once per arm (saved, or turned on). It counts as fired when a rule_broken alert of its current
+    // arm is stored (the alert's facts carry the arm it was read under), and then it is switched off: every tick, for each one
+    // that is on, whatever it reads now, so a switch-off that failed is retried, and a rule turned on again is not (its new arm
+    // has no alert yet; checked in the same statement that switches it off). Off, the rule leaves the statuses. This runs
+    // after the alert is stored, never before.
     const oneShot = world.rules.filter((r) => r.oneShot).map((r) => r.id);
     ctx.assertLive();
     const statuses = oneShot.length > 0 ? forgetRules(next, await deps.switchOffFired(treasury, oneShot)) : next;

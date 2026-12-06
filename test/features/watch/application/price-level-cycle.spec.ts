@@ -146,6 +146,15 @@ describe("a price-level rule's fire, switch-off and re-arm, on the database (in-
       expect((await ruleRow()).enabled).toBe(false);
     });
 
+    it("the new arm's own alert carries its arm, the old one's the arm it was read under", async () => {
+      const before = (await ruleRow()).armedAt.toISOString();
+      await racedCrossing();
+      await tick();
+      const [first, second] = await alertsOf("rule_broken");
+      expect((first.facts as RuleFacts).armedAt).toBe(before);
+      expect((second.facts as RuleFacts).armedAt).toBe((await ruleRow()).armedAt.toISOString());
+    });
+
     it("the new arm starts afresh: back under the level is no \"Back to OK\" for the old arm, and the rule stays on", async () => {
       await racedCrossing();
       price = 40;
@@ -158,6 +167,33 @@ describe("a price-level rule's fire, switch-off and re-arm, on the database (in-
       expect(await alertsOf("rule_broken")).toHaveLength(2);
       expect((await ruleRow()).enabled).toBe(false);
     });
+  });
+
+  it("a member turning the rule on again after the tick read it, before its alert is stored: the old arm's alert does not switch the new arm off", async () => {
+    price = 58;
+    // The tick read the rule under its arm; while it drafts the vote and explains the alert, the rule is turned on again.
+    // Its alert is then stored after the new armed_at, but it is the old arm's (facts.armedAt), so it is not the new arm's firing.
+    const rearmBeforeInsert = {
+      insertNew: async (...args: Parameters<AlertRepository["insertNew"]>) => {
+        await sleep(5);
+        await ruleRepo.setEnabled(treasury.id, level.id, true);
+        await sleep(5);
+        return alertRepo.insertNew(...args);
+      },
+      awaitingPost: (...args: Parameters<AlertRepository["awaitingPost"]>) => alertRepo.awaitingPost(...args),
+      markPosted: (...args: Parameters<AlertRepository["markPosted"]>) => alertRepo.markPosted(...args),
+      setStatus: (...args: Parameters<AlertRepository["setStatus"]>) => alertRepo.setStatus(...args),
+    };
+    await tick({ alerts: rearmBeforeInsert });
+    const [stored] = await alertsOf("rule_broken");
+    const row = await ruleRow();
+    expect(stored.createdAt.getTime()).toBeGreaterThan(row.armedAt.getTime()); // made after the new arm: time alone would count it
+    expect((stored.facts as RuleFacts).armedAt).not.toBe(row.armedAt.toISOString());
+    expect(row.enabled).toBe(true);
+    expect(await tick()).toMatchObject({ status: "ok" }); // a retry of the switch-off finds nothing either
+    // Still past the level, the new arm then fires once on its own and is switched off.
+    expect(await alertsOf("rule_broken")).toHaveLength(2);
+    expect((await ruleRow()).enabled).toBe(false);
   });
 
   it("a tick that died after storing the alert, before the switch-off: the next tick switches the rule off, with no second alert", async () => {
@@ -200,25 +236,27 @@ describe("a price-level rule's fire, switch-off and re-arm, on the database (in-
     expect((await ruleRow()).enabled).toBe(false);
   });
 
-  it("alerts for the rule from before its armed_at are ignored: it stays on until a crossing of its own", async () => {
-    // A firing of an earlier arm (the rule fired, was switched off and turned on again since).
-    await db.insert(alerts).values({
+  it("alerts for the rule of another arm, or with no arm recorded, are ignored: it stays on until a crossing of its own", async () => {
+    const stale = (key: string, armedAt: string | null) => ({
       treasuryId: treasury.id,
-      kind: "rule_broken",
-      dedupeKey: `${treasury.id}:rule_broken:${level.id}@2026-01-01T00:00:00.000Z:first`,
+      kind: "rule_broken" as const,
+      dedupeKey: `${treasury.id}:rule_broken:${key}`,
       title: "Rule broken: if SOL reaches $57",
       body: "SOL reached $57.",
-      facts: { kind: "rule_broken", ruleId: level.id, ruleText: LEVEL.text, now: "$57.10", detail: "d", vote: null, turnedOff: true },
+      facts: { kind: "rule_broken", ruleId: level.id, ruleText: LEVEL.text, now: "$57.10", detail: "d", vote: null, turnedOff: true, ...(armedAt ? { armedAt } : {}) },
       source: "Rule check · CoinGecko data",
-      createdAt: new Date(level.armedAt.getTime() - 60_000),
     });
+    // A firing of an earlier arm (the rule fired, was switched off and turned on again since), and one stored before arms
+    // were recorded: both made after the rule's armed_at, so only their arm keeps them from counting.
+    await db.insert(alerts).values([stale(`${level.id}@2026-01-01T00:00:00.000Z:first`, "2026-01-01T00:00:00.000Z"), stale(`${level.id}:first`, null)]);
     await tick();
     await tick();
     expect((await ruleRow()).enabled).toBe(true);
 
     price = 58;
     await tick();
-    expect(await alertsOf("rule_broken")).toHaveLength(2);
+    const arm = (await ruleRow()).armedAt.toISOString();
+    expect((await alertsOf("rule_broken")).map((a) => (a.facts as RuleFacts).armedAt ?? null)).toEqual(expect.arrayContaining(["2026-01-01T00:00:00.000Z", null, arm]));
     expect((await ruleRow()).enabled).toBe(false);
   });
 });

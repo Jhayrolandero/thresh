@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { MockLanguageModelV4 } from "ai/test";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   COMPILE_RULE_DESCRIPTION,
   INVALID_REASON,
   compiledOrRejected,
   NO_TRADE_NOTE,
+  compileRule,
   interpretCompile,
   resolveAction,
   safeTickers,
@@ -341,5 +343,49 @@ describe("compiledOrRejected: a stored price level is checked again where the ho
     expect(run(null)).toMatchObject({ status: "unsupported", reason: expect.stringContaining("can't read SOL's current price") });
     expect(run(treasury(null))).toMatchObject({ status: "unsupported" });
     expect(run("later").status).toBe("compiled");
+  });
+});
+
+describe("compileRule on the Rules tab: a price level with a 7-day term is judged on the history, as Save judges it (review, 2026-12-06)", () => {
+  const usage = { inputTokens: { total: 1, noCache: 1 }, outputTokens: { total: 1, text: 1 } };
+  /** A model that calls compile_rule once with this input. */
+  const compiling = (input: Record<string, unknown>) =>
+    new MockLanguageModelV4({
+      doGenerate: async () =>
+        ({ content: [{ type: "tool-call", toolCallId: "c1", toolName: "compile_rule", input: JSON.stringify(input) }], finishReason: { unified: "tool-calls", raw: "tool_calls" }, usage, warnings: [] }) as never,
+    });
+  const TEXT = "tell us if SOL goes above $57 or drops 10% in 7d";
+  const MIXED = { text: TEXT, outcome: "rule", mode: "any", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<=", threshold: 57 }, { type: "metric", signal: "coin_change", coin: "SOL", window: "7d", op: ">", threshold: -10 }] };
+  const sol = (history?: { change7dPct: number | null; coinChange7dPct: Record<string, number> }) =>
+    snapshot({ coins: [coin({ symbol: "SOL", sharePct: 20, priceUsd: 60 }), coin({ symbol: "USDC", sharePct: 80, stable: true, priceUsd: 1 })], history });
+  /** The Rules tab's first read: no 7-day history (the starting point compileRuleFor reads). */
+  const NO_HISTORY = sol();
+  const compile = (input: Record<string, unknown>, readHistory?: () => Promise<ReturnType<typeof sol>>) =>
+    compileRule({ text: String(input.text), model: compiling(input), heldCoins: HELD, snapshot: NO_HISTORY, readHistory });
+
+  it("SOL at $60 and down 20% this week: refused, though the snapshot with no history can't tell", async () => {
+    // Without the history the weekly term reads unknown, so the 'any' rule is not broken: this is what Save then rejected.
+    expect(await compile(MIXED)).toMatchObject({ status: "compiled" });
+    const readHistory = vi.fn(async () => sol({ change7dPct: -20, coinChange7dPct: { SOL: -20 } }));
+    expect(await compile(MIXED, readHistory)).toEqual({ status: "unsupported", text: TEXT, reason: "SOL is already $60, above $57: this rule would break at once, so there is nothing to wait for." });
+    expect(readHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it("down only 5% this week the weekly term holds, so the rule is offered", async () => {
+    expect(await compile(MIXED, async () => sol({ change7dPct: -5, coinChange7dPct: { SOL: -5 } }))).toMatchObject({ status: "compiled" });
+  });
+
+  it("refuses when the history read fails, as Save does", async () => {
+    const result = await compile(MIXED, async () => Promise.reject(new Error("CoinGecko down")));
+    expect(result).toMatchObject({ status: "unsupported", reason: expect.stringContaining("can't read SOL's current price") });
+  });
+
+  it("reads no history for a price level with no 7-day term, nor for a 7-day rule with no price level", async () => {
+    const readHistory = vi.fn(async () => sol({ change7dPct: -20, coinChange7dPct: { SOL: -20 } }));
+    const level = { text: "tell us if SOL drops below $50", outcome: "rule", mode: "all", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: ">=", threshold: 50 }] };
+    const weekly = { text: "tell us if SOL drops 10% in 7d", outcome: "rule", mode: "all", terms: [{ type: "metric", signal: "coin_change", coin: "SOL", window: "7d", op: ">", threshold: -10 }] };
+    expect(await compile(level, readHistory)).toMatchObject({ status: "compiled" });
+    expect(await compile(weekly, readHistory)).toMatchObject({ status: "compiled" });
+    expect(readHistory).not.toHaveBeenCalled();
   });
 });

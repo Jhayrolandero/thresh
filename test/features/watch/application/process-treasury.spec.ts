@@ -29,7 +29,7 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
     posts.push({ chatId, text, buttons });
     return 100 + posts.length;
   });
-  // The rules table as far as the tick uses it: switched on or off, and when armed (an alert counts as the rule's firing from then on).
+  // The rules table as far as the tick uses it: switched on or off, and when armed (only an alert of that arm counts as its firing).
   const rows = new Map<string, { enabled: boolean; armedAt: number }>();
   const book = (id: string) => rows.get(id) ?? rows.set(id, { enabled: true, armedAt: 0 }).get(id)!;
   /** The rules the tick switched off, in order. */
@@ -43,7 +43,9 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
     explain: createExplainer(null),
     // Decides and writes in one step, as the repository's single UPDATE does.
     switchOffFired: vi.fn(async (_treasury: WatchedTreasury, ids: readonly string[]) => {
-      const fired = ids.filter((id) => book(id).enabled && alerts.rows.some((a) => a.kind === "rule_broken" && (a.facts as RuleFacts).ruleId === id && a.createdAt.getTime() >= book(id).armedAt));
+      const fired = ids.filter(
+        (id) => book(id).enabled && alerts.rows.some((a) => a.kind === "rule_broken" && (a.facts as RuleFacts).ruleId === id && (a.facts as RuleFacts).armedAt === new Date(book(id).armedAt).toISOString()),
+      );
       for (const id of fired) book(id).enabled = false;
       switchedOff.push(...fired);
       return fired;
@@ -125,7 +127,7 @@ describe("processing a treasury", () => {
     expect(h.deps.switchOffFired).toHaveBeenCalledWith(treasury, ["r1"]);
     expect(h.switchedOff).toEqual(["r1"]);
     expect(h.alerts.rows[0].dedupeKey).toBe("t1:rule_broken:r1@1970-01-01T00:00:00.000Z:first");
-    expect(h.alerts.rows[0]).toMatchObject({ kind: "rule_broken", facts: { turnedOff: true } });
+    expect(h.alerts.rows[0]).toMatchObject({ kind: "rule_broken", facts: { turnedOff: true, armedAt: "1970-01-01T00:00:00.000Z" } });
     expect(h.alerts.rows[0].body).toContain("Thresh turned this rule off after it fired");
     expect(h.posts[0].text).toContain("Turn it on again in the Rules tab to re-arm it.");
     expect((await h.state.get("t1"))?.ruleStatuses).toEqual({});

@@ -1,8 +1,7 @@
-import { interpretCompile, resolveAction, type CompileContext, type CompileResult, type CompileRuleInput } from "@/features/rules/application/compile-rule";
+import { hasLevelTerm, interpretCompile, resolveAction, type CompileContext, type CompileResult, type CompileRuleInput } from "@/features/rules/application/compile-rule";
 import { snapshotHoldings } from "@/features/rules/application/rule-snapshot";
 import { needsHistory } from "@/features/rules/domain/check";
 import { coinPricesFrom, type CoinPrices } from "@/features/rules/domain/price-level";
-import { SIGNALS } from "@/features/rules/domain/signals";
 import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
 import type { TokenResolver } from "@/features/rules/application/resolve-swap-token";
 import { CoinGeckoRateLimitError } from "@/features/treasury/data/coingecko/errors";
@@ -434,9 +433,8 @@ export function createOnboardingSession(
    * group sees them (ask-thresh). No treasury in scope: nothing, and the rule card is checked on the holdings later.
    */
   async function levelContext(input: CompileRuleInput): Promise<Pick<CompileContext, "snapshot" | "prices">> {
+    if (!hasLevelTerm(input)) return {};
     const terms = input.terms ?? [];
-    const hasLevel = input.outcome === "rule" && terms.some((t) => t.signal !== undefined && SIGNALS[t.signal].priceLevel === true);
-    if (!hasLevel) return {};
     const page = proposing || options.scope ? undefined : focus;
     if (page && deps.ruleSnapshot) {
       const target = { address: page.address, network: page.network };

@@ -1,7 +1,7 @@
 import { generateText, tool, type LanguageModel } from "ai";
 import { z } from "zod";
 
-import { CHECK_VERSION, METRIC_OPS, PAYMENT_OPS, parseCheck, type Check } from "../domain/check";
+import { CHECK_VERSION, METRIC_OPS, PAYMENT_OPS, needsHistory, parseCheck, type Check } from "../domain/check";
 import { coinPricesOf, priceLevelRefusal, resolveReaches, type CoinPrices, type SnapshotNow } from "../domain/price-level";
 import type { RuleSnapshot } from "../domain/snapshot";
 import { describeCheck } from "../domain/describe";
@@ -159,6 +159,10 @@ export function interpretCompile(input: CompileRuleInput, context: CompileContex
   });
 }
 
+/** Whether the model's input holds a price level (a term on a priceLevel signal): only then is the treasury read for it. */
+export const hasLevelTerm = (input: CompileRuleInput): boolean =>
+  input.outcome === "rule" && (input.terms ?? []).some((t) => t.signal !== undefined && SIGNALS[t.signal].priceLevel === true);
+
 /** Price levels worded "reaches $X" (no op) get their direction from today's price; nothing else changes. */
 function withLevelDirections(terms: NonNullable<CompileRuleInput["terms"]>, prices: CoinPrices | null | undefined): { terms: typeof terms } | { reason: string } {
   const resolved: typeof terms = [];
@@ -238,6 +242,7 @@ export async function compileRule({
   model,
   heldCoins,
   snapshot,
+  readHistory,
   resolveToken,
   abortSignal,
 }: {
@@ -246,6 +251,12 @@ export async function compileRule({
   heldCoins: ReadonlySet<string> | null;
   /** The treasury as the watch tick reads it (null: could not be read), for price-level rules. */
   snapshot: RuleSnapshot | null;
+  /**
+   * The treasury read again with its 7-day history, as Save reads it for a price-level rule whose terms need it (the same
+   * needsHistory rule): the whole check is then judged on it, so a rule Save would refuse is refused here (a failed read
+   * refuses, as on Save). Not read for any other rule; without it the snapshot above is used as it is.
+   */
+  readHistory?: () => Promise<RuleSnapshot>;
   /** Resolves the token a rule's action swaps into; without it, a rule with an action is refused. */
   resolveToken?: TokenResolver;
   abortSignal?: AbortSignal;
@@ -264,5 +275,7 @@ export async function compileRule({
   const call = result.toolCalls.find((c) => c.toolName === "compile_rule");
   const parsed = compileRuleInput.safeParse(call?.input);
   if (!parsed.success) return { status: "invalid", text, reason: INVALID_REASON };
-  return interpretCompile(parsed.data, { sourceText: text, text, heldCoins, snapshot, swapTo: await resolveAction(parsed.data, resolveToken) });
+  const historyNeeded = readHistory !== undefined && hasLevelTerm(parsed.data) && needsHistory({ terms: parsed.data.terms ?? [] });
+  const judgedOn = historyNeeded ? await readHistory().catch(() => null) : snapshot;
+  return interpretCompile(parsed.data, { sourceText: text, text, heldCoins, snapshot: judgedOn, swapTo: await resolveAction(parsed.data, resolveToken) });
 }

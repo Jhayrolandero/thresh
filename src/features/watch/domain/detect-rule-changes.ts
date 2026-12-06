@@ -74,6 +74,7 @@ export function ruleAlertDraft(treasuryId: string, change: RuleChange, since: Da
     detail: reading.detail,
     vote: null,
     ...(kind === "rule_broken" && reading.oneShot ? { turnedOff: true as const } : {}),
+    ...(reading.oneShot ? { armedAt: reading.oneShot.armedAt } : {}),
   };
   return {
     kind,

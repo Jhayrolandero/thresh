@@ -37,7 +37,7 @@ export function withTurnedOffNote(body: string, facts: AlertFacts): string {
 }
 
 /** Facts that are identifiers or machine times, not something the note says: their digits must not make a number "grounded". */
-const NOT_FOR_NARRATION = new Set(["at", "transferId", "txHash", "toAddress", "ruleId", "vote", "turnedOff"]);
+const NOT_FOR_NARRATION = new Set(["at", "transferId", "txHash", "toAddress", "ruleId", "vote", "turnedOff", "armedAt"]);
 
 /**
  * The facts the model is shown, and the only ones a number in its text may come from. Ids, times and

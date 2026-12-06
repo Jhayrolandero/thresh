@@ -12,10 +12,12 @@ const level = (status: RuleStatus, armedAt = ARM): RuleReading => ({ ...reading(
 describe("a price-level rule's alert", () => {
   it("records that the rule was switched off, on the break only", () => {
     const broke = detectRuleChanges({ [`r@${ARM}`]: "ok" }, [level("broken")]).changes[0];
-    expect(ruleAlertDraft("t", broke, null).facts).toMatchObject({ kind: "rule_broken", turnedOff: true });
+    expect(ruleAlertDraft("t", broke, null).facts).toMatchObject({ kind: "rule_broken", turnedOff: true, armedAt: ARM });
     const back = detectRuleChanges({ [`r@${ARM}`]: "broken" }, [level("ok")]).changes[0];
     expect(ruleAlertDraft("t", back, null).facts).not.toHaveProperty("turnedOff");
-    expect(ruleAlertDraft("t", detectRuleChanges({ r: "ok" }, [reading("r", "broken")]).changes[0], null).facts).not.toHaveProperty("turnedOff");
+    const plain = ruleAlertDraft("t", detectRuleChanges({ r: "ok" }, [reading("r", "broken")]).changes[0], null).facts;
+    expect(plain).not.toHaveProperty("turnedOff");
+    expect(plain).not.toHaveProperty("armedAt");
   });
 
   it("is keyed and tracked under the rule's arm, so the same baseline time after turning it on again makes a new key", () => {
