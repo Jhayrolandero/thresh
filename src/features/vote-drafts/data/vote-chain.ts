@@ -50,15 +50,25 @@ const LIGHTHOUSE_PROGRAM_ID = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
  */
 const LIGHTHOUSE_ASSERTIONS = { first: 2, last: 15 };
 
-/** A wallet's own addition: a compute budget instruction, or a read-only Lighthouse assertion. */
-function isWalletAdded(ix: TransactionInstruction): boolean {
+/**
+ * A wallet's own addition: a compute budget instruction, or a Lighthouse assertion.
+ * Signer/writable flags are per transaction, not per instruction: an assertion on the member's wallet or the
+ * proposal shows that account as signer/writable because the vote itself uses it that way (seen on mainnet:
+ * variant 2 with a writable target, 2026-12-06). So an assertion may name a signer/writable account only if the
+ * vote Thresh built already makes it one (`privileged`); it can't bring in a new one.
+ */
+function isWalletAdded(ix: TransactionInstruction, privileged: ReadonlySet<string>): boolean {
   const program = ix.programId.toBase58();
   if (program === COMPUTE_BUDGET_PROGRAM_ID) return true;
   if (program !== LIGHTHOUSE_PROGRAM_ID) return false;
   const variant = ix.data[0];
   const asserts = variant !== undefined && variant >= LIGHTHOUSE_ASSERTIONS.first && variant <= LIGHTHOUSE_ASSERTIONS.last;
-  return asserts && ix.keys.every((k) => !k.isSigner && !k.isWritable);
+  return asserts && ix.keys.every((k) => (!k.isSigner && !k.isWritable) || privileged.has(k.pubkey.toBase58()));
 }
+
+/** The accounts the built vote itself signs with or writes to (the payer included). */
+const privilegedAccounts = (reference: TransactionInstruction[], member: string): ReadonlySet<string> =>
+  new Set([member, ...reference.flatMap((ix) => ix.keys.filter((k) => k.isSigner || k.isWritable).map((k) => k.pubkey.toBase58()))]);
 /** SystemProgram Transfer: u32 instruction index 2, then u64 lamports. */
 const TRANSFER_INDEX = 2;
 
@@ -162,8 +172,11 @@ export function matchesVote(signed: VersionedTransaction, member: string, expect
     return { ok: false, reason: "The signed transaction isn't the vote Thresh built." };
   }
   const reference = decompiled(compileVote(member, signed.message.recentBlockhash, expected));
-  const same = JSON.stringify(withoutBudget(instructions)) === JSON.stringify(withoutBudget(reference));
-  return same ? { ok: true } : { ok: false, reason: `The signed transaction isn't the vote Thresh built.${programDiff(withoutBudget(instructions), withoutBudget(reference))}` };
+  const privileged = privilegedAccounts(reference, member);
+  const signedCore = withoutBudget(instructions, privileged);
+  const referenceCore = withoutBudget(reference, privileged);
+  const same = JSON.stringify(signedCore) === JSON.stringify(referenceCore);
+  return same ? { ok: true } : { ok: false, reason: `The signed transaction isn't the vote Thresh built.${programDiff(signedCore, referenceCore)}${lighthouseDetail(instructions, privileged)}` };
 }
 
 /** Which programs the wallet's version adds or drops (program ids are public), so a mismatch can be traced. */
@@ -174,7 +187,15 @@ function programDiff(signed: { program: string }[], reference: { program: string
   return parts.length ? ` (wallet's version: ${parts.join("; ")})` : " (same programs, different accounts or data)";
 }
 
-const withoutBudget = (instructions: TransactionInstruction[]) =>
+/** The Lighthouse instructions that were not accepted: variant and account flags (public data), so a refusal can be traced. */
+function lighthouseDetail(instructions: TransactionInstruction[], privileged: ReadonlySet<string>): string {
+  const refused = instructions.filter((ix) => ix.programId.toBase58() === LIGHTHOUSE_PROGRAM_ID && !isWalletAdded(ix, privileged));
+  if (!refused.length) return "";
+  const shown = refused.map((ix) => `variant ${ix.data[0] ?? "none"} [${ix.keys.map((k) => (k.isSigner ? "S" : "") + (k.isWritable ? "W" : "") || "r").join(",")}]`);
+  return ` Lighthouse: ${shown.join("; ")}.`;
+}
+
+const withoutBudget = (instructions: TransactionInstruction[], privileged: ReadonlySet<string>) =>
   instructions
-    .filter((ix) => !isWalletAdded(ix))
+    .filter((ix) => !isWalletAdded(ix, privileged))
     .map((ix) => ({ program: ix.programId.toBase58(), keys: ix.keys.map((k) => [k.pubkey.toBase58(), k.isSigner, k.isWritable]), data: Buffer.from(ix.data).toString("base64") }));
