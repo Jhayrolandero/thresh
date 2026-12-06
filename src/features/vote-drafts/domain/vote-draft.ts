@@ -1,5 +1,7 @@
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
+import type { VoteSuggestion } from "./vote-suggestion";
+
 /** Proposal status variants (Squads v4 state/proposal.rs ProposalStatus). */
 export const PROPOSAL_STATUSES = ["Draft", "Active", "Rejected", "Approved", "Executing", "Executed", "Cancelled"] as const;
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
@@ -83,11 +85,18 @@ export type ChatRule = {
   treasury: { address: string; network: "mainnet" | "devnet" };
 };
 
+/** A suggestion instead of a vote (nothing on chain): new, or the rule's open one returned unchanged ("already_open"). */
+export type SuggestionOutcome = { status: "suggested" | "already_open"; suggestion: VoteSuggestion };
+
 export type DraftOutcome =
   | { status: "drafted"; draft: VoteDraft }
   /** A draft for this rule is still open: it is returned instead of a new one. */
   | { status: "already_open"; draft: VoteDraft }
+  | SuggestionOutcome
   | { status: "refused"; reason: string };
+
+/** Whether an outcome is a suggestion (new or already open) rather than a vote on chain. */
+export const isSuggestion = (outcome: DraftOutcome): outcome is SuggestionOutcome => "suggestion" in outcome;
 
 /** Every link names its cluster: mainnet is Explorer's default, devnet carries ?cluster=devnet. */
 const cluster = (network: SolanaNetwork) => (network === "devnet" ? "?cluster=devnet" : "");

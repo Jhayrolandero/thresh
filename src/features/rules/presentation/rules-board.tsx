@@ -17,6 +17,8 @@ import { CheckedAgo } from "./checked-ago";
 import { shownVote, type DraftingView, type LocalVote } from "./vote-state";
 import { draftVoteAction } from "@/features/vote-drafts/presentation/actions";
 import { ProposalCard } from "@/features/vote-drafts/presentation/proposal-card";
+import { SuggestionCard } from "@/features/vote-drafts/presentation/suggestion-card";
+import { isSuggestion } from "@/features/vote-drafts/domain/vote-draft";
 import { ClosenessBar, StatusPill } from "./rule-status";
 import { CheckedTick } from "@/features/watch/presentation/checked-tick";
 import { EditLockedNote } from "@/features/auth/presentation/edit-locked-note";
@@ -194,13 +196,18 @@ function RuleRowView({
       if (!result.ok) return setError(result.error);
       const outcome = result.data;
       if (outcome.status === "refused") return setError(outcome.reason);
-      setLocal({ draft: outcome.draft, note: outcome.status === "already_open" ? "A vote for this rule is already open." : undefined, basis: drafting });
+      if (isSuggestion(outcome)) setLocal({ suggestion: outcome.suggestion, note: outcome.status === "already_open" ? "Thresh already suggests a vote for this rule." : undefined, basis: drafting });
+      else setLocal({ draft: outcome.draft, note: outcome.status === "already_open" ? "A vote for this rule is already open." : undefined, basis: drafting });
       // Bring the server's data up to date: from then on it decides what the row shows.
       router.refresh();
     });
   // Only a broken rule gets a vote; the menu says why drafting is unavailable where it is.
   const voteItem =
-    status === "broken" ? (drafting.available ? { onDraft: draftVote, disabledReason: vote ? "A vote for this rule is open." : null } : { onDraft: null, disabledReason: drafting.reason }) : null;
+    status === "broken"
+      ? drafting.available
+        ? { onDraft: draftVote, disabledReason: vote ? ("suggestion" in vote ? "Thresh already suggests a vote for this rule." : "A vote for this rule is open.") : null }
+        : { onDraft: null, disabledReason: drafting.reason }
+      : null;
 
   return (
     <li
@@ -239,7 +246,7 @@ function RuleRowView({
       ) : (
         <span />
       )}
-      {vote && <ProposalCard draft={vote.draft} note={vote.note} className="col-span-full mt-1" />}
+      {vote && ("draft" in vote ? <ProposalCard draft={vote.draft} note={vote.note} className="col-span-full mt-1" /> : <SuggestionCard suggestion={vote.suggestion} note={vote.note} className="col-span-full mt-1" />)}
     </li>
   );
 }

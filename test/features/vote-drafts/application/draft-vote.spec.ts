@@ -48,7 +48,7 @@ const state = (permissions: number, transactionIndex = 4): DecodedMultisigState 
 /** A store holding one earlier draft for the rule. */
 async function storeWith(row: Partial<StoredDraft> & Pick<StoredDraft, "transactionIndex" | "status">) {
   const store = memoryDraftStore();
-  store.rows.push({ id: "earlier", treasuryId: TREASURY.id, ruleId: RULE_ID, multisig: DEMO, proposalPda: "p", signature: "old", createdAt: new Date(), ...row });
+  store.rows.push({ id: "earlier", treasuryId: TREASURY.id, ruleId: RULE_ID, multisig: DEMO, proposalPda: "p", signature: "old", createdAt: new Date(), suggestion: null, createdBy: null, prepared: null, ...row });
   return store;
 }
 
@@ -188,7 +188,7 @@ describe("draftVote", () => {
     const second = await draftVote(deps, TREASURY, RULE);
     expect(sender.send).toHaveBeenCalledTimes(1);
     expect(second.status).toBe("already_open");
-    if (first.status !== "drafted" || second.status !== "already_open") return;
+    if (first.status !== "drafted" || second.status !== "already_open" || !("draft" in second)) return;
     expect(second.draft).toMatchObject({ transactionIndex: 5, signature: "sig-5", proposalPda: first.draft.proposalPda, proposal: { status: "Active" } });
   });
 
@@ -207,7 +207,7 @@ describe("draftVote", () => {
       const { deps, sender } = setup({ store, proposals: { 3: { status, approvals: status === "Approved" || status === "Executing" ? 2 : 0, rejections: 0 } } });
       const outcome = await draftVote(deps, TREASURY, RULE);
       expect(outcome.status, status).toBe("already_open");
-      expect(outcome.status === "already_open" && outcome.draft.proposal?.status).toBe(status);
+      expect(outcome.status === "already_open" && "draft" in outcome && outcome.draft.proposal?.status).toBe(status);
       expect(sender.send).not.toHaveBeenCalled();
     }
   });
@@ -378,12 +378,10 @@ describe("draftVote on mainnet: a Jupiter swap inside the vault (recorded Jupite
     expect(outcome.status === "drafted" && outcome.draft.memo).toContain("over the 3% limit");
   });
 
-  it("refuses when Thresh holds under 0.01 SOL for rent and fees, and sends nothing", async () => {
+  it("under 0.01 SOL for rent and fees, Thresh suggests the vote instead (Level 1) and sends nothing", async () => {
     const { deps, sender } = setup({ proposerLamports: SOL / 200 });
     const outcome = await draftVote(deps, MAINNET, STABLE_RULE, HOLDINGS);
-    expect(outcome.status === "refused" && outcome.reason).toBe(
-      "Thresh's mainnet key holds 0.005 SOL, under the 0.01 SOL it needs for proposal rent and fees. Top it up to draft votes.",
-    );
+    expect(outcome.status).toBe("suggested");
     expect(sender.send).not.toHaveBeenCalled();
   });
 

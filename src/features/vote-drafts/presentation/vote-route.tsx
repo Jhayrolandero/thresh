@@ -5,9 +5,11 @@ import { connection } from "next/server";
 import { readServerSession } from "@/features/auth/application/server-auth";
 import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 
+import { getSuggestion } from "../application/server-create-proposals";
 import { getVote } from "../application/server-votes";
 import type { VoteView } from "../application/vote-on-draft";
 import { MAINNET_VOTE_WARNING, STALE_QUOTE_LINE } from "../domain/vote-draft";
+import { SuggestionCard } from "./suggestion-card";
 import { VotePanel } from "./vote-panel";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -31,7 +33,8 @@ export async function VoteRoute({ params }: { params: Promise<{ address: string;
   } catch {
     return <Message>Couldn&apos;t read this vote on chain just now. Try again in a moment.</Message>;
   }
-  if (!vote || vote.vault !== address) notFound();
+  if (!vote) return SuggestionPage({ address, draftId, wallet: session?.wallet ?? null, walletName: session?.walletName ?? null });
+  if (vote.vault !== address) notFound();
   const mainnet = vote.network === "mainnet";
   const status = vote.proposal?.status ?? "Unknown";
 
@@ -78,6 +81,18 @@ export async function VoteRoute({ params }: { params: Promise<{ address: string;
       </div>
     </section>
   );
+}
+
+/** A suggestion's page (Level 1): the Telegram link opens it; once a member creates the proposal the same id is its vote page. */
+async function SuggestionPage({ address, draftId, wallet, walletName }: { address: string; draftId: string; wallet: string | null; walletName: string | null }) {
+  let view: Awaited<ReturnType<typeof getSuggestion>>;
+  try {
+    view = await getSuggestion(draftId, wallet);
+  } catch {
+    return <Message>Couldn&apos;t read this suggestion just now. Try again in a moment.</Message>;
+  }
+  if (!view || view.suggestion.vault !== address) notFound();
+  return <SuggestionCard suggestion={view.suggestion} initial={{ view, walletName }} className="max-w-3xl" />;
 }
 
 function Message({ children }: { children: React.ReactNode }) {

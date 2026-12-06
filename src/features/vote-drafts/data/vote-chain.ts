@@ -192,6 +192,15 @@ export async function measuredVoteInstructions(connection: MeasuringConnection, 
   }
 }
 
+/**
+ * A transaction the server built and saved (a member's create, Level 1), as the vote matchesVote compares a signed
+ * transaction with: its instructions, decompiled the same way. It uses no lookup tables (the vault message travels as
+ * data). Pure.
+ */
+export function builtFrom(transaction: VersionedTransaction): BuiltVote {
+  return { instructions: TransactionMessage.decompile(transaction.message).instructions, lookupTables: [] };
+}
+
 /** The unsigned transaction: the member pays the fee and is the only signer. Pure. */
 export function compileVote(member: string, blockhash: string, built: BuiltVote): VersionedTransaction {
   const message = new TransactionMessage({ payerKey: new PublicKey(member), recentBlockhash: blockhash, instructions: built.instructions }).compileToV0Message(built.lookupTables);

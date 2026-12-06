@@ -34,12 +34,26 @@ export type SwapVoteDeps = {
   now: () => number;
 };
 
+/** One side of a planned swap, in raw units: what a suggestion stores. */
+export type TradeSide = { mint: string; symbol: string; decimals: number; amountRaw: bigint };
+
 /** A mainnet vote, ready to reserve and send. */
 export type PlannedVote = {
   plan: Omit<DraftPlan, "transactionIndex">;
   swap: SwapSummary | null;
   action: "swap" | "memo";
+  /** The swap's mints and raw amounts (the quoted output on the buy side); null for memo-only. */
+  trade: { sell: TradeSide; buy: TradeSide } | null;
+  /** Why no swap is attached (memo-only); null for a swap. */
+  noSwap: string | null;
 };
+
+/**
+ * Limits on a route for a vote that someone other than Thresh creates (a member, Level 1): the create transaction
+ * must pass `fits` (one transaction with room for the wallet's own instructions), and there is no transaction
+ * buffer fallback. Absent: Thresh's own drafting (fitsOneTransaction, buffer allowed).
+ */
+export type RouteFit = { fits: (plan: DraftPlan) => boolean; buffer: false };
 
 type Context = { multisig: string; vault: string; vaultIndex: number; rule: BrokenRuleInput; holdings: HoldingsView | null };
 
@@ -51,14 +65,24 @@ type Context = { multisig: string; vault: string; vaultIndex: number; rule: Brok
  * fix in words and the reason. Never throws for a quote problem: that is a
  * memo-only vote. A chain read that fails throws (no vote on a guess).
  */
-export async function planMainnetVote(deps: SwapVoteDeps, ctx: Context): Promise<PlannedVote> {
+export async function planMainnetVote(deps: SwapVoteDeps, ctx: Context, fit?: RouteFit): Promise<PlannedVote> {
   const decision = planSwap(ctx.rule, ctx.holdings);
-  if (decision.kind === "memo") return memoVote(ctx, decision.suggestion);
-  const { target } = decision;
+  if (decision.kind === "memo") return memoVote(ctx, decision.suggestion, "no swap fits this rule.");
+  return planTargetSwap(deps, ctx, decision.target, fit);
+}
 
+/**
+ * The swap for a target (what to sell, how much, into what), held to 90% of the vault's position on chain now, down
+ * the route ladder; memo-only (with the reason) when none can be used. A member's create (Level 1) passes the
+ * suggestion's own target, with no holdings (no re-sizing) and its RouteFit.
+ */
+export async function planTargetSwap(deps: SwapVoteDeps, ctx: Context, target: SwapTarget, fit?: RouteFit): Promise<PlannedVote> {
   const held = await deps.reader.tokenBalance(ctx.vault, target.sell.mint);
   const { amountRaw, capped } = capSale(target.amountRaw, held);
-  if (amountRaw <= BigInt(0)) return memoVote(ctx, `${target.suggestion} No swap attached: the vault holds no ${target.sell.symbol} on chain now.`);
+  if (amountRaw <= BigInt(0)) {
+    const why = `the vault holds no ${target.sell.symbol} on chain now.`;
+    return memoVote(ctx, `${target.suggestion} No swap attached: ${why}`, why);
+  }
 
   let bufferCandidate: PlannedVote | null = null;
   let firstRefusal: string | null = null;
@@ -75,7 +99,11 @@ export async function planMainnetVote(deps: SwapVoteDeps, ctx: Context): Promise
       firstRefusal ??= "the route is too big for the transaction members send to execute the vote.";
       continue;
     }
-    if (!fitsOneTransaction(plan)) {
+    if (fit && !fit.fits(plan)) {
+      firstRefusal ??= "the route is too big to create in one transaction with room for the wallet's own checks.";
+      continue;
+    }
+    if (!fit && !fitsOneTransaction(plan)) {
       // Too big to create (or simulate) in one transaction: kept for a Squads transaction buffer, unless a smaller route fits.
       bufferCandidate ??= built.vote;
       continue;
@@ -89,7 +117,8 @@ export async function planMainnetVote(deps: SwapVoteDeps, ctx: Context): Promise
   }
   // Every route tried: the first that only a buffer can carry, else memo-only with the first reason.
   if (bufferCandidate) return { ...bufferCandidate, plan: { ...bufferCandidate.plan, buffered: true }, swap: bufferCandidate.swap && { ...bufferCandidate.swap, sizing: "buffer" } };
-  return memoVote(ctx, `${target.suggestion} No swap attached: ${firstRefusal ?? "no route was found."}`);
+  const why = firstRefusal ?? "no route was found.";
+  return memoVote(ctx, `${target.suggestion} No swap attached: ${why}`, why);
 }
 
 type Built = { kind: "swap"; vote: PlannedVote } | { kind: "refused"; reason: string };
@@ -141,14 +170,20 @@ async function buildSwap(deps: SwapVoteDeps, ctx: Context, target: SwapTarget, s
   };
   const memo = swapMemo(ctx.rule.ruleText, ctx.rule.now, { sell: swap.sell, receive: swap.receive, quotedAt: quoteTime(quotedAt) });
   const action: VaultAction = { kind: "swap", instructions: all, lookupTables };
-  return { kind: "swap", vote: { plan: { multisig: ctx.multisig, vaultIndex: ctx.vaultIndex, memo, action }, swap, action: "swap" } };
+  const trade = {
+    sell: { mint: target.sell.mint, symbol: target.sell.symbol, decimals: target.sell.decimals, amountRaw: amount },
+    buy: { mint: target.buy.mint, symbol: target.buy.symbol, decimals: target.buy.decimals, amountRaw: quote.outAmount },
+  };
+  return { kind: "swap", vote: { plan: { multisig: ctx.multisig, vaultIndex: ctx.vaultIndex, memo, action }, swap, action: "swap", trade, noSwap: null } };
 }
 
-function memoVote(ctx: Context, suggestion: string): PlannedVote {
+function memoVote(ctx: Context, suggestion: string, why: string): PlannedVote {
   return {
     plan: { multisig: ctx.multisig, vaultIndex: ctx.vaultIndex, memo: memoOnlyMemo(ctx.rule.ruleText, ctx.rule.now, suggestion), action: { kind: "memo" } },
     swap: null,
     action: "memo",
+    trade: null,
+    noSwap: why,
   };
 }
 

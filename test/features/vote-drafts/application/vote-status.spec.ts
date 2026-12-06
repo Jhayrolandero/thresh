@@ -18,6 +18,9 @@ const draft = (index: number, over: Partial<StoredDraft> = {}): StoredDraft => (
   signature: `sig${index}`,
   status: "submitted",
   createdAt: new Date(1_700_000_000_000 + index),
+  suggestion: null,
+  createdBy: null,
+  prepared: null,
   ...over,
 });
 

@@ -53,7 +53,7 @@ import {
   type Simulation,
 } from "@/features/vote-drafts/data/squads-chain";
 import { formatSol } from "@/features/vote-drafts/domain/draft-size";
-import { explorerAddressUrl, explorerTxUrl, type SwapSummary } from "@/features/vote-drafts/domain/vote-draft";
+import { explorerAddressUrl, explorerTxUrl, isSuggestion, type SwapSummary } from "@/features/vote-drafts/domain/vote-draft";
 
 config({ quiet: true });
 
@@ -95,6 +95,7 @@ async function devnetCheck() {
     { ruleId: null, ruleText: "draft-check test reason, not a real rule", now: new Date().toISOString(), shareCap: null },
   );
   if (outcome.status === "refused") fail(`draft refused: ${outcome.reason}`);
+  if (isSuggestion(outcome)) fail("Thresh suggested the vote instead of drafting it (devnet never suggests)");
   const { draft } = outcome;
   console.log(`[1 draft: vault transaction + proposal] ${draft.signature}\n    ${draft.explorerUrl}`);
   console.log(`    transaction index ${draft.transactionIndex}; proposal ${draft.proposalPda}  ${explorerAddressUrl(draft.proposalPda, "devnet")}`);
@@ -250,6 +251,7 @@ async function mainnetCheck(mode: "dry-run" | "send") {
   }
   const outcome = await draftVote(deps, treasury, input.input, holdings);
   if (outcome.status === "refused") fail(`draft refused: ${outcome.reason}`);
+  if (isSuggestion(outcome)) fail(`Thresh can't create the vote itself here, so it suggested one (${outcome.suggestion.path}): not sending`);
   if (outcome.status === "already_open") fail(`an open vote already exists: #${outcome.draft.transactionIndex}`);
   const { draft } = outcome;
   console.log(`[1 draft: vault transaction + proposal] ${draft.signature}\n    ${draft.explorerUrl}`);

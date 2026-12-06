@@ -56,6 +56,19 @@ describe("telegramText", () => {
     expect(text).not.toContain("Review the draft vote");
   });
 
+  it("a suggestion (Level 1): Thresh suggests the swap, a member with Propose creates it at the link, then the mainnet warning; never 'Review the draft vote'", () => {
+    const vote = { status: "suggested" as const, swap: "sell 0.01 SOL for ~1.37 USDC inside the vault (Jupiter quote 2026-12-06 10:00 UTC)" };
+    const text = telegramText(
+      { ...alert, facts: { kind: "rule_broken", ruleId: "r", ruleText: "x", now: "", detail: "", vote } },
+      { ...links, voteUrl: "https://app.example/t/V/votes/s1", voteWarning: "mainnet · approving trades real funds inside the vault" },
+    );
+    expect(text).toContain(
+      "Thresh suggests: sell 0.01 SOL for ~1.37 USDC inside the vault (Jupiter quote 2026-12-06 10:00 UTC). A member with Propose permission creates it: https://app.example/t/V/votes/s1\nmainnet · approving trades real funds inside the vault",
+    );
+    expect(text).not.toContain("Review the draft vote");
+    expect(text).not.toMatch(/drafted/i);
+  });
+
   it("builds the Alerts tab link, with the network only off mainnet", () => {
     expect(alertsTabUrl("https://app.example/", "V", "mainnet")).toBe("https://app.example/t/V/alerts");
     expect(alertsTabUrl("http://localhost:3100", "V", "devnet")).toBe("http://localhost:3100/t/V/alerts?network=devnet");
@@ -71,6 +84,8 @@ describe("toAlertView", () => {
     const without = toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "none", reason: "mainnet" } }, draft: null }, "devnet");
     expect(without).toMatchObject({ voteUrl: null, voteNote: "mainnet" });
     expect(toAlertView({ ...base, kind: "payment_out", facts: { kind: "payment_out" }, draft: null }, "devnet").voteNote).toBeNull();
+    const suggested = toAlertView({ ...base, facts: { kind: "rule_broken", vote: { status: "suggested", swap: "sell 1 SOL" } }, draft: null }, "mainnet");
+    expect(suggested).toMatchObject({ voteUrl: null, voteNote: "Thresh suggests: sell 1 SOL. A member with Propose permission creates it from the treasury's Rules tab." });
   });
 
   it("links a mainnet vote on mainnet Explorer, with the real-funds warning", () => {

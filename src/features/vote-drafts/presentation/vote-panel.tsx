@@ -11,7 +11,7 @@ import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import { cn } from "@/lib/utils";
 
 import type { PreparedVote, SubmittedVote } from "../application/vote-on-draft";
-import { isOpen, votePagePath } from "../domain/vote-draft";
+import { isOpen, isSuggestion, votePagePath } from "../domain/vote-draft";
 import { LOGGED_OUT_LINE, VOTE_ACTIONS, cancelProgressLine, groupReasons, type VoteAction } from "../domain/vote-rights";
 import { draftVoteAction } from "./actions";
 import { syncPanel } from "./panel-sync";
@@ -113,8 +113,9 @@ export function VotePanel({ draftId, initial, walletBrowse = false, className }:
       if (!result.ok) return setError(result.error);
       const outcome = result.data;
       if (outcome.status === "refused") return setError(outcome.reason);
-      // The new proposal has its own vote page: open it (this panel is for the cancelled one).
-      if (outcome.draft.draftId) router.push(votePagePath(vault, network, outcome.draft.draftId));
+      // The new proposal (or Thresh's suggestion, Level 1) has its own page: open it (this panel is for the cancelled one).
+      if (isSuggestion(outcome)) router.push(outcome.suggestion.path);
+      else if (outcome.draft.draftId) router.push(votePagePath(vault, network, outcome.draft.draftId));
       else router.refresh();
     });
 
