@@ -5,7 +5,7 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 export const EDIT_REFUSED_LINE = "Log in with a member wallet to change this treasury.";
 
 /** What the Rules and Alerts pages (and their tabs) say to a visitor who is not a member of the treasury's Squad. */
-export const VIEW_REFUSED_LINE = "Log in with a member wallet to see this treasury's rules and alerts.";
+export const VIEW_REFUSED_LINE = "Log in with a member wallet to see this treasury's rules, alerts and history.";
 
 /** Beside Watch for a visitor who may watch but not add the suggested rules. */
 export const RULES_LOCKED_LINE = "Anyone can watch. Log in with a member wallet to add rules.";
