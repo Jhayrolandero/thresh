@@ -6,7 +6,7 @@ import { CHAT_EMPTY_LINE } from "@/features/agent/domain/onboarding-copy";
 import { usedCoinGecko } from "@/features/agent/domain/onboarding";
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 import { compiledOrRejected } from "@/features/rules/application/compile-rule";
-import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
+import { withCoinGeckoAttribution } from "@/features/treasury/domain/attribution";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 /** One treasury the group follows: the name is only for the model's list and the buttons; address and network are our own database's. */
@@ -122,7 +122,7 @@ export function createAskThresh(deps: {
     const treasuryId = picked.id;
     const proposed = run.actions ?? [];
     const changeRequested = run.changeRequested === true || proposed.length > 0;
-    if (proposed.length === 0) return { text: credit ? `${answer}\n\n${COINGECKO_ATTRIBUTION}` : answer, actions: [], notes: [], changeRequested, treasuryId };
+    if (proposed.length === 0) return { text: credit ? withCoinGeckoAttribution(answer) : answer, actions: [], notes: [], changeRequested, treasuryId };
     const { actions, notes } = await heldOnly(proposed, treasury, deps.heldCoins);
     const unused = run.ruleProposals.flatMap((p) => (p.status === "compiled" ? [] : [notAdded(p.text, p.reason)]));
     // Every proposal was dropped: say why, in the checker's words.
