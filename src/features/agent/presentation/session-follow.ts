@@ -7,23 +7,26 @@
  *   and the server does not save an aborted answer); the turn finishes into the thread the wallet has taken over.
  * - "settle": that carried turn has ended. The chats are read again for the wallet, asking for the open conversation: it is
  *   the wallet's now, so it stays open (not remounted) and only the list of chats is refreshed.
- * - "reload": anything else (a logout, a wallet switch, a login with nothing streaming): the chats are read again from scratch,
- *   as when the drawer first opens.
+ * - "reload": anything else (a logout, a wallet switch, a login with nothing streaming, or the session leaving the wallet a turn
+ *   was carried to): the chats are read again from scratch, as when the drawer first opens.
  */
 export type SessionFollow = "same" | "carry" | "settle" | "reload";
 
 /**
  * `readFor`: the wallet the chats on screen were read for (null: a guest). `wallet`: the session's wallet now. `running`: a turn of the
- * open conversation is streaming. `carried`: a turn was carried across this login (see "carry").
+ * open conversation is streaming. `carriedTo`: the wallet a turn was carried to (see "carry"), null when none was.
  */
-export function followSession({ readFor, wallet, running, carried }: { readFor: string | null; wallet: string | null; running: boolean; carried: boolean }): SessionFollow {
+export function followSession({ readFor, wallet, running, carriedTo }: { readFor: string | null; wallet: string | null; running: boolean; carriedTo: string | null }): SessionFollow {
+  // A carried conversation belongs to the wallet it was carried to: it stays only while that wallet is the session. A logout (even
+  // back to "no wallet", which is what the chats were read for) or a switch drops it, mid-answer too.
+  if (carriedTo !== null) {
+    if (wallet !== carriedTo) return "reload";
+    return running ? "carry" : "settle";
+  }
   if (readFor === wallet) return "same";
   // Only a guest becoming a wallet keeps the conversation: their thread moves to the wallet. After a logout or a switch the
   // open thread is somebody else's, so it must not stay on screen.
-  if (readFor === null && wallet !== null) {
-    if (running) return "carry";
-    if (carried) return "settle";
-  }
+  if (readFor === null && wallet !== null && running) return "carry";
   return "reload";
 }
 

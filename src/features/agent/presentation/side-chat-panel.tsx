@@ -127,8 +127,8 @@ type DrawerChats = {
   place: string;
   /** The wallet they were read for (null: a guest); see followSession. */
   readFor: string | null;
-  /** A turn was carried across a login (followSession "carry"). */
-  carried: boolean;
+  /** The wallet a turn was carried to across a login (followSession "carry"), null when none was. */
+  carriedTo: string | null;
   threads: ThreadSummary[];
   conversation: Conversation;
   saveFailed: boolean;
@@ -153,9 +153,9 @@ function DrawerBody({ address, network, page, wallet, open }: { address: string;
   const [reads] = useState(createReadGate);
 
   const here = loaded?.place === place ? loaded : null;
-  const follow = here ? followSession({ readFor: here.readFor, wallet, running, carried: here.carried }) : "reload";
+  const follow = here ? followSession({ readFor: here.readFor, wallet, running, carriedTo: here.carriedTo }) : "reload";
   // Decided in render, not in an effect: the first render after the login already has the new wallet, and must not unmount the turn.
-  if (here && follow === "carry" && !here.carried) setLoaded({ ...here, carried: true });
+  if (here && follow === "carry" && here.carriedTo !== wallet) setLoaded({ ...here, carriedTo: wallet });
   const openId = here?.conversation.id ?? null;
 
   useEffect(() => {
@@ -173,12 +173,12 @@ function DrawerBody({ address, network, page, wallet, open }: { address: string;
         const view = await readChats(address, network, keep, controller.signal).catch(failed);
         if (!live()) return;
         if (view.saveFailed || keepsConversation(view, keep)) {
-          setLoaded((previous) => (previous && previous.place === place ? { ...previous, readFor: wallet, carried: false, threads: view.saveFailed ? previous.threads : view.threads, saveFailed: view.saveFailed === true } : previous));
+          setLoaded((previous) => (previous && previous.place === place ? { ...previous, readFor: wallet, carriedTo: null, threads: view.saveFailed ? previous.threads : view.threads, saveFailed: view.saveFailed === true } : previous));
           return;
         }
       }
       const view = await readChats(address, network, undefined, controller.signal).catch(failed);
-      if (live()) setLoaded({ place, readFor: wallet, carried: false, threads: view.threads, conversation: conversationOf(view), saveFailed: view.saveFailed === true });
+      if (live()) setLoaded({ place, readFor: wallet, carriedTo: null, threads: view.threads, conversation: conversationOf(view), saveFailed: view.saveFailed === true });
     })();
     return () => {
       controller.abort();
