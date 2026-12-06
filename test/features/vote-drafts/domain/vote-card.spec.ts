@@ -52,10 +52,10 @@ describe("status words (Squads' names stay in data and Details)", () => {
 });
 
 describe("kicker and title", () => {
-  it("THRESH SUGGESTS; PROPOSAL #n · REAL MONEY on mainnet while it can still move money; the end states name themselves", () => {
+  it("THRESH SUGGESTS; PROPOSAL #n on mainnet while it can still move money; the end states name themselves", () => {
     expect(kickerOf({ state: "suggested", network: "mainnet", transactionIndex: null })).toBe("THRESH SUGGESTS");
-    expect(kickerOf({ state: "open", network: "mainnet", transactionIndex: 5 })).toBe("PROPOSAL #5 · REAL MONEY");
-    expect(kickerOf({ state: "stale", network: "mainnet", transactionIndex: 5 })).toBe("PROPOSAL #5 · REAL MONEY");
+    expect(kickerOf({ state: "open", network: "mainnet", transactionIndex: 5 })).toBe("PROPOSAL #5");
+    expect(kickerOf({ state: "stale", network: "mainnet", transactionIndex: 5 })).toBe("PROPOSAL #5");
     expect(kickerOf({ state: "open", network: "devnet", transactionIndex: 5 })).toBe("PROPOSAL #5 · DEVNET");
     expect(kickerOf({ state: "done", network: "mainnet", transactionIndex: 5 })).toBe("PROPOSAL #5 · DONE");
     expect(kickerOf({ state: "rejected", network: "mainnet", transactionIndex: 5 })).toBe("PROPOSAL #5 · REJECTED");
@@ -127,17 +127,17 @@ describe("the votes on the left of the footer", () => {
   });
 
   it("open: the counts and the threshold in words; the rejected part only when there is one", () => {
-    expect(votesSummary({ state: "open", approved: 0, rejected: 0, threshold: 2, voters: 3, voted: null })).toEqual({ seats: ["empty", "empty", "empty"], line: "0 approved · needs 2 to pass", note: null });
-    expect(votesSummary({ state: "open", approved: 0, rejected: 1, threshold: 2, voters: 3, voted: null })?.line).toBe("0 approved · 1 rejected · needs 2 to pass");
-    expect(votesSummary({ state: "open", approved: 2, rejected: 1, threshold: 2, voters: 3, voted: null })?.line).toBe("2 approved · 1 rejected · needs 2 to pass");
-    expect(votesSummary({ state: "open", approved: 1, rejected: 0, threshold: 2, voters: 3, voted: "approved" })).toEqual({ seats: ["green", "empty", "empty"], line: "1 approved · needs 2 to pass", note: "You approved · waiting for 1 more" });
+    expect(votesSummary({ state: "open", approved: 0, rejected: 0, threshold: 2, voters: 3, voted: null })).toEqual({ seats: ["empty", "empty", "empty"], line: "0 votes", note: null });
+    expect(votesSummary({ state: "open", approved: 0, rejected: 1, threshold: 2, voters: 3, voted: null })?.line).toBe("1 vote");
+    expect(votesSummary({ state: "open", approved: 2, rejected: 1, threshold: 2, voters: 3, voted: null })?.line).toBe("3 votes");
+    expect(votesSummary({ state: "open", approved: 1, rejected: 0, threshold: 2, voters: 3, voted: "approved" })).toEqual({ seats: ["green", "empty", "empty"], line: "1 vote", note: "You approved · waiting for 1 more" });
     expect(votesSummary({ state: "open", approved: 0, rejected: 1, threshold: 2, voters: 3, voted: "rejected" })?.note).toBe("You rejected");
   });
 
-  it("ready and done: the approvals (plus rejections when any); rejected: the rejections and nothing after them", () => {
-    expect(votesSummary({ state: "ready", approved: 2, rejected: 0, threshold: 2, voters: 3, voted: "approved" })).toEqual({ seats: ["green", "green", "empty"], line: "2 approved", note: null });
-    expect(votesSummary({ state: "done", approved: 2, rejected: 0, threshold: 2, voters: 3, voted: null })).toEqual({ seats: ["green", "green", "empty"], line: "2 approved", note: null });
-    expect(votesSummary({ state: "done", approved: 2, rejected: 1, threshold: 2, voters: 3, voted: null })?.line).toBe("2 approved · 1 rejected");
+  it("ready and done: the votes cast; rejected: the rejections and nothing after them", () => {
+    expect(votesSummary({ state: "ready", approved: 2, rejected: 0, threshold: 2, voters: 3, voted: "approved" })).toEqual({ seats: ["green", "green", "empty"], line: "2 votes", note: null });
+    expect(votesSummary({ state: "done", approved: 2, rejected: 0, threshold: 2, voters: 3, voted: null })).toEqual({ seats: ["green", "green", "empty"], line: "2 votes", note: null });
+    expect(votesSummary({ state: "done", approved: 2, rejected: 1, threshold: 2, voters: 3, voted: null })?.line).toBe("3 votes");
     expect(votesSummary({ state: "rejected", approved: 0, rejected: 2, threshold: 2, voters: 3, voted: null })).toEqual({ seats: ["red", "red", "empty"], line: "2 rejected", note: null });
   });
 

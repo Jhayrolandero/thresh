@@ -8,13 +8,13 @@ import type { CardState } from "@/features/vote-drafts/domain/vote-card";
 
 const card = (props: Partial<Parameters<typeof CardFrame>[0]> & { state: CardState }) =>
   renderToStaticMarkup(
-    createElement(CardFrame, { kicker: "PROPOSAL #5 · REAL MONEY", title: "Sell 0.0147 SOL for about 0.88 USDC", why: "Brings SOL back to 65% of the treasury. It is 84.6% now.", notice: null, details: createElement(Details, null, "x"), ...props }),
+    createElement(CardFrame, { kicker: "PROPOSAL #5", title: "Sell 0.0147 SOL for about 0.88 USDC", why: "Brings SOL back to 65% of the treasury. It is 84.6% now.", notice: null, details: createElement(Details, null, "x"), ...props }),
   );
 
 describe("CardFrame (one card for every state)", () => {
   it("kicker and status pill on top, the swap as the title, one why line, then the footer and a closed Details", () => {
     const html = card({ state: "open", left: createElement(Seats, { seats: ["green", "empty"] }), right: createElement("button", null, "Approve") });
-    expect(html).toContain("PROPOSAL #5 · REAL MONEY");
+    expect(html).toContain("PROPOSAL #5");
     expect(html).toContain("Voting open");
     expect(html).toContain("Sell 0.0147 SOL for about 0.88 USDC");
     expect(html).toContain("Brings SOL back to 65% of the treasury. It is 84.6% now.");

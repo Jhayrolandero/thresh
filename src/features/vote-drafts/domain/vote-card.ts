@@ -48,7 +48,7 @@ export function cardStateOf(status: ProposalStatus | null, stale: boolean): Card
   }
 }
 
-/** "THRESH SUGGESTS", "PROPOSAL #5 · REAL MONEY" (live mainnet), "PROPOSAL #5 · DONE". */
+/** "THRESH SUGGESTS", "PROPOSAL #5" (mainnet), "PROPOSAL #5 · DEVNET", "PROPOSAL #5 · DONE". */
 export function kickerOf(input: { state: CardState; network: SolanaNetwork; transactionIndex: number | null }): string {
   if (input.state === "suggested") return "THRESH SUGGESTS";
   const head = `PROPOSAL #${input.transactionIndex ?? "?"}`;
@@ -58,7 +58,7 @@ export function kickerOf(input: { state: CardState; network: SolanaNetwork; tran
     case "cancelled":
       return `${head} · ${STATE_PILL[input.state].word.toUpperCase()}`;
     default:
-      return `${head} · ${input.network === "mainnet" ? "REAL MONEY" : input.network.toUpperCase()}`;
+      return input.network === "mainnet" ? head : `${head} · ${input.network.toUpperCase()}`;
   }
 }
 
@@ -125,9 +125,8 @@ export const rejectionsToReject = (voters: number, threshold: number): number =>
 
 /**
  * The footer's votes. Bars: one per member who can vote, green for each approval, then red for each rejection, then
- * grey for those who haven't voted (cancelled votes are not drawn). Text while open: "2 approved · 1 rejected · needs 2
- * to pass" (the rejected part only when there is one); ready and done: "2 approved" (plus the rejected part); rejected:
- * "1 rejected". The viewer's own line stays on an open vote. Suggested, cancelled and unknown show none. Pure.
+ * grey for those who haven't voted (cancelled votes are not drawn). Text: "2 votes" (votes cast; the bars carry who
+ * voted which way); a rejected proposal reads "2 rejected". The viewer's own line stays on an open vote. Pure.
  */
 export function votesSummary(input: {
   state: CardState;
@@ -145,12 +144,11 @@ export function votesSummary(input: {
   const red = Math.min(rejected, total - green);
   const seats = Array.from({ length: total }, (_, i): "green" | "red" | "empty" => (i < green ? "green" : i < green + red ? "red" : "empty"));
   if (state === "rejected") return { seats, line: `${rejected} rejected`, note: null };
-  const rejectedPart = rejected > 0 ? ` · ${rejected} rejected` : "";
-  if (state === "open") {
-    const note = voted === "approved" ? `You approved · waiting for ${Math.max((threshold ?? approved + 1) - approved, 1)} more` : voted === "rejected" ? "You rejected" : null;
-    return { seats, line: `${approved} approved${rejectedPart} · needs ${threshold ?? "?"} to pass`, note };
-  }
-  return { seats, line: `${approved} approved${rejectedPart}`, note: null };
+  const cast = approved + rejected;
+  const line = `${cast} ${cast === 1 ? "vote" : "votes"}`;
+  if (state !== "open") return { seats, line, note: null };
+  const note = voted === "approved" ? `You approved · waiting for ${Math.max((threshold ?? approved + 1) - approved, 1)} more` : voted === "rejected" ? "You rejected" : null;
+  return { seats, line, note };
 }
 
 /** The reading of a share rule as the rules write it: "SOL 77.9%". Anything else (a dollar level, "1 in 24h") is not one. */
