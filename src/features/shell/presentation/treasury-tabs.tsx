@@ -2,20 +2,13 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { BellIcon, LayoutDashboardIcon, ListChecksIcon, type LucideIcon } from "lucide-react";
 import type { MemberNetworks } from "@/features/auth/application/member-networks";
 import { parseNetwork } from "@/features/treasury/domain/network";
 import { cn } from "@/lib/utils";
 
-type Tab = { label: string; segment: string; icon: LucideIcon; membersOnly?: boolean };
+import { visibleTabs } from "./tabs";
 
-const TABS: Tab[] = [
-  { label: "Dashboard", segment: "", icon: LayoutDashboardIcon },
-  { label: "Rules", segment: "/rules", icon: ListChecksIcon, membersOnly: true },
-  { label: "Alerts", segment: "/alerts", icon: BellIcon, membersOnly: true },
-];
-
-/** members: where the visitor belongs to the treasury's Squad; Rules and Alerts are for them only. */
+/** members: where the visitor belongs to the treasury's Squad; Rules, Alerts and History are for them only. */
 export function TreasuryTabs({ address, members }: { address: string; members: MemberNetworks }) {
   const pathname = usePathname();
   const base = `/t/${address}`;
@@ -26,7 +19,7 @@ export function TreasuryTabs({ address, members }: { address: string; members: M
 
   return (
     <nav className="flex gap-7" aria-label="Treasury sections">
-      {TABS.filter((tab) => isMember || !tab.membersOnly).map(({ label, segment, icon: Icon }) => {
+      {visibleTabs(isMember).map(({ label, segment, icon: Icon }) => {
         const path = base + segment;
         const href = path + query;
         const active = pathname === path;
