@@ -28,7 +28,7 @@ import {
 } from "./squads-chain";
 
 /**
- * Approve, reject and execute transactions for a Squads vote, built for the
+ * Approve, reject, cancel and execute transactions for a Squads vote, built for the
  * member who signs them (the member is the fee payer). Nothing here holds or
  * reads a key: the member's own wallet signs in the browser.
  */
@@ -101,7 +101,7 @@ export async function readVoteState(connection: VoteConnection, multisigAddress:
   let proposal: ProposalVotes | null = null;
   if (ours(proposalInfo)) {
     const [account] = multisig.accounts.Proposal.fromAccountInfo(proposalInfo);
-    proposal = { status: proposalStatus(account.status.__kind), approvedBy: account.approved.map((k) => k.toBase58()), rejectedBy: account.rejected.map((k) => k.toBase58()) };
+    proposal = { status: proposalStatus(account.status.__kind), approvedBy: account.approved.map((k) => k.toBase58()), rejectedBy: account.rejected.map((k) => k.toBase58()), cancelledBy: account.cancelled.map((k) => k.toBase58()) };
   }
   let effect: VaultEffect | null = null;
   if (ours(transactionInfo)) {
@@ -142,8 +142,8 @@ export function describeMessage(message: Pick<StoredMessage, "instructions">, ke
 export type BuiltVote = { instructions: TransactionInstruction[]; lookupTables: AddressLookupTableAccount[] };
 
 /**
- * The instructions of one vote action, signed by the member: proposal_approve
- * or proposal_reject, or vault_transaction_execute (the SDK reads the vault
+ * The instructions of one vote action, signed by the member: proposal_approve,
+ * proposal_reject or proposal_cancel_v2, or vault_transaction_execute (the SDK reads the vault
  * transaction and its lookup tables for the accounts it needs; a draft made
  * through a transaction buffer is an ordinary vault transaction by then).
  */
@@ -153,6 +153,9 @@ export async function voteInstructions(connection: VoteConnection, input: VoteIn
   const transactionIndex = BigInt(input.transactionIndex);
   if (input.action === "approve") return { instructions: [multisig.instructions.proposalApprove({ multisigPda, transactionIndex, member })], lookupTables: [] };
   if (input.action === "reject") return { instructions: [multisig.instructions.proposalReject({ multisigPda, transactionIndex, member })], lookupTables: [] };
+  // V2 does what proposal_cancel does, then grows the proposal account when the cancel vote needs room (the member pays the rent).
+  // Squads v4 programs/squads_multisig_program/src/instructions/proposal_vote.rs, read 2026-12-06.
+  if (input.action === "cancel") return { instructions: [multisig.instructions.proposalCancelV2({ multisigPda, transactionIndex, member })], lookupTables: [] };
   const { instruction, lookupTableAccounts } = await multisig.instructions.vaultTransactionExecute({ connection: connection as Connection, multisigPda, transactionIndex, member });
   return { instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: EXECUTE_COMPUTE_UNITS }), instruction], lookupTables: lookupTableAccounts };
 }
@@ -171,7 +174,7 @@ export function withExecuteLimits(built: BuiltVote, limits: ExecuteLimits): Buil
  * when it can't simulate a transaction, and its docs ask for explicit compute unit and loaded-data limits: the execute
  * is simulated once with the generous limits (voteInstructions), then rebuilt with each measured number + 20%.
  * If measuring fails, lacks the numbers or the rebuilt transaction doesn't fit, the generous one is returned: measuring
- * never blocks an execute. Approve and reject are not measured.
+ * never blocks an execute. Approve, reject and cancel are not measured.
  */
 export async function measuredVoteInstructions(connection: MeasuringConnection, input: VoteInput): Promise<BuiltVote> {
   const built = await voteInstructions(connection, input);

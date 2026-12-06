@@ -106,15 +106,34 @@ function fakeConnection(): VoteConnection {
   };
 }
 
-const input = (action: "approve" | "reject" | "execute", wallet = member.publicKey.toBase58()) => ({ action, multisig: MULTISIG, transactionIndex: INDEX, member: wallet });
+const input = (action: "approve" | "reject" | "execute" | "cancel", wallet = member.publicKey.toBase58()) => ({ action, multisig: MULTISIG, transactionIndex: INDEX, member: wallet });
 
 describe("readVoteState (mocked connection)", () => {
   it("reads the Squad, who approved, and what the vault transaction does", async () => {
     const state = await readVoteState(fakeConnection(), MULTISIG, INDEX);
     expect(state.multisig).toMatchObject({ threshold: 2, transactionIndex: INDEX, staleTransactionIndex: 0 });
     expect(state.multisig?.members).toContainEqual({ key: member.publicKey.toBase58(), permissions: 7 });
-    expect(state.proposal).toEqual({ status: "Active", approvedBy: [other.publicKey.toBase58()], rejectedBy: [] });
+    expect(state.proposal).toEqual({ status: "Active", approvedBy: [other.publicKey.toBase58()], rejectedBy: [], cancelledBy: [] });
     expect(state.effect).toEqual({ transfers: [{ lamports: 9_000_000, to: DESTINATION }], memo: "Thresh draft: Keep SOL under 40% broke: SOL 55%", otherInstructions: 0 });
+  });
+
+  it("reads who cancelled", async () => {
+    const [data] = multisig.accounts.Proposal.fromArgs({
+      multisig: multisigPda,
+      transactionIndex: INDEX,
+      status: { __kind: "Approved", timestamp: 1_764_000_000 },
+      bump: 255,
+      approved: [other.publicKey, member.publicKey],
+      rejected: [],
+      cancelled: [member.publicKey],
+    }).serialize();
+    const connection = fakeConnection();
+    const base = connection.getMultipleAccountsInfo;
+    connection.getMultipleAccountsInfo = (async (keys: PublicKey[], config?: unknown) => {
+      const found = await base(keys, config as never);
+      return found.map((info, i) => (keys[i].toBase58() === proposalAddress(MULTISIG, INDEX) ? account(data) : info));
+    }) as VoteConnection["getMultipleAccountsInfo"];
+    expect((await readVoteState(connection, MULTISIG, INDEX)).proposal).toEqual({ status: "Approved", approvedBy: [other.publicKey.toBase58(), member.publicKey.toBase58()], rejectedBy: [], cancelledBy: [member.publicKey.toBase58()] });
   });
 
   it("leaves missing accounts as null", async () => {
@@ -137,6 +156,18 @@ describe("vote transactions (built for the member, unsigned)", () => {
       expect(tx.message.header.numRequiredSignatures).toBe(1);
       expect(tx.signatures[0].every((b) => b === 0)).toBe(true);
     }
+  });
+
+  it("cancel: one proposal_cancel_v2 instruction (it can grow the proposal account), the member signs and pays", async () => {
+    const built = await voteInstructions(fakeConnection(), input("cancel"));
+    const sdk = multisig.instructions.proposalCancelV2({ multisigPda, transactionIndex: BigInt(INDEX), member: member.publicKey });
+    expect(built.instructions).toHaveLength(1);
+    expect(built.instructions[0].programId.equals(multisig.PROGRAM_ID)).toBe(true);
+    expect(built.instructions[0].data).toEqual(sdk.data);
+    expect(built.instructions[0].keys.map((k) => k.pubkey.toBase58())).toEqual([MULTISIG, member.publicKey.toBase58(), proposalAddress(MULTISIG, INDEX), SystemProgram.programId.toBase58()]);
+    const tx = compileVote(member.publicKey.toBase58(), BLOCKHASH, built);
+    expect(tx.message.staticAccountKeys[0].toBase58()).toBe(member.publicKey.toBase58());
+    expect(tx.message.header.numRequiredSignatures).toBe(1);
   });
 
   it("execute: a compute limit, then vault_transaction_execute with the vault message's accounts", async () => {
@@ -298,8 +329,8 @@ describe("execute budget limits (Phantom needs explicit compute unit and loaded-
     }
   });
 
-  it("approve and reject are not measured", async () => {
-    for (const action of ["approve", "reject"] as const) {
+  it("approve, reject and cancel are not measured", async () => {
+    for (const action of ["approve", "reject", "cancel"] as const) {
       const { connection, calls } = measuring({ err: null, logs: [], unitsConsumed: 1, loadedAccountsDataSize: 1 });
       expect((await measuredVoteInstructions(connection, input(action))).instructions).toHaveLength(1);
       expect(calls).toHaveLength(0);
@@ -330,6 +361,26 @@ describe("matchesVote", () => {
   it("accepts the vote that was built, signed by the logged-in wallet", async () => {
     const built = await voteInstructions(fakeConnection(), input("approve"));
     expect(matchesVote(signedBy(member, built), member.publicKey.toBase58(), built)).toEqual({ ok: true });
+  });
+
+  it("cancel: accepts the built cancel signed by the member, and a wallet's budget and Lighthouse additions", async () => {
+    const built = await voteInstructions(fakeConnection(), input("cancel"));
+    const memberKey = member.publicKey.toBase58();
+    expect(matchesVote(signedBy(member, built), memberKey, built)).toEqual({ ok: true });
+    const LIGHTHOUSE = new PublicKey("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95");
+    const assertion = new TransactionInstruction({ programId: LIGHTHOUSE, keys: [{ pubkey: member.publicKey, isSigner: false, isWritable: false }], data: Buffer.from([2, 0, 1]) });
+    const walletAdded = { ...built, instructions: [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1000 }), ...built.instructions, assertion] };
+    expect(matchesVote(signedBy(member, walletAdded), memberKey, built)).toEqual({ ok: true });
+  });
+
+  it("cancel: refuses an approve or reject posted as a cancel, a cancel posted as an approve, and a cancel signed by another wallet", async () => {
+    const memberKey = member.publicKey.toBase58();
+    const [cancel, approve, reject] = await Promise.all((["cancel", "approve", "reject"] as const).map((a) => voteInstructions(fakeConnection(), input(a))));
+    expect(matchesVote(signedBy(member, approve), memberKey, cancel)).toMatchObject({ ok: false });
+    expect(matchesVote(signedBy(member, reject), memberKey, cancel)).toMatchObject({ ok: false });
+    expect(matchesVote(signedBy(member, cancel), memberKey, approve)).toMatchObject({ ok: false });
+    const others = await voteInstructions(fakeConnection(), input("cancel", other.publicKey.toBase58()));
+    expect(matchesVote(signedBy(other, others), memberKey, cancel)).toEqual({ ok: false, reason: expect.stringContaining("not by the logged-in wallet") });
   });
 
   it("accepts a compute budget instruction the wallet added", async () => {

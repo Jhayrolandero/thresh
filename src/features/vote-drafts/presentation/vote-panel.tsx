@@ -12,22 +12,23 @@ import { cn } from "@/lib/utils";
 
 import type { PreparedVote, SubmittedVote } from "../application/vote-on-draft";
 import { isOpen, votePagePath } from "../domain/vote-draft";
-import { LOGGED_OUT_LINE, VOTE_ACTIONS, type VoteAction } from "../domain/vote-rights";
+import { LOGGED_OUT_LINE, VOTE_ACTIONS, cancelProgressLine, groupReasons, type VoteAction } from "../domain/vote-rights";
+import { draftVoteAction } from "./actions";
 import { syncPanel } from "./panel-sync";
 import { SignVoteError, prepareWallets, signVoteTransaction } from "./sign-vote";
+import { Review } from "./vote-review";
+import { BUTTON, CAP, MUTED, PRIMARY, SECONDARY } from "./vote-styles";
 import { prepareVoteAction, submitVoteAction, voteStateAction, type VotePanelState } from "./vote-actions";
 
-const CAP = "font-mono text-[11px] tracking-[0.08em] uppercase text-dim";
-const BUTTON = "inline-flex h-[30px] cursor-pointer items-center gap-1.5 border px-3 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50";
-const PRIMARY = "border-primary bg-primary text-primary-foreground hover:bg-primary/90";
-const SECONDARY = "border-border bg-card hover:border-line-2 hover:bg-raise";
-const LABEL: Record<VoteAction, string> = { approve: "Approve", reject: "Reject", execute: "Execute" };
-const DONE: Record<VoteAction, string> = { approve: "Approved", reject: "Rejected", execute: "Executed" };
+const LABEL: Record<VoteAction, string> = { approve: "Approve", reject: "Reject", execute: "Execute", cancel: "Cancel proposal" };
+const DONE: Record<VoteAction, string> = { approve: "Approved", reject: "Rejected", execute: "Executed", cancel: "Your cancel vote" };
+/** Once a cancel reaches the threshold (brief, 2026-12-06): the "Draft a new vote" button below it makes the replacement. */
+const CANCELLED_LINE = "Cancelled. Draft a new vote to get a fresh route.";
 
 type Step = { kind: "idle" } | { kind: "review"; prepared: PreparedVote } | { kind: "signing"; prepared: PreparedVote } | { kind: "done"; action: VoteAction; sent: SubmittedVote };
 
 /**
- * Approve, Reject and Execute for the logged-in wallet, on the vote page and
+ * Approve, Reject, Execute and Cancel proposal for the logged-in wallet, on the vote page and
  * under every proposal card. The vote is read on chain (who approved, of how
  * many); each action is built and simulated on the server with no key, shown,
  * then signed by the logged-in wallet in the browser and sent by the server
@@ -99,6 +100,24 @@ export function VotePanel({ draftId, initial, walletBrowse = false, className }:
       setStep({ kind: "review", prepared: result.data });
     });
 
+  // The same server action as "Draft a vote" on the Rules tab and the chat's tool: it checks the logged-in wallet is a member
+  // of the Squad (refusing with the usual reason), re-checks that the rule is broken, and drafts a fresh Jupiter route.
+  const redraft = () =>
+    start(async () => {
+      if (!state?.vote.ruleId) return;
+      const { vault, network, ruleId } = state.vote;
+      setError(null);
+      const at = sessionVersion();
+      const result = await draftVoteAction({ address: vault, network, ruleId });
+      if (sessionVersion() !== at) return;
+      if (!result.ok) return setError(result.error);
+      const outcome = result.data;
+      if (outcome.status === "refused") return setError(outcome.reason);
+      // The new proposal has its own vote page: open it (this panel is for the cancelled one).
+      if (outcome.draft.draftId) router.push(votePagePath(vault, network, outcome.draft.draftId));
+      else router.refresh();
+    });
+
   const sign = (prepared: PreparedVote) =>
     start(async () => {
       if (!state?.vote.wallet) return;
@@ -135,7 +154,8 @@ export function VotePanel({ draftId, initial, walletBrowse = false, className }:
     );
   }
   const { vote } = state;
-  const reasons = [...new Set(VOTE_ACTIONS.flatMap((a) => (vote.rights[a].allowed ? [] : [vote.rights[a].reason])))];
+  const reasons = groupReasons(vote.rights);
+  const cancelProgress = cancelProgressLine(vote.proposal, vote.threshold);
   const busy = pending || step.kind === "signing";
 
   return (
@@ -153,6 +173,12 @@ export function VotePanel({ draftId, initial, walletBrowse = false, className }:
             {vote.proposal && vote.proposal.approvedBy.length > 0 ? vote.proposal.approvedBy.map((k) => shortenAddress(k)).join(", ") : "nobody yet"}
             {vote.proposal && vote.proposal.rejectedBy.length > 0 ? ` · rejected by ${vote.proposal.rejectedBy.map((k) => shortenAddress(k)).join(", ")}` : ""}
           </span>
+          {cancelProgress && (
+            <span data-vote-cancels="" className="font-mono text-[12.5px] text-muted-foreground">
+              {cancelProgress}
+              {vote.proposal && vote.proposal.cancelledBy.length > 0 ? `: ${vote.proposal.cancelledBy.map((k) => shortenAddress(k)).join(", ")}` : ""}
+            </span>
+          )}
         </div>
       </div>
 
@@ -173,16 +199,26 @@ export function VotePanel({ draftId, initial, walletBrowse = false, className }:
                 disabled={busy || step.kind === "review" ? true : !vote.rights[action].allowed}
                 title={vote.rights[action].allowed ? undefined : vote.rights[action].reason}
                 onClick={() => prepare(action)}
-                className={cn(BUTTON, action === "approve" ? PRIMARY : SECONDARY)}
+                className={cn(BUTTON, !vote.rights[action].allowed ? MUTED : action === "approve" ? PRIMARY : SECONDARY)}
               >
                 {LABEL[action]}
               </button>
             ))}
           </div>
+          {vote.redraft && step.kind !== "review" && step.kind !== "signing" && (
+            <div className="flex flex-wrap items-center gap-3" data-vote-redraft="">
+              <button type="button" data-vote-redraft-button="" disabled={busy} onClick={redraft} className={cn(BUTTON, PRIMARY)}>
+                Draft a new vote
+              </button>
+              <span className="text-[12.5px] text-dim">This proposal can&apos;t run any more. Thresh drafts a fresh route for the rule, if it is still broken.</span>
+            </div>
+          )}
           {reasons.length > 0 && step.kind !== "review" && step.kind !== "signing" && (
             <ul className="flex flex-col gap-0.5 text-[12.5px] text-dim" data-vote-reasons="">
-              {reasons.map((reason) => (
-                <li key={reason}>{reason}</li>
+              {reasons.map(({ actions, reason }) => (
+                <li key={reason}>
+                  {actions.map((a) => LABEL[a]).join(", ")}: {reason}
+                </li>
               ))}
             </ul>
           )}
@@ -197,11 +233,22 @@ export function VotePanel({ draftId, initial, walletBrowse = false, className }:
         />
       )}
 
-      {(step.kind === "review" || step.kind === "signing") && <Review prepared={step.prepared} signing={step.kind === "signing"} busy={busy} onSign={() => sign(step.prepared)} onCancel={() => setStep({ kind: "idle" })} />}
+      {(step.kind === "review" || step.kind === "signing") && (
+        <Review
+          prepared={step.prepared}
+          isSwap={vote.swap !== null}
+          cancelAllowed={vote.rights.cancel.allowed}
+          signing={step.kind === "signing"}
+          busy={busy}
+          onSign={() => sign(step.prepared)}
+          onCancelProposal={() => prepare("cancel")}
+          onClose={() => setStep({ kind: "idle" })}
+        />
+      )}
 
       {step.kind === "done" && (
         <p data-vote-done="" className="inline-flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
-          {DONE[step.action]}: confirmed on {vote.network}.
+          {step.action === "cancel" && vote.proposal?.status === "Cancelled" ? CANCELLED_LINE : `${DONE[step.action]}: confirmed on ${vote.network}.`}
           <a href={step.sent.explorerUrl} target="_blank" rel="noreferrer" data-vote-tx="" className="inline-flex items-center gap-1 text-accent-text underline underline-offset-4">
             {shortenAddress(step.sent.signature, 6)}
             <ExternalLinkIcon className="size-3.5" />
@@ -214,28 +261,6 @@ export function VotePanel({ draftId, initial, walletBrowse = false, className }:
           {error}
         </p>
       )}
-    </div>
-  );
-}
-
-/** The transaction before the wallet signs it: what it does, who pays, and its simulation. */
-function Review({ prepared, signing, busy, onSign, onCancel }: { prepared: PreparedVote; signing: boolean; busy: boolean; onSign: () => void; onCancel: () => void }) {
-  const { simulation } = prepared;
-  return (
-    <div data-vote-review="" data-simulation={simulation.ok ? "ok" : "failed"} className="flex flex-col gap-2 border border-line-2 bg-card px-3.5 py-3">
-      <span className={CAP}>Review before signing</span>
-      <p className="text-[13.5px] font-medium">{prepared.summary}</p>
-      <p className="font-mono text-[12px] text-muted-foreground">Fee paid by {shortenAddress(prepared.feePayer)} · simulated now: {simulation.ok ? `ok${simulation.unitsConsumed !== null ? ` · ${simulation.unitsConsumed.toLocaleString("en-US")} compute units` : ""}` : `failed (${simulation.error})`}</p>
-      {!simulation.ok && simulation.logs.length > 0 && <pre className="max-h-40 overflow-auto bg-background p-2 text-[11px] text-dim">{simulation.logs.join("\n")}</pre>}
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" data-vote-sign="" disabled={busy || !simulation.ok} onClick={onSign} className={cn(BUTTON, PRIMARY)}>
-          {signing ? "Waiting for your wallet…" : "Sign with wallet"}
-        </button>
-        <button type="button" disabled={busy} onClick={onCancel} className={cn(BUTTON, SECONDARY)}>
-          Cancel
-        </button>
-        {!simulation.ok && <span className="text-[12.5px] text-dim">It would fail on chain as it stands, so it can&apos;t be signed.</span>}
-      </div>
     </div>
   );
 }

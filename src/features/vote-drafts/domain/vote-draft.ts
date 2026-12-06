@@ -15,6 +15,15 @@ export function isOpen(status: ProposalStatus): boolean {
   return status === "Draft" || status === "Active" || status === "Approved" || status === "Executing";
 }
 
+/**
+ * Whether the vote page offers "Draft a new vote": the rule's latest proposal was cancelled or rejected (it can't
+ * run any more), nothing newer was drafted for the rule, and the draft belongs to a rule (the draft-check's has none).
+ * Drafting itself is the usual path and refuses a rule that isn't broken any more.
+ */
+export function offersRedraft(input: { status: ProposalStatus | null; ruleId: string | null; isLatestForRule: boolean }): boolean {
+  return (input.status === "Cancelled" || input.status === "Rejected") && input.ruleId !== null && input.isLatestForRule;
+}
+
 /** A vote Thresh drafted, as the app shows it. */
 export type VoteDraft = {
   /** The stored draft's id (its vote page and Telegram buttons use it); absent where a draft has no row. */

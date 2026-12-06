@@ -7,8 +7,8 @@ import type { DraftWithTreasury } from "../data/squad-draft-repository";
 import type { Simulation } from "../data/squads-chain";
 import type { BuiltVote, VoteChainState, VoteInput, VoteMatch } from "../data/vote-chain";
 import { swapFromMemo, type SwapWords } from "../domain/draft-memo";
-import { draftLink, explorerTxUrl, squadsProposalUrl } from "../domain/vote-draft";
-import { describeEffect, voteRights, type ProposalVotes, type VoteAction, type VoteRights } from "../domain/vote-rights";
+import { draftLink, explorerTxUrl, offersRedraft, squadsProposalUrl } from "../domain/vote-draft";
+import { describeEffect, refuseAll, voteRights, type ProposalVotes, type VoteAction, type VoteRights } from "../domain/vote-rights";
 
 /** One network's chain, as voting uses it. No key: the member's wallet signs. */
 export type VoteChain = {
@@ -25,7 +25,11 @@ export type VoteChain = {
 };
 
 export type VoteDeps = {
-  drafts: { getWithTreasury(id: string): Promise<DraftWithTreasury | null> };
+  drafts: {
+    getWithTreasury(id: string): Promise<DraftWithTreasury | null>;
+    /** The newest draft for the rule known to be on chain (decides whether this one is the rule's latest). */
+    latestSubmittedForRule(treasuryId: string, ruleId: string): Promise<{ id: string } | null>;
+  };
   chain(network: SolanaNetwork): VoteChain;
 };
 
@@ -46,6 +50,10 @@ export type VoteView = {
   multisig: string;
   transactionIndex: number;
   proposalPda: string;
+  /** The rule this vote was drafted for; null for a draft with no rule. */
+  ruleId: string | null;
+  /** Offer "Draft a new vote": this is the rule's latest proposal and it was cancelled or rejected. */
+  redraft: boolean;
   threshold: number | null;
   proposal: ProposalVotes | null;
   /** What executing it does, in words. */
@@ -76,8 +84,16 @@ export type PreparedVote = {
 export type SubmittedVote = { signature: string; explorerUrl: string };
 
 export const NO_DRAFT_LINE = "That vote isn't one Thresh drafted.";
+/** A failed lookup of newer drafts only hides the button: it never fails the read of the vote. */
+async function isRedraftable(deps: VoteDeps, { draft, treasury }: DraftWithTreasury, proposal: ProposalVotes | null): Promise<boolean> {
+  const status = proposal?.status ?? null;
+  if (!draft.ruleId || (status !== "Cancelled" && status !== "Rejected")) return false;
+  const latest = await deps.drafts.latestSubmittedForRule(treasury.id, draft.ruleId).catch(() => null);
+  return offersRedraft({ status, ruleId: draft.ruleId, isLatestForRule: latest !== null && latest.id === draft.id });
+}
+
 const READ_FAILED_LINE = (network: SolanaNetwork) => `Couldn't read the vote on Solana ${network} just now. Try again in a moment.`;
-const ACTION_WORD: Record<VoteAction, string> = { approve: "Approve", reject: "Reject", execute: "Execute" };
+const ACTION_WORD: Record<VoteAction, string> = { approve: "Approve", reject: "Reject", execute: "Execute", cancel: "Cancel" };
 /** Logs shown under a failed simulation. */
 const SIMULATION_LOG_LINES = 8;
 
@@ -91,7 +107,7 @@ async function load(deps: VoteDeps, draftId: string, wallet: string | null): Pro
   const state = await chain.read(draft.multisig, draft.transactionIndex);
   const rights = state.multisig
     ? voteRights({ wallet, members: state.multisig.members, threshold: state.multisig.threshold, transactionIndex: draft.transactionIndex, staleTransactionIndex: state.multisig.staleTransactionIndex, proposal: state.proposal })
-    : allRefused(`No Squads multisig was found on ${treasury.network} at ${draft.multisig}.`);
+    : refuseAll(`No Squads multisig was found on ${treasury.network} at ${draft.multisig}.`);
   const memo = state.effect?.memo ?? null;
   const view: VoteView = {
     draftId: draft.id,
@@ -100,6 +116,8 @@ async function load(deps: VoteDeps, draftId: string, wallet: string | null): Pro
     multisig: draft.multisig,
     transactionIndex: draft.transactionIndex,
     proposalPda: draft.proposalPda,
+    ruleId: draft.ruleId,
+    redraft: await isRedraftable(deps, found, state.proposal),
     threshold: state.multisig?.threshold ?? null,
     proposal: state.proposal,
     effect: describeEffect(state.effect, shortenAddress),
@@ -112,8 +130,6 @@ async function load(deps: VoteDeps, draftId: string, wallet: string | null): Pro
   };
   return { found, chain, state, view };
 }
-
-const allRefused = (reason: string): VoteRights => ({ approve: { allowed: false, reason }, reject: { allowed: false, reason }, execute: { allowed: false, reason } });
 
 /** The vote behind a stored draft, read on chain now, with what this wallet may do. null when there is no such draft. */
 export async function loadVote(deps: VoteDeps, draftId: string, wallet: string | null): Promise<VoteView | null> {
@@ -137,7 +153,7 @@ async function allowed(deps: VoteDeps, draftId: string, wallet: string | null, a
 }
 
 /**
- * The unsigned approve, reject or execute transaction for the logged-in
+ * The unsigned approve, reject, cancel or execute transaction for the logged-in
  * wallet, simulated before it is shown: nothing is signed or sent here, and
  * no server key is involved (the member pays the fee and signs).
  */
