@@ -7,6 +7,7 @@ import { memoryWatchStateStore } from "@/features/watch/data/watch-state-reposit
 import { createExplainer } from "@/features/watch/application/explain-alert";
 import { createTreasuryProcessor, type ProcessDeps, type TreasuryWorld } from "@/features/watch/application/process-treasury";
 import type { RuleFacts } from "@/features/watch/domain/alert";
+import { noKeyReason } from "@/features/vote-drafts/domain/proposer-permission";
 import type { UrlButton } from "@/features/telegram/domain/vote-buttons";
 
 const NOW = Date.parse("2026-12-04T10:00:00Z");
@@ -302,11 +303,11 @@ describe("processing a treasury", () => {
   });
 
   it("says why there is no vote, in the alert and in the post", async () => {
-    h.deps.vote = vi.fn(async () => ({ status: "none" as const, reason: "Mainnet treasuries are read-only: Thresh drafts votes only on devnet." }));
+    h.deps.vote = vi.fn(async () => ({ status: "none" as const, reason: noKeyReason("mainnet") }));
     h.current.world = world({ rules: [rule("broken")] });
     await h.run();
     expect(h.alerts.rows[0].squadDraftId).toBeNull();
-    expect(h.posts[0].text).toContain("No vote was drafted: Mainnet treasuries are read-only");
+    expect(h.posts[0].text).toContain("No vote was drafted: mainnet: read-only. Thresh's proposer key isn't set up");
   });
 
   it("shows a rule coming back to OK but does not post it", async () => {

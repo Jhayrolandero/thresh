@@ -13,7 +13,7 @@ import { marketView } from "./market-view";
 import { moneyFlowView } from "./money-flow-view";
 import { NewsAside } from "./news-view";
 import { NoticedSection } from "./noticed-section";
-import { RulesStrip, RulesStripSkeleton } from "./rules-strip";
+import { RulesStrip } from "./rules-strip";
 import { sellCostView } from "./sell-cost-view";
 import { stableShareView } from "./stable-share-view";
 import { TileSlot, TileSkeleton } from "./tile-slot";
@@ -21,8 +21,12 @@ import { GRID_TILE_IDS, TILE_GRID } from "./tile-specs";
 import { totalValueView } from "./total-value-view";
 import { valueHistoryView } from "./value-history-view";
 
-/** The overview: a title, the tile grid, the rules strip, and "What Thresh noticed" beside the latest news. */
-export function Dashboard({ run }: { run: DashboardRun }) {
+/**
+ * The overview: a title, the tile grid, the rules strip, and "What Thresh noticed" beside the latest news.
+ * A visitor who is not a member of the treasury's Squad gets the tiles and the latest news, full width:
+ * the rules and alerts are not read for them.
+ */
+export function Dashboard({ run, member }: { run: DashboardRun; member: boolean }) {
   const { tiles, network } = run;
   return (
     <div className="flex flex-col gap-5">
@@ -39,9 +43,9 @@ export function Dashboard({ run }: { run: DashboardRun }) {
         <TileSlot id="market" network={network} result={tiles.market} view={marketView} />
         <TileSlot id="sell-cost" network={network} result={tiles.sellCost} view={(d) => sellCostView(d, network)} />
       </div>
-      <RulesStrip address={run.address} network={network} sources={run.sources} />
+      {member && <RulesStrip address={run.address} network={network} sources={run.sources} />}
       <div className="flex flex-wrap items-start gap-4 pt-2">
-        <NoticedSection result={tiles.noticed} alerts={getLatestAlerts({ address: run.address, network })} address={run.address} network={network} />
+        {member && <NoticedSection result={tiles.noticed} alerts={getLatestAlerts({ address: run.address, network })} address={run.address} network={network} />}
         <NewsAside result={tiles.news} network={network} />
       </div>
     </div>
@@ -73,7 +77,6 @@ export function DashboardSkeleton() {
           <TileSkeleton key={id} id={id} />
         ))}
       </div>
-      <RulesStripSkeleton />
     </div>
   );
 }
