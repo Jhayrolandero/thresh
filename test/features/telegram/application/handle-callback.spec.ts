@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 import type { AskThresh, GroupAnswer } from "@/features/telegram/application/ask-thresh";
 import type { RecordActivity } from "@/features/ops/application/record-activity";
+import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
 import { executeAction, type ExecuteDeps } from "@/features/telegram/application/execute-action";
 import { createCallbackHandler } from "@/features/telegram/application/handle-callback";
 import { createMessageHandler } from "@/features/telegram/application/handle-message";
@@ -17,6 +18,7 @@ import {
 import { ACTION_TTL_MS, EXPIRED_TEXT } from "@/features/telegram/domain/pending-action";
 import type { VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
 
+import { coin, snapshot } from "../../rules/domain/snapshot-builder";
 import { ADMIN, HOOK_TIMEOUT_MS, MEMBER, OTHER_ADMIN, T0, WALLET, fakeApi, mention, proposes, stableRuleAction, tap, testDatabase } from "./fakes";
 
 const CHAT = -1003141592653;
@@ -61,12 +63,14 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
     await settle();
     return api.buttons.at(-1)!;
   }
-  let prices: ReadonlyMap<string, number | null | "shared"> | null;
+  /** The treasury as the tick reads it now: SOL at a price with a share of the treasury. */
+  let treasuryNow: RuleSnapshot;
+  const treasuryAt = (price: number, sharePct = 20): RuleSnapshot => snapshot({ coins: [coin({ symbol: "SOL", sharePct, priceUsd: price }), coin({ symbol: "USDC", sharePct: 100 - sharePct, stable: true, priceUsd: 1 })] });
   const rules = () => database.rules.listByTreasury(treasuryId);
 
   beforeAll(() => database.migrate(), HOOK_TIMEOUT_MS);
   beforeEach(async () => {
-    prices = new Map([["SOL", 55]]);
+    treasuryNow = treasuryAt(55);
     await database.reset();
     treasuryId = (await database.treasuries.watch({ address: WALLET, network: "devnet", kind: "wallet", label: "Studio treasury" })).id;
     await database.telegram.link({ treasuryId, chatId: CHAT, chatTitle: "Studio team", now: new Date(T0) });
@@ -87,7 +91,7 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       background: (w) => work.push(w),
     });
     const executeDeps = {
-      manage: { treasuries: database.treasuries, rules: database.rules, prices: async () => prices },
+      manage: { treasuries: database.treasuries, rules: database.rules, snapshot: async () => treasuryNow },
       treasuries: database.treasuries,
       draftVote,
       record,
@@ -135,11 +139,11 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
         await handleCallback(tap(buttons.save));
         await settle();
       };
-      prices = new Map([["SOL", 60]]);
+      treasuryNow = treasuryAt(60);
       await resume();
       expect((await rules())[0].enabled).toBe(false);
       expect(api.edits.at(-1)?.text).toContain("SOL is still above $57; change the level or wait until it's back under.");
-      prices = new Map([["SOL", 55]]);
+      treasuryNow = treasuryAt(55);
       await resume();
       expect((await rules())[0].enabled).toBe(true);
     });

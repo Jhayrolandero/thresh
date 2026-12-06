@@ -2,7 +2,7 @@ import type { Check, MetricOp, MetricTerm } from "./check";
 import { compare, evaluateCheck } from "./evaluate";
 import { formatPrice } from "./format";
 import { SIGNALS } from "./signals";
-import { known, sharedTickerReason, unknown, type RuleSnapshot, type SnapshotHoldings } from "./snapshot";
+import { sharedTickerReason, type RuleSnapshot, type SnapshotHoldings } from "./snapshot";
 
 /**
  * A price level ("if SOL reaches $57"): the USD price per coin, by ticker. null: the coin has no price (devnet
@@ -31,8 +31,8 @@ export function reachesOp(current: number, level: number): Extract<MetricOp, "<"
   return null;
 }
 
-/** What a compile knows of prices: the readings, null (they could not be read: refuse), or "later" (not read here, the rule is checked again where they are). */
-export type PricesNow = CoinPrices | null | "later";
+/** What a compile knows of the treasury: a full rule snapshot, null (it could not be read: refuse), or "later" (not read here, the rule is checked again where it is). */
+export type SnapshotNow = RuleSnapshot | null | "later";
 
 /** What is being done with the rule, for the words of a refusal. */
 export type LevelPurpose = "set" | "turn on";
@@ -56,62 +56,60 @@ export function resolveReaches(coin: string, level: number, prices: CoinPrices |
 const levelTerms = (check: Check): (MetricTerm & { coin: string })[] =>
   check.terms.filter((t): t is MetricTerm & { coin: string } => t.type === "metric" && SIGNALS[t.signal].priceLevel === true && t.coin !== undefined);
 
-/** Only the prices, as a snapshot the evaluator can read (every other reading in it is unknown). */
-function priceSnapshot(prices: CoinPrices): RuleSnapshot {
-  const coins = [...prices].flatMap(([symbol, priceUsd]) =>
-    typeof priceUsd === "number" ? [{ symbol, valueUsd: 0, priceUsd, sharePct: 0, stable: false, change24hPct: null }] : [],
-  );
-  return {
-    fetchedAt: 0,
-    holdings: known({ totalValueUsd: 0, holdingCount: coins.length, stableValueUsd: 0, stableSharePct: 0, change24hPct: null, coins }),
-    history: unknown("Only prices are read here."),
-    payments: unknown("Only prices are read here."),
-  };
-}
-
-/** A price level the price is already past: where the price is and the level it is past. */
+/** A price level the price is past: where the price is and the level it is past. */
 export type PastLevel = { coin: string; price: number; op: MetricOp; level: number };
 
 /**
- * Where a check with price levels stands on the prices now: "unknown" with a reason when a price can't be read, a
- * PastLevel when the check as a whole is broken by its price levels alone (decided by the evaluator with the check's mode:
- * "all" is broken when any level fails; "any" only when every term is a level and all fail, as other terms are not read here), else null.
+ * Where a check holding a price level stands on a full rule snapshot, the same one the watch tick reads: "unknown" with
+ * a reason when a level's price can't be read (or the snapshot can't), or "broken" when the COMPLETE check, with its
+ * mode and every term, is broken now (decided by the evaluator). A price level the price is past is named in `past`.
+ * null when the check holds, or can't be told (an unread term that might still hold it). A check with no price level: null.
  */
-export function levelStanding(check: Check, prices: CoinPrices | null, purpose: LevelPurpose): { unknown: string } | { past: PastLevel } | null {
+export function levelStanding(
+  check: Check,
+  snapshot: RuleSnapshot | null,
+  purpose: LevelPurpose,
+): { unknown: string } | { broken: { past: PastLevel | null; detail: string } } | null {
   const levels = levelTerms(check);
+  if (levels.length === 0) return null;
+  const prices = snapshot ? coinPricesOf(snapshot) : null;
   for (const term of levels) {
     const price = prices?.get(term.coin);
     if (typeof price !== "number") return { unknown: priceUnknownReason(term.coin, price, purpose) };
   }
-  if (levels.length === 0 || !prices) return null;
-  if (check.mode === "any" && levels.length < check.terms.length) return null;
-  const pricesOnly: Check = { version: check.version, mode: check.mode, terms: levels };
-  if (evaluateCheck(pricesOnly, priceSnapshot(prices)).status !== "broken") return null;
-  const failing = levels.find((t) => !compare(prices.get(t.coin) as number, t.op, t.threshold)) as (typeof levels)[number];
-  return { past: { coin: failing.coin, price: prices.get(failing.coin) as number, op: failing.op, level: failing.threshold } };
+  if (!snapshot) return null;
+  const result = evaluateCheck(check, snapshot);
+  if (result.status !== "broken") return null;
+  const failing = levels.find((t) => !compare(prices?.get(t.coin) as number, t.op, t.threshold));
+  const past = failing ? { coin: failing.coin, price: prices?.get(failing.coin) as number, op: failing.op, level: failing.threshold } : null;
+  return { broken: { past, detail: result.detail } };
 }
 
 const sideOf = (price: number, level: number) => (price > level ? "above" : price < level ? "below" : "at");
 
 /**
- * Why a check holding a price level cannot be a rule now: its price is unknown, or the check is already broken by it
- * (a rule that is broken when it is made would only fire at once). null when fine, or when prices are for later.
+ * Why a check holding a price level cannot be a rule now: a price can't be read, or the whole check is already broken
+ * (a rule that is broken when it is made would only fire at once). null when fine, or when the snapshot is for later.
  */
-export function priceLevelRefusal(check: Check, prices: PricesNow): string | null {
-  if (prices === "later") return null;
-  const standing = levelStanding(check, prices, "set");
+export function priceLevelRefusal(check: Check, snapshot: SnapshotNow): string | null {
+  if (snapshot === "later") return null;
+  const standing = levelStanding(check, snapshot, "set");
   if (!standing) return null;
   if ("unknown" in standing) return standing.unknown;
-  const { coin, price, level } = standing.past;
-  return `${coin} is already ${formatPrice(price)}, ${sideOf(price, level)} ${formatPrice(level)}: this rule would break at once, so there is nothing to wait for.`;
+  const { past, detail } = standing.broken;
+  const tail = "this rule would break at once, so there is nothing to wait for.";
+  return past ? `${past.coin} is already ${formatPrice(past.price)}, ${sideOf(past.price, past.level)} ${formatPrice(past.level)}: ${tail}` : `${detail} ${capitalize(tail)}`;
 }
 
 /** Why a price-level rule can't be turned back on: it would be broken at once ("SOL is still above $57; change the level or wait until it's back under"). null when it may be turned on. */
-export function reEnableRefusal(check: Check, prices: CoinPrices | null): string | null {
-  const standing = levelStanding(check, prices, "turn on");
+export function reEnableRefusal(check: Check, snapshot: RuleSnapshot | null): string | null {
+  const standing = levelStanding(check, snapshot, "turn on");
   if (!standing) return null;
   if ("unknown" in standing) return standing.unknown;
-  const { coin, price, level, op } = standing.past;
-  const back = op === "<" || op === "<=" ? "under" : "over";
-  return `${coin} is still ${sideOf(price, level)} ${formatPrice(level)}; change the level or wait until it's back ${back}.`;
+  const { past, detail } = standing.broken;
+  if (!past) return `${detail} Wait until the rule holds again before turning it on.`;
+  const back = past.op === "<" || past.op === "<=" ? "under" : "over";
+  return `${past.coin} is still ${sideOf(past.price, past.level)} ${formatPrice(past.level)}; change the level or wait until it's back ${back}.`;
 }
+
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);

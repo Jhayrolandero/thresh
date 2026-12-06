@@ -5,7 +5,7 @@ import { runOnboarding } from "@/features/agent/application/onboarding-agent";
 import { createServerOnboardingDeps } from "@/features/agent/presentation/onboard-route";
 import { recordActivity } from "@/features/ops/application/server-activity";
 import { ruleSnapshotFrom } from "@/features/rules/application/rule-snapshot";
-import { treasuryCoinPrices } from "@/features/rules/application/server-rules";
+import { treasurySnapshot } from "@/features/rules/application/server-rules";
 import { RuleRepository } from "@/features/rules/data/rule-repository";
 import { getCachedSources } from "@/features/treasury/application/server-dashboard";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
@@ -49,10 +49,10 @@ export function createServerTelegramDeps(options: { api?: TelegramApi } = {}) {
     run: runOnboarding,
     runInput: { deps: createServerOnboardingDeps(), model: () => getModel("fast") },
     heldCoins,
-    coinPrices: treasuryCoinPrices,
+    snapshot: treasurySnapshot,
   });
   const executeDeps = {
-    manage: { treasuries, rules: new RuleRepository(db), prices: treasuryCoinPrices },
+    manage: { treasuries, rules: new RuleRepository(db), snapshot: treasurySnapshot },
     treasuries,
     draftVote: draftVoteForRule,
     record: recordActivity,

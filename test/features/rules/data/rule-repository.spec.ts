@@ -6,9 +6,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { addRule, deleteRule, setRuleEnabled, startWatching, RuleInputError } from "@/features/rules/application/manage-rules";
 import { RuleRepository } from "@/features/rules/data/rule-repository";
 import { allOf, metric, payments } from "@/features/rules/domain/check";
+import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
 import * as schema from "@/features/treasury/data/db/schema";
 import { rules, treasuries } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
+
+import { coin, snapshot } from "../domain/snapshot-builder";
 
 const WALLET = "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2";
 const OTHER = "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc";
@@ -27,7 +30,9 @@ describe("rules on the database (in-process Postgres, real migration files)", ()
   const db = drizzle(client, { schema });
   const treasuryRepo = new TreasuryRepository(db);
   const ruleRepo = new RuleRepository(db);
-  const deps = { treasuries: treasuryRepo, rules: ruleRepo, prices: async () => null };
+  /** The treasury as the tick reads it: SOL at a price with a share of the treasury; the default deps can't read it. */
+  const treasuryAt = (price: number, sharePct = 20): RuleSnapshot => snapshot({ coins: [coin({ symbol: "SOL", sharePct, priceUsd: price }), coin({ symbol: "USDC", sharePct: 100 - sharePct, stable: true, priceUsd: 1 })] });
+  const deps = { treasuries: treasuryRepo, rules: ruleRepo, snapshot: async (): Promise<RuleSnapshot> => Promise.reject(new Error("no snapshot")) };
   const target = { address: WALLET, network: "mainnet" as const };
 
   beforeAll(async () => {
@@ -117,20 +122,46 @@ describe("rules on the database (in-process Postgres, real migration files)", ()
       expect(await treasuryRepo.get(WALLET, "mainnet")).toBeNull();
     });
 
-    it("setRuleEnabled won't turn a price-level rule on while it would be broken at once, on the web path too (user, 2026-12-06)", async () => {
+    it("a price-level rule is saved only while it holds on the treasury as read now, on the web path (user, 2026-12-06)", async () => {
       await watch([CAP]);
       const level = { version: 1, mode: "all", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }] };
-      const added = await addRule(deps, target, { text: "if SOL reaches $57", check: level, addedBy: "you" });
+      const save = (now: RuleSnapshot | null) =>
+        addRule({ ...deps, snapshot: async () => (now ? now : Promise.reject(new Error("down"))) }, target, { text: "if SOL reaches $57", check: level, addedBy: "you" });
+      await expect(save(treasuryAt(60))).rejects.toThrow("SOL is already $60, above $57");
+      await expect(save(null)).rejects.toThrow("can't read SOL's current price");
+      expect(await ruleRepo.listByTreasury((await treasuryRepo.get(WALLET, "mainnet"))!.id)).toHaveLength(1);
+      await expect(addRule(deps, target, { text: "if SOL reaches $57", check: level, addedBy: "you" })).rejects.toBeInstanceOf(RuleInputError);
+      expect((await save(treasuryAt(55))).enabled).toBe(true);
+    });
+
+    it("startWatching holds its price-level rules to the same check, before it watches anything", async () => {
+      const level = { text: "if SOL reaches $57", check: { version: 1, mode: "all", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }] }, addedBy: "you" as const };
+      const start = (now: RuleSnapshot) => startWatching({ ...deps, snapshot: async () => now }, { ...target, kind: "wallet", multisigAddress: null, rules: [level] });
+      await expect(start(treasuryAt(60))).rejects.toThrow("SOL is already $60, above $57");
+      expect(await treasuryRepo.get(WALLET, "mainnet")).toBeNull();
+      expect((await start(treasuryAt(55))).added).toHaveLength(1);
+    });
+
+    it("setRuleEnabled won't turn a price-level rule on while the whole check would be broken at once, on the web path too (user, 2026-12-06)", async () => {
+      await watch([CAP]);
+      const level = { version: 1, mode: "all", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }] };
+      const mixed = { version: 1, mode: "any", terms: [level.terms[0], { type: "metric", signal: "coin_share", coin: "SOL", op: "<=", threshold: 40 }] };
+      const added = await addRule({ ...deps, snapshot: async () => treasuryAt(55) }, target, { text: "if SOL reaches $57", check: level, addedBy: "you" });
+      const either = await addRule({ ...deps, snapshot: async () => treasuryAt(55) }, target, { text: "SOL under $57 or at most 40% of it", check: mixed, addedBy: "you" });
       await setRuleEnabled(deps, target, added.id, false);
-      const on = (price: number | null) => setRuleEnabled({ ...deps, prices: async () => (price === null ? null : new Map([["SOL", price]])) }, target, added.id, true);
-      await expect(on(60)).rejects.toThrow("SOL is still above $57; change the level or wait until it's back under.");
-      await expect(on(60)).rejects.toBeInstanceOf(RuleInputError);
-      await expect(on(null)).rejects.toThrow("can't turn this rule back on");
+      await setRuleEnabled(deps, target, either.id, false);
+      const on = (id: string, now: RuleSnapshot | null) => setRuleEnabled({ ...deps, snapshot: async () => (now ? now : Promise.reject(new Error("down"))) }, target, id, true);
+      await expect(on(added.id, treasuryAt(60))).rejects.toThrow("SOL is still above $57; change the level or wait until it's back under.");
+      await expect(on(added.id, treasuryAt(60))).rejects.toBeInstanceOf(RuleInputError);
+      await expect(on(added.id, null)).rejects.toThrow("can't turn this rule back on");
+      // The mixed 'any' rule is broken only when the share fails too.
+      await expect(on(either.id, treasuryAt(60, 100))).rejects.toThrow("SOL is still above $57");
+      expect((await on(either.id, treasuryAt(60, 20))).enabled).toBe(true);
       expect((await ruleRepo.listByTreasury(added.treasuryId)).find((r) => r.id === added.id)?.enabled).toBe(false);
-      expect((await on(55)).enabled).toBe(true);
-      // Turning off is never held back, and other rules turn on without a price read.
+      expect((await on(added.id, treasuryAt(55))).enabled).toBe(true);
+      // Turning off is never held back, and other rules turn on without a snapshot read.
       expect((await setRuleEnabled(deps, target, added.id, false)).enabled).toBe(false);
-      const [cap] = await ruleRepo.listByTreasury(added.treasuryId).then((rows) => rows.filter((r) => r.id !== added.id));
+      const [cap] = await ruleRepo.listByTreasury(added.treasuryId).then((rows) => rows.filter((r) => r.text === CAP.text));
       await setRuleEnabled(deps, target, cap.id, false);
       expect((await setRuleEnabled(deps, target, cap.id, true)).enabled).toBe(true);
     });

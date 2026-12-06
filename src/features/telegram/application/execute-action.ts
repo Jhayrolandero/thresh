@@ -1,7 +1,7 @@
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 import { recordInBackground, type RecordActivity } from "@/features/ops/application/record-activity";
 import { MAX_DETAIL, type ActivityInput } from "@/features/ops/domain/activity";
-import { addRule, deleteRule, RuleInputError, setRuleEnabled, type EnableDeps, type TreasuryTarget } from "@/features/rules/application/manage-rules";
+import { addRule, deleteRule, RuleInputError, setRuleEnabled, type GuardDeps, type TreasuryTarget } from "@/features/rules/application/manage-rules";
 import { LabelInputError, renameTreasury } from "@/features/treasury/application/rename-treasury";
 import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors";
@@ -18,7 +18,7 @@ export class ActionFailedError extends Error {
 }
 
 export type ExecuteDeps = {
-  manage: EnableDeps;
+  manage: GuardDeps;
   treasuries: Pick<TreasuryRepository, "setLabel">;
   /** The vote-drafts feature's own entry point: it re-checks that the rule is broken now. */
   draftVote: (target: TreasuryTarget, ruleId: string) => Promise<DraftOutcome>;

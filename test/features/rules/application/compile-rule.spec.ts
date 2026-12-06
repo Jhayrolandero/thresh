@@ -14,6 +14,8 @@ import type { ResolvedToken } from "@/features/rules/application/resolve-swap-to
 import { allOf, metric, payments } from "@/features/rules/domain/check";
 import { SIGNAL_NAMES } from "@/features/rules/domain/signals";
 
+import { coin, snapshot } from "../domain/snapshot-builder";
+
 const HELD = new Set(["SOL", "USDC", "BONK"]);
 const rule = (text: string, terms: CompileRuleInput["terms"], extra: Partial<CompileRuleInput> = {}): CompileRuleInput => ({
   text,
@@ -227,7 +229,10 @@ describe("interpretCompile: a price level (user, 2026-12-06)", () => {
   const text = "if SOL reaches $57, swap 50% of it for USDT";
   const reaches: CompileRuleInput["terms"] = [{ type: "metric", signal: "coin_price_usd", coin: "SOL", threshold: 57 }];
   const swap = { onBreak: { from: "SOL", to: "USDT", percent: 50 } };
-  const at = (price: number | null) => ({ sourceText: text, heldCoins: HELD, swapTo: resolved, prices: new Map<string, number | null>([["SOL", price]]) });
+  /** The treasury as the tick reads it: SOL at a price, holding a share of the treasury. */
+  const treasury = (price: number | null, sharePct = 20, shared = false) =>
+    snapshot({ coins: [coin({ symbol: "SOL", sharePct, priceUsd: price, ...(shared ? { tickerShared: true as const } : {}) }), coin({ symbol: "USDC", sharePct: 100 - sharePct, stable: true, priceUsd: 1 })] });
+  const at = (price: number | null) => ({ sourceText: text, heldCoins: HELD, swapTo: resolved, snapshot: treasury(price) });
 
   it("compiles 'reaches' from below: holds while the price is under the level, with the swap on break", () => {
     const result = interpretCompile(rule(text, reaches, swap), at(55));
@@ -270,9 +275,9 @@ describe("interpretCompile: a price level (user, 2026-12-06)", () => {
 
   it("refuses when the price is unknown (no price, unreadable holdings), saying why; never a guess", () => {
     expect(interpretCompile(rule(text, reaches, swap), at(null))).toMatchObject({ status: "unsupported", reason: expect.stringContaining("can't read SOL's current price") });
-    expect(interpretCompile(rule(text, reaches, swap), { ...at(1), prices: null })).toMatchObject({ status: "unsupported", reason: expect.stringContaining("can't read SOL's current price") });
+    expect(interpretCompile(rule(text, reaches, swap), { ...at(1), snapshot: null })).toMatchObject({ status: "unsupported", reason: expect.stringContaining("can't read SOL's current price") });
     const explicit = rule("tell us if SOL drops below $50", [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: ">=", threshold: 50 }]);
-    expect(interpretCompile(explicit, { ...at(1), sourceText: "tell us if SOL drops below $50", prices: null })).toMatchObject({ status: "unsupported" });
+    expect(interpretCompile(explicit, { ...at(1), sourceText: "tell us if SOL drops below $50", snapshot: null })).toMatchObject({ status: "unsupported" });
   });
 
   it("with no treasury in scope yet, 'reaches' can't be set but explicit wording waits for the holdings check", () => {
@@ -288,9 +293,27 @@ describe("interpretCompile: a price level (user, 2026-12-06)", () => {
     expect(interpretCompile(rule(text, [{ type: "metric", signal: "coin_price_usd", coin: "SOL", threshold: 60 }], swap), at(55)).status).toBe("invalid");
   });
 
-  it("refuses a ticker two held tokens share, and judges an 'any' band by the whole check", () => {
-    const shared = interpretCompile(rule(text, reaches, swap), { ...at(55), prices: new Map([["SOL", "shared"]]) });
-    expect(shared).toEqual({ status: "unsupported", text, reason: "Two tokens are called SOL: Thresh can't tell which price to check." });
+  it("with only coin prices at hand (the chat), 'reaches' still takes its direction; the whole-check refusal waits for the full snapshot", () => {
+    const prices = new Map<string, number | null | "shared">([["SOL", 55]]);
+    expect(interpretCompile(rule(text, reaches, swap), { sourceText: text, heldCoins: null, swapTo: resolved, prices })).toMatchObject({ status: "compiled", check: { terms: [{ op: "<" }] } });
+    const past = "tell us if SOL goes above $50";
+    expect(interpretCompile(rule(past, [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<=", threshold: 50 }]), { sourceText: past, heldCoins: null, prices }).status).toBe("compiled");
+  });
+
+  it("refuses a ticker held as two or more tokens, and judges 'any' checks by the whole check on the snapshot", () => {
+    const shared = interpretCompile(rule(text, reaches, swap), { ...at(55), snapshot: treasury(null, 20, true) });
+    expect(shared).toEqual({
+      status: "unsupported",
+      text,
+      reason: "Two or more tokens held here are called SOL (one may be a lookalike), so Thresh can't tell which price to check.",
+    });
+    const mixedText = "tell us if SOL stays under $57 or its share stays at most 40%";
+    const mixed = rule(mixedText, [
+      { type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 },
+      { type: "metric", signal: "coin_share", coin: "SOL", op: "<=", threshold: 40 },
+    ], { mode: "any" });
+    expect(interpretCompile(mixed, { ...at(60), sourceText: mixedText, snapshot: treasury(60, 100) })).toMatchObject({ status: "unsupported", reason: expect.stringContaining("SOL is already $60, above $57") });
+    expect(interpretCompile(mixed, { ...at(60), sourceText: mixedText, snapshot: treasury(60, 20) }).status).toBe("compiled");
     const band = "tell us unless SOL stays between $57 and $60";
     const either = rule(band, [
       { type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 },
@@ -308,14 +331,15 @@ describe("interpretCompile: a price level (user, 2026-12-06)", () => {
 
 describe("compiledOrRejected: a stored price level is checked again where the holdings are read", () => {
   const check = allOf(metric({ signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }));
-  const run = (prices: Parameters<typeof compiledOrRejected>[2]["prices"]) =>
-    compiledOrRejected("if SOL reaches $57", check, { sourceText: null, heldCoins: HELD, prices, tradeIgnored: false });
+  const treasury = (price: number | null) => snapshot({ coins: [coin({ symbol: "SOL", sharePct: 100, priceUsd: price })] });
+  const run = (now: Parameters<typeof compiledOrRejected>[2]["snapshot"]) =>
+    compiledOrRejected("if SOL reaches $57", check, { sourceText: null, heldCoins: HELD, snapshot: now, tradeIgnored: false });
 
   it("compiles while the price is on the right side, refuses once past it, and refuses with unknown prices", () => {
-    expect(run(new Map([["SOL", 55]])).status).toBe("compiled");
-    expect(run(new Map([["SOL", 58]]))).toMatchObject({ status: "unsupported", reason: expect.stringContaining("SOL is already $58, above $57") });
+    expect(run(treasury(55)).status).toBe("compiled");
+    expect(run(treasury(58))).toMatchObject({ status: "unsupported", reason: expect.stringContaining("SOL is already $58, above $57") });
     expect(run(null)).toMatchObject({ status: "unsupported", reason: expect.stringContaining("can't read SOL's current price") });
-    expect(run(new Map([["SOL", null]]))).toMatchObject({ status: "unsupported" });
+    expect(run(treasury(null))).toMatchObject({ status: "unsupported" });
     expect(run("later").status).toBe("compiled");
   });
 });

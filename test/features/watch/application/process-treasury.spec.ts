@@ -114,6 +114,37 @@ describe("processing a treasury", () => {
     expect((await h.state.get("t1"))?.ruleStatuses).toEqual({});
   });
 
+  it("retries a failed switch-off on a later tick, even when the price has recovered, without a second alert (user, 2026-12-06)", async () => {
+    const level = (status: "broken" | "ok" | "unknown") => ({ ...rule(status), now: "SOL $57.30", detail: "SOL's price is $57.30, past the $57 limit.", oneShot: true });
+    h.current.world = world({ rules: [level("broken")] });
+    vi.mocked(h.deps.disableRule).mockRejectedValueOnce(new Error("database hiccup"));
+    await expect(h.run()).rejects.toThrow("database hiccup");
+    // The alert is stored, and the firing is written down, though the tick failed.
+    expect(h.alerts.rows.filter((a) => a.kind === "rule_broken")).toHaveLength(1);
+    expect((await h.state.get("t1"))?.ruleStatuses).toEqual({ r1: "broken" });
+
+    h.tick(60_000);
+    h.current.world = world({ rules: [level("ok")] }); // the price is back under the level
+    expect(await h.run()).toMatchObject({ status: "ok", alerts: 0 });
+    expect(h.deps.disableRule).toHaveBeenCalledTimes(2);
+    expect(h.deps.disableRule).toHaveBeenLastCalledWith(treasury, "r1");
+    expect(h.alerts.rows.map((a) => a.kind)).toEqual(["rule_broken"]); // no "back to OK" for a rule that is off
+    expect((await h.state.get("t1"))?.ruleStatuses).toEqual({});
+  });
+
+  it("switches a pending price-level rule off whatever it reads (broken, unknown) and only that rule", async () => {
+    const level = (status: "broken" | "unknown", id: string) => ({ ...rule(status, id), oneShot: true });
+    h.current.world = world({ rules: [level("broken", "a"), level("broken", "b"), rule("broken", "plain")] });
+    vi.mocked(h.deps.disableRule).mockRejectedValueOnce(new Error("down"));
+    await expect(h.run()).rejects.toThrow("down");
+    h.tick(60_000);
+    h.current.world = world({ rules: [level("unknown", "a"), level("broken", "b"), rule("broken", "plain")] });
+    await h.run();
+    // First tick: "a" fails and "b" is never reached; the second switches both off. The plain rule is never touched.
+    expect(vi.mocked(h.deps.disableRule).mock.calls.map(([, id]) => id)).toEqual(["a", "a", "b"]);
+    expect((await h.state.get("t1"))?.ruleStatuses).toEqual({ plain: "broken" });
+  });
+
   it("leaves other rules on after they break, and says nothing of it", async () => {
     h.current.world = world({ rules: [rule("broken")] });
     await h.run();

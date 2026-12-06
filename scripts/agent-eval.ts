@@ -536,7 +536,7 @@ async function runCompileCases(): Promise<number> {
   for (const c of COMPILE_CASES) {
     let verdict: string;
     try {
-      const result = await compileRule({ text: c.text, model: getModel("fast"), heldCoins: COMPILE_HELD, prices: null, resolveToken });
+      const result = await compileRule({ text: c.text, model: getModel("fast"), heldCoins: COMPILE_HELD, snapshot: null, resolveToken });
       verdict = c.expect(result) ? "pass" : `FAIL: got ${describeResult(result)}${result.status === "compiled" && result.note ? " (note)" : ""}`;
     } catch (error) {
       verdict = `FAIL: ${(error as { name?: string }).name ?? "Error"}`;

@@ -41,7 +41,7 @@ describe("coin_price_usd reading", () => {
 
   it("is unknown for a ticker two held tokens share, never one price chosen", () => {
     const shared = snapshot({ coins: [coin({ symbol: "SOL", sharePct: 100, priceUsd: null, tickerShared: true })] });
-    expect(evaluateCheck(BELOW, shared)).toMatchObject({ status: "unknown", detail: "Two tokens are called SOL: Thresh can't tell which price to check." });
+    expect(evaluateCheck(BELOW, shared)).toMatchObject({ status: "unknown", detail: "Two or more tokens held here are called SOL (one may be a lookalike), so Thresh can't tell which price to check." });
   });
 
   it("does not take 'any' coin: a stored or sent check with it is not a check", () => {
@@ -78,7 +78,7 @@ describe("a level worded 'reaches'", () => {
 
   it("resolves from the coin's price, and says why when it can't", () => {
     const prices = new Map<string, number | null | "shared">([["SOL", 55], ["BONK", null], ["WIF", "shared"]]);
-    expect(resolveReaches("WIF", 1, prices)).toEqual({ reason: "Two tokens are called WIF: Thresh can't tell which price to check." });
+    expect(resolveReaches("WIF", 1, prices)).toEqual({ reason: "Two or more tokens held here are called WIF (one may be a lookalike), so Thresh can't tell which price to check." });
     expect(resolveReaches("SOL", 57, prices)).toEqual({ op: "<" });
     expect(resolveReaches("SOL", 50, prices)).toEqual({ op: ">" });
     expect(resolveReaches("SOL", 55, prices)).toEqual({ reason: "SOL is already at $55, so there is no level left to reach." });
@@ -89,72 +89,100 @@ describe("a level worded 'reaches'", () => {
 });
 
 describe("a level already past", () => {
-  const prices = (price: number | null | "shared") => new Map<string, number | null | "shared">([["SOL", price]]);
+  /** The treasury as the tick reads it: SOL at a price, with a share of the treasury. */
+  const at = (price: number | null | "shared", sharePct = 20) =>
+    snapshot({
+      coins: [
+        coin({ symbol: "SOL", sharePct, priceUsd: price === "shared" ? null : price, ...(price === "shared" ? { tickerShared: true as const } : {}) }),
+        coin({ symbol: "USDC", sharePct: 100 - sharePct, stable: true, priceUsd: 1 }),
+      ],
+    });
   const BAND = (mode: "all" | "any") => ({
     ...allOf(metric({ signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }), metric({ signal: "coin_price_usd", coin: "SOL", op: ">", threshold: 60 })),
     mode,
   });
+  const MIXED = (mode: "all" | "any") => ({
+    ...allOf(metric({ signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }), metric({ signal: "coin_share", coin: "SOL", op: "<=", threshold: 40 })),
+    mode,
+  });
 
   it("is refused with where the price is and which side of the level", () => {
-    expect(priceLevelRefusal(BELOW, prices(57.3))).toBe("SOL is already $57.30, above $57: this rule would break at once, so there is nothing to wait for.");
-    expect(priceLevelRefusal(ABOVE, prices(55))).toContain("SOL is already $55, below $57");
-    expect(priceLevelRefusal(BELOW, prices(57))).toContain("already $57, at $57");
-    expect(priceLevelRefusal(BELOW, prices(55))).toBeNull();
-    expect(priceLevelRefusal(ABOVE, prices(60))).toBeNull();
+    expect(priceLevelRefusal(BELOW, at(57.3))).toBe("SOL is already $57.30, above $57: this rule would break at once, so there is nothing to wait for.");
+    expect(priceLevelRefusal(ABOVE, at(55))).toContain("SOL is already $55, below $57");
+    expect(priceLevelRefusal(BELOW, at(57))).toContain("already $57, at $57");
+    expect(priceLevelRefusal(BELOW, at(55))).toBeNull();
+    expect(priceLevelRefusal(ABOVE, at(60))).toBeNull();
   });
 
   it("is judged on the whole check with its mode: an 'any' band holds between its levels, an 'all' band can't", () => {
     // "SOL < $57 OR SOL > $60" at $55: the first term holds, so the rule holds. Both fail only inside the band.
-    expect(priceLevelRefusal(BAND("any"), prices(55))).toBeNull();
-    expect(priceLevelRefusal(BAND("any"), prices(65))).toBeNull();
-    expect(priceLevelRefusal(BAND("any"), prices(58))).toContain("SOL is already $58");
+    expect(priceLevelRefusal(BAND("any"), at(55))).toBeNull();
+    expect(priceLevelRefusal(BAND("any"), at(65))).toBeNull();
+    expect(priceLevelRefusal(BAND("any"), at(58))).toContain("SOL is already $58");
     // "SOL < $57 AND SOL > $60" can never hold: always broken.
-    expect(priceLevelRefusal(BAND("all"), prices(55))).toContain("SOL is already $55, below $60");
-    expect(priceLevelRefusal(BAND("all"), prices(65))).toContain("SOL is already $65, above $57");
+    expect(priceLevelRefusal(BAND("all"), at(55))).toContain("SOL is already $55, below $60");
+    expect(priceLevelRefusal(BAND("all"), at(65))).toContain("SOL is already $65, above $57");
   });
 
-  it("an 'any' rule with a term that isn't a price level can't be called broken by the prices alone", () => {
-    const mixed = { ...allOf(metric({ signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }), metric({ signal: "coin_share", coin: "SOL", op: "<=", threshold: 40 })), mode: "any" as const };
-    expect(priceLevelRefusal(mixed, prices(60))).toBeNull();
-    expect(priceLevelRefusal({ ...mixed, mode: "all" }, prices(60))).toContain("SOL is already $60, above $57");
+  it("a mixed 'any' check is judged on the full snapshot: broken only when the price level AND the other terms all fail", () => {
+    // SOL $60 and 100% share: price < 57 fails, share <= 40 fails: broken.
+    expect(priceLevelRefusal(MIXED("any"), at(60, 100))).toContain("SOL is already $60, above $57");
+    // The share term holds at 20%: the rule holds, whatever the price.
+    expect(priceLevelRefusal(MIXED("any"), at(60, 20))).toBeNull();
+    // Mode all: the price level failing is enough; a share breach alone also breaks it, and is said in the evaluator's words.
+    expect(priceLevelRefusal(MIXED("all"), at(60, 20))).toContain("SOL is already $60, above $57");
+    expect(priceLevelRefusal(MIXED("all"), at(55, 100))).toBe("SOL's share of the treasury is 100%, past the 40% limit. This rule would break at once, so there is nothing to wait for.");
   });
 
-  it("is refused for unknown prices, for a ticker two tokens share, and left alone when prices are for later", () => {
-    const some = new Map<string, number | null | "shared">([["SOL", 57.3], ["JUP", null]]);
+  it("an unread term that might still hold the rule keeps it from being called broken", () => {
+    const week = { ...allOf(metric({ signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }), metric({ signal: "coin_change", coin: "SOL", window: "7d", op: ">", threshold: -15 })), mode: "any" as const };
+    expect(priceLevelRefusal(week, at(60))).toBeNull();
+  });
+
+  it("is refused for unknown prices, for a ticker two or more tokens share, and an unread treasury; left alone for later", () => {
     expect(priceLevelRefusal(BELOW, null)).toContain("can't read SOL's current price");
-    expect(priceLevelRefusal(allOf(metric({ signal: "coin_price_usd", coin: "JUP", op: "<", threshold: 2 })), some)).toContain("can't read JUP's current price");
-    expect(priceLevelRefusal(BELOW, prices("shared"))).toBe("Two tokens are called SOL: Thresh can't tell which price to check.");
+    expect(priceLevelRefusal(BELOW, at(null))).toContain("can't read SOL's current price");
+    expect(priceLevelRefusal(BELOW, at("shared"))).toBe(
+      "Two or more tokens held here are called SOL (one may be a lookalike), so Thresh can't tell which price to check.",
+    );
+    expect(priceLevelRefusal(BELOW, { ...at(55), holdings: { status: "unknown", reason: "CoinGecko is down." } })).toContain("can't read SOL's current price");
     expect(priceLevelRefusal(BELOW, "later")).toBeNull();
     expect(priceLevelRefusal(allOf(metric({ signal: "coin_share", coin: "SOL", op: "<", threshold: 60 })), null)).toBeNull();
   });
 
   it("reads the prices of a snapshot's coins, 'shared' for a shared ticker; none when the holdings were not read", () => {
     expect(coinPricesOf(sol(57.3))).toEqual(new Map([["SOL", 57.3]]));
-    expect(coinPricesOf(snapshot({ coins: [coin({ symbol: "SOL", sharePct: 100, priceUsd: null, tickerShared: true })] }))).toEqual(new Map([["SOL", "shared"]]));
+    expect(coinPricesOf(at("shared"))).toEqual(new Map<string, number | "shared">([["SOL", "shared"], ["USDC", 1]]));
     expect(coinPricesOf({ ...sol(1), holdings: { status: "unknown", reason: "x" } })).toBeNull();
   });
 });
 
 describe("turning a price-level rule back on", () => {
-  const prices = (price: number | null | "shared") => new Map<string, number | null | "shared">([["SOL", price]]);
+  const at = (price: number | null, sharePct = 20) => snapshot({ coins: [coin({ symbol: "SOL", sharePct, priceUsd: price }), coin({ symbol: "USDC", sharePct: 100 - sharePct, stable: true, priceUsd: 1 })] });
 
   it("is refused while the price is still past the level, with the side it is on", () => {
-    expect(reEnableRefusal(BELOW, prices(60))).toBe("SOL is still above $57; change the level or wait until it's back under.");
-    expect(reEnableRefusal(ABOVE, prices(50))).toBe("SOL is still below $57; change the level or wait until it's back over.");
-    expect(reEnableRefusal(BELOW, prices(57))).toBe("SOL is still at $57; change the level or wait until it's back under.");
+    expect(reEnableRefusal(BELOW, at(60))).toBe("SOL is still above $57; change the level or wait until it's back under.");
+    expect(reEnableRefusal(ABOVE, at(50))).toBe("SOL is still below $57; change the level or wait until it's back over.");
+    expect(reEnableRefusal(BELOW, at(57))).toBe("SOL is still at $57; change the level or wait until it's back under.");
   });
 
   it("is allowed once the price is back on the right side, and for rules with no price level", () => {
-    expect(reEnableRefusal(BELOW, prices(55))).toBeNull();
-    expect(reEnableRefusal(ABOVE, prices(60))).toBeNull();
+    expect(reEnableRefusal(BELOW, at(55))).toBeNull();
+    expect(reEnableRefusal(ABOVE, at(60))).toBeNull();
     expect(reEnableRefusal(allOf(metric({ signal: "coin_share", coin: "SOL", op: "<", threshold: 60 })), null)).toBeNull();
   });
 
-  it("is refused, saying why, when the price can't be read or a ticker is shared; judged by the check's mode", () => {
-    expect(reEnableRefusal(BELOW, null)).toContain("can't turn this rule back on");
-    expect(reEnableRefusal(BELOW, prices(null))).toContain("can't read SOL's current price");
-    expect(reEnableRefusal(BELOW, prices("shared"))).toContain("Two tokens are called SOL");
+  it("is judged on the whole check: a mixed 'any' rule is refused only when everything fails at once", () => {
+    const mixed = { ...allOf(metric({ signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }), metric({ signal: "coin_share", coin: "SOL", op: "<=", threshold: 40 })), mode: "any" as const };
+    expect(reEnableRefusal(mixed, at(60, 100))).toBe("SOL is still above $57; change the level or wait until it's back under.");
+    expect(reEnableRefusal(mixed, at(60, 20))).toBeNull();
     const band = { ...allOf(metric({ signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }), metric({ signal: "coin_price_usd", coin: "SOL", op: ">", threshold: 60 })), mode: "any" as const };
-    expect(reEnableRefusal(band, prices(55))).toBeNull();
+    expect(reEnableRefusal(band, at(55))).toBeNull();
+  });
+
+  it("is refused, saying why, when the treasury can't be read or the price is unknown", () => {
+    expect(reEnableRefusal(BELOW, null)).toContain("can't turn this rule back on");
+    expect(reEnableRefusal(BELOW, at(null))).toContain("can't read SOL's current price");
+    expect(reEnableRefusal(BELOW, snapshot({ coins: [coin({ symbol: "SOL", sharePct: 100, priceUsd: null, tickerShared: true })] }))).toContain("lookalike");
   });
 });

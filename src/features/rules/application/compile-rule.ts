@@ -2,7 +2,8 @@ import { generateText, tool, type LanguageModel } from "ai";
 import { z } from "zod";
 
 import { CHECK_VERSION, METRIC_OPS, PAYMENT_OPS, parseCheck, type Check } from "../domain/check";
-import { priceLevelRefusal, resolveReaches, type CoinPrices, type PricesNow } from "../domain/price-level";
+import { coinPricesOf, priceLevelRefusal, resolveReaches, type CoinPrices, type SnapshotNow } from "../domain/price-level";
+import type { RuleSnapshot } from "../domain/snapshot";
 import { describeCheck } from "../domain/describe";
 import { unheldCoins, ungroundedNumbers } from "../domain/grounding";
 import { ANY_COIN, PAYMENT_FIELD_NAMES, SIGNAL_NAMES, SIGNALS, WINDOWS, describeSignals } from "../domain/signals";
@@ -108,9 +109,12 @@ export type CompileContext = {
   /** The token the rule's action swaps into, resolved from the member's words (see resolveAction); absent when it has no action. */
   swapTo?: ResolvedToken | null;
   /**
-   * The treasury's coin prices, to pick the direction of a "reaches $X" level and to refuse a level the price is already
-   * past. undefined: not known here (the rule's price is checked again where holdings are read); null: they could not be read.
+   * The treasury as the watch tick reads it: a price level is refused when the whole rule is already broken on it (or a price
+   * can't be read), and "reaches $X" takes its direction from its prices. undefined: not known here (checked again where the
+   * treasury is read); null: it could not be read.
    */
+  snapshot?: RuleSnapshot | null;
+  /** Only the coin prices, when no full snapshot is at hand (the chat): enough to pick the direction of "reaches $X". Defaults to the snapshot's. */
   prices?: CoinPrices | null;
 };
 
@@ -136,7 +140,8 @@ export function interpretCompile(input: CompileRuleInput, context: CompileContex
     if (!amount) return { status: "invalid", text, reason: INVALID_REASON };
     onBreak = { kind: "swap", from: input.onBreak.from, to: swapTo.token, amount };
   }
-  const levels = withLevelDirections(input.terms ?? [], context.prices);
+  const prices = context.prices !== undefined ? context.prices : context.snapshot === undefined ? undefined : context.snapshot && coinPricesOf(context.snapshot);
+  const levels = withLevelDirections(input.terms ?? [], prices);
   if ("reason" in levels) return { status: "unsupported", text, reason: levels.reason };
   const parsed = parseCheck({ version: CHECK_VERSION, mode: input.mode ?? "all", terms: levels.terms, ...(onBreak ? { onBreak } : {}) });
   if (!parsed.ok) return { status: "invalid", text, reason: INVALID_REASON };
@@ -149,7 +154,7 @@ export function interpretCompile(input: CompileRuleInput, context: CompileContex
   return compiledOrRejected(text, parsed.check, {
     sourceText: context.chooseNumbers ? null : context.sourceText,
     heldCoins: context.heldCoins,
-    prices: context.prices === undefined ? "later" : context.prices,
+    snapshot: context.snapshot === undefined ? "later" : context.snapshot,
     tradeIgnored: input.tradeIgnored === true,
   });
 }
@@ -177,14 +182,14 @@ function withLevelDirections(terms: NonNullable<CompileRuleInput["terms"]>, pric
 export function compiledOrRejected(
   text: string,
   check: Check,
-  { sourceText, heldCoins, prices, tradeIgnored }: { sourceText: string | null; heldCoins: ReadonlySet<string> | null; prices: PricesNow; tradeIgnored: boolean },
+  { sourceText, heldCoins, snapshot, tradeIgnored }: { sourceText: string | null; heldCoins: ReadonlySet<string> | null; snapshot: SnapshotNow; tradeIgnored: boolean },
 ): CompileResult {
   if (sourceText !== null && ungroundedNumbers(check, sourceText).length > 0) return { status: "invalid", text, reason: INVALID_REASON };
   const unheld = heldCoins ? unheldCoins(check, heldCoins) : [];
   if (unheld.length > 0) {
     return { status: "unsupported", text, reason: `This treasury doesn't hold ${unheld.join(", ")}, so there is nothing to check.` };
   }
-  const priceReason = priceLevelRefusal(check, prices);
+  const priceReason = priceLevelRefusal(check, snapshot);
   if (priceReason) return { status: "unsupported", text, reason: priceReason };
   return { status: "compiled", text, check, preview: describeCheck(check), note: tradeIgnored ? NO_TRADE_NOTE : null };
 }
@@ -232,15 +237,15 @@ export async function compileRule({
   text,
   model,
   heldCoins,
-  prices,
+  snapshot,
   resolveToken,
   abortSignal,
 }: {
   text: string;
   model: LanguageModel;
   heldCoins: ReadonlySet<string> | null;
-  /** The treasury's coin prices (null: could not be read), for price-level rules. */
-  prices: CoinPrices | null;
+  /** The treasury as the watch tick reads it (null: could not be read), for price-level rules. */
+  snapshot: RuleSnapshot | null;
   /** Resolves the token a rule's action swaps into; without it, a rule with an action is refused. */
   resolveToken?: TokenResolver;
   abortSignal?: AbortSignal;
@@ -259,5 +264,5 @@ export async function compileRule({
   const call = result.toolCalls.find((c) => c.toolName === "compile_rule");
   const parsed = compileRuleInput.safeParse(call?.input);
   if (!parsed.success) return { status: "invalid", text, reason: INVALID_REASON };
-  return interpretCompile(parsed.data, { sourceText: text, text, heldCoins, prices, swapTo: await resolveAction(parsed.data, resolveToken) });
+  return interpretCompile(parsed.data, { sourceText: text, text, heldCoins, snapshot, swapTo: await resolveAction(parsed.data, resolveToken) });
 }

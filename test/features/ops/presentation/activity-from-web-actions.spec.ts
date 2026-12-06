@@ -29,7 +29,7 @@ vi.mock("@/features/rules/application/manage-rules", async (importOriginal) => (
   setRuleEnabled: mocks.setRuleEnabled,
   deleteRule: mocks.deleteRule,
 }));
-vi.mock("@/features/rules/application/server-rules", () => ({ compileRuleFor: vi.fn(), ruleRepositories: () => ({}), ruleEnableDeps: () => ({}) }));
+vi.mock("@/features/rules/application/server-rules", () => ({ compileRuleFor: vi.fn(), ruleRepositories: () => ({}), ruleGuardDeps: () => ({}) }));
 vi.mock("@/features/treasury/application/server-treasuries", () => ({ renameServerTreasury: mocks.renameServerTreasury }));
 vi.mock("@/features/vote-drafts/application/server-vote-drafts", () => ({ draftVoteForRule: mocks.draftVoteForRule }));
 vi.mock("@/features/telegram/application/server-telegram", () => ({ issueServerLinkCode: mocks.issueServerLinkCode, unlinkServerTreasury: mocks.unlinkServerTreasury }));

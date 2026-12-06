@@ -13,7 +13,7 @@ import { WATCHABLE_KINDS } from "@/features/treasury/domain/watched-treasury";
 
 import type { CompileResult } from "../application/compile-rule";
 import { RuleInputError, addRule, deleteRule, setRuleEnabled, startWatching } from "../application/manage-rules";
-import { compileRuleFor, ruleEnableDeps, ruleRepositories } from "../application/server-rules";
+import { compileRuleFor, ruleGuardDeps, ruleRepositories } from "../application/server-rules";
 import { RULE_AUTHORS } from "../domain/rule";
 
 export type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -55,7 +55,7 @@ export async function startWatchingAction(input: unknown): Promise<ActionResult<
   }
   let added: Awaited<ReturnType<typeof startWatching>>["added"];
   try {
-    ({ added } = await startWatching(ruleRepositories(), { ...parsed.data, ...owner }));
+    ({ added } = await startWatching(ruleGuardDeps(), { ...parsed.data, ...owner }));
   } catch (error) {
     return failure(error, SAVE_FAILED);
   }
@@ -93,7 +93,7 @@ export async function addRuleAction(input: unknown): Promise<ActionResult<null>>
   if (!allowed.ok) return allowed;
   let added: Awaited<ReturnType<typeof addRule>>;
   try {
-    added = await addRule(ruleRepositories(), parsed.data, { text: parsed.data.text, check: parsed.data.check, addedBy: "you" });
+    added = await addRule(ruleGuardDeps(), parsed.data, { text: parsed.data.text, check: parsed.data.check, addedBy: "you" });
   } catch (error) {
     return failure(error, SAVE_FAILED);
   }
@@ -109,7 +109,7 @@ export async function setRuleEnabledAction(input: unknown): Promise<ActionResult
   if (!allowed.ok) return allowed;
   let changed: Awaited<ReturnType<typeof setRuleEnabled>>;
   try {
-    changed = await setRuleEnabled(ruleEnableDeps(), parsed.data, parsed.data.id, parsed.data.enabled);
+    changed = await setRuleEnabled(ruleGuardDeps(), parsed.data, parsed.data.id, parsed.data.enabled);
   } catch (error) {
     return failure(error, SAVE_FAILED);
   }

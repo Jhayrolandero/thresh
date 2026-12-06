@@ -70,7 +70,7 @@ describe("createBot (grammY with a fake Telegram API)", () => {
           execute: (target, action) =>
             executeAction(
               {
-                manage: { treasuries: database.treasuries, rules: database.rules, prices: async () => null },
+                manage: { treasuries: database.treasuries, rules: database.rules, snapshot: async () => Promise.reject(new Error("no snapshot")) },
                 treasuries: database.treasuries,
                 draftVote: async () => draftOutcome,
                 voteLinks: { appBaseUrl: "https://thresh.example", miniAppUrl: null },

@@ -6,6 +6,9 @@ import { CHAT_EMPTY_LINE } from "@/features/agent/domain/onboarding-copy";
 import { createAskThresh, type GroupAnswer, type GroupQuestion } from "@/features/telegram/application/ask-thresh";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 
+import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
+
+import { coin, snapshot } from "../../rules/domain/snapshot-builder";
 import { WALLET, stableRuleAction } from "./fakes";
 
 const TREASURY = { id: "11111111-1111-4111-8111-111111111111", label: "Studio treasury", address: WALLET, network: "mainnet" as const };
@@ -113,23 +116,30 @@ describe("createAskThresh", () => {
 
     describe("a proposed price level", () => {
       const level = (op: "<" | ">") => ({ ...rule, text: "if SOL reaches $57", check: { version: 1, mode: "all", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op, threshold: 57 }] } as never });
-      const askWith = (action: typeof rule, coinPrices?: () => Promise<ReadonlyMap<string, number | null> | null>) => {
+      const mixed = { ...rule, text: "SOL under $57 or at most 40% of it", check: { version: 1, mode: "any", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }, { type: "metric", signal: "coin_share", coin: "SOL", op: "<=", threshold: 40 }] } as never };
+      const treasury = (price: number, sharePct = 20) => snapshot({ coins: [coin({ symbol: "SOL", sharePct, priceUsd: price }), coin({ symbol: "USDC", sharePct: 100 - sharePct, stable: true, priceUsd: 1 })] });
+      const askWith = (action: typeof rule, read?: () => Promise<RuleSnapshot>) => {
         const runFn = vi.fn(async () => ({ result: null, agent: "answered" as const, steps: [], ruleProposals: [], reply: "ok", actions: [action] }));
-        return createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => new Set(["SOL"]), ...(coinPrices ? { coinPrices } : {}) }) as (question: GroupQuestion) => Promise<GroupAnswer>;
+        return createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => new Set(["SOL", "USDC"]), ...(read ? { snapshot: read } : {}) }) as (question: GroupQuestion) => Promise<GroupAnswer>;
       };
 
       it("is kept while the price is still short of the level", async () => {
-        expect((await askWith(level("<"), async () => new Map([["SOL", 55]]))(QUESTION)).actions).toHaveLength(1);
+        expect((await askWith(level("<"), async () => treasury(55))(QUESTION)).actions).toHaveLength(1);
       });
 
       it("is dropped when the price is already past it, with the reason", async () => {
-        const answer = await askWith(level("<"), async () => new Map([["SOL", 57.3]]))(QUESTION);
+        const answer = await askWith(level("<"), async () => treasury(57.3))(QUESTION);
         expect(answer.actions).toEqual([]);
         expect(answer.text).toBe('Not added: "if SOL reaches $57". SOL is already $57.30, above $57: this rule would break at once, so there is nothing to wait for.');
       });
 
-      it("is dropped when the price can't be read or no price source is wired", async () => {
-        for (const ask of [askWith(level("<"), async () => Promise.reject(new Error("down"))), askWith(level("<"), async () => null), askWith(level("<"))]) {
+      it("a price-level OR share rule is judged on the whole check: dropped only when both fail", async () => {
+        expect((await askWith(mixed, async () => treasury(60, 100))(QUESTION)).actions).toEqual([]);
+        expect((await askWith(mixed, async () => treasury(60, 20))(QUESTION)).actions).toHaveLength(1);
+      });
+
+      it("is dropped when the treasury can't be read or no snapshot source is wired", async () => {
+        for (const ask of [askWith(level("<"), async () => Promise.reject(new Error("down"))), askWith(level("<"))]) {
           const answer = await ask(QUESTION);
           expect(answer.actions).toEqual([]);
           expect(answer.text).toContain("can't read SOL's current price");

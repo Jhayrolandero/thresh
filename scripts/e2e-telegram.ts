@@ -85,6 +85,11 @@ const shotsDir = args.find((a) => a.startsWith("--shots="))?.slice("--shots=".le
 
 const banner = (page: Page, state: string) => page.locator(`[data-testid="telegram-banner"][data-state="${state}"]`);
 
+/** The e2e reads no prices: a price-level rule is refused here, as when the treasury can't be read. */
+const noSnapshot = async (): Promise<never> => {
+  throw new Error("the e2e reads no treasury snapshot");
+};
+
 async function shot(page: Page, name: string): Promise<string> {
   mkdirSync(shotsDir, { recursive: true });
   await page.waitForTimeout(800); // lets the entry settle
@@ -171,7 +176,7 @@ async function actionsFlow(page: Page, { db, treasuries, telegram, fail }: Parts
     // Real rules and names on the demo treasury; a vote can never be drafted from this script.
     execute: (target, action) =>
       executeAction(
-        { manage: { treasuries, rules, prices: async () => null }, treasuries, draftVote: async () => ({ status: "refused", reason: "the e2e never drafts a vote" }) },
+        { manage: { treasuries, rules, snapshot: noSnapshot }, treasuries, draftVote: async () => ({ status: "refused", reason: "the e2e never drafts a vote" }) },
         target,
         action,
       ),
@@ -308,7 +313,7 @@ async function multiTreasuryFlow(page: Page, { db, treasuries, telegram, fail }:
     telegram,
     treasuries,
     execute: (target, action) =>
-      executeAction({ manage: { treasuries, rules, prices: async () => null }, treasuries, draftVote: async () => ({ status: "refused", reason: "the e2e never drafts a vote" }) }, target, action),
+      executeAction({ manage: { treasuries, rules, snapshot: noSnapshot }, treasuries, draftVote: async () => ({ status: "refused", reason: "the e2e never drafts a vote" }) }, target, action),
     resume: handleMessage.resume,
     now: () => clock,
     background: (w) => work.push(w),

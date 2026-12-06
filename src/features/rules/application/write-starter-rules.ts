@@ -3,7 +3,6 @@ import { z } from "zod";
 
 import type { Check } from "../domain/check";
 import { formatPct, formatUsd } from "../domain/format";
-import { coinPricesOf } from "../domain/price-level";
 import { sameCheck } from "../domain/rule";
 import { describeSignals } from "../domain/signals";
 import type { RuleSnapshot } from "../domain/snapshot";
@@ -159,7 +158,7 @@ export async function writeStarterRules({
     const results = await compileAll(cleanIdeas(parsed.data.rules), compile, compileTimeoutMs);
     const compiled = results.map((r) => {
       if (r?.status !== "compiled" || r.check.onBreak) return null;
-      const checked = compiledOrRejected(r.text, r.check, { sourceText: r.text, heldCoins: held, prices: coinPricesOf(snapshot), tradeIgnored: false });
+      const checked = compiledOrRejected(r.text, r.check, { sourceText: r.text, heldCoins: held, snapshot, tradeIgnored: false });
       return checked.status === "compiled" ? { text: checked.text, check: checked.check } : null;
     });
     return chooseStarters(snapshot, compiled, ownChecks);

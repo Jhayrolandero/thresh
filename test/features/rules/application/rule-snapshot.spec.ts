@@ -63,6 +63,20 @@ describe("snapshotHoldings", () => {
     expect(snapshotHoldings(flipped, "mainnet").coins.find((c) => c.symbol === "USDC")).toMatchObject({ priceUsd: null, tickerShared: true });
   });
 
+  it("a ticker is shared by every mint with a balance, priced or not: a lookalike that gains or loses a price never moves the one watched", () => {
+    const sol = holding({ tokenAddress: "sol", symbol: "SOL", valueUsd: 600, priceUsd: 57.3 });
+    const lookalike = (over: Partial<Holding>) => holding({ tokenAddress: "fake-sol", symbol: "SOL", balance: 1_000, ...over });
+    const coinOf = (holdings: Holding[]) => snapshotHoldings({ totalValueUsd: 600, holdingCount: holdings.length, truncated: false, holdings }, "mainnet").coins.find((c) => c.symbol === "SOL");
+    expect(coinOf([sol])).toMatchObject({ priceUsd: 57.3 });
+    expect(coinOf([sol])?.tickerShared).toBeUndefined();
+    // The lookalike has no price today (filtered from the coins), and still makes the ticker shared.
+    expect(coinOf([sol, lookalike({ valueUsd: null, priceUsd: null })])).toMatchObject({ priceUsd: null, tickerShared: true, valueUsd: 600 });
+    // With a price tomorrow, still shared (not swapped to the lookalike's price, whichever is larger).
+    expect(coinOf([sol, lookalike({ valueUsd: 9_000, priceUsd: 9 })])).toMatchObject({ priceUsd: null, tickerShared: true });
+    // A mint with no balance left is not a token held.
+    expect(coinOf([sol, lookalike({ balance: 0, valueUsd: null })])).toMatchObject({ priceUsd: 57.3 });
+  });
+
   it("a devnet coin has no price a level can read (its balance is only valued at the mainnet price)", () => {
     expect(snapshotHoldings(HOLDINGS, "devnet").coins.map((c) => c.priceUsd)).toEqual([null, null]);
   });

@@ -155,7 +155,12 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
       drafts.push(...(await Promise.all(moves.map(async ({ coin, draft }) => withNews(draft, coin, deps.news)))));
     }
 
-    const { changes, next } = detectRuleChanges(state?.ruleStatuses ?? {}, world.rules);
+    const previous = state?.ruleStatuses ?? {};
+    const { changes: detected, next } = detectRuleChanges(previous, world.rules);
+    // A price-level rule that is still on although its last stored status is "broken" fired on an earlier tick, and
+    // switching it off did not finish. It is switched off now, whatever it reads today, and makes no new alert.
+    const pending = world.rules.filter((r) => r.oneShot && previous[r.id] === "broken").map((r) => r.id);
+    const changes = detected.filter((c) => !pending.includes(c.reading.id));
     for (const change of changes) {
       const draft = ruleAlertDraft(treasury.id, change, state?.lastTickAt ?? null);
       ctx.assertLive();
@@ -170,13 +175,24 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
     const stored = await deps.alerts.insertNew(treasury.id, explained.map((a): AlertToStore => ({ ...a, telegramStatus: initial(a.kind) })));
     result.alerts = stored.length;
 
-    // A price-level rule fires once: off after its alert is stored (a tick that died before this runs again from the same
-    // baseline, makes the same alert key and switches it off then). Dropped from the statuses, so turning it on starts afresh.
-    for (const change of changes) {
-      if (change.kind !== "rule_broken" || !change.reading.oneShot) continue;
+    // A price-level rule fires once: off after its alert is stored. The firing is written down first (its status "broken"
+    // goes into the stored baseline, which is otherwise unchanged), so a switch-off that fails is retried by a later tick
+    // (see pending above) even if the price has recovered; a tick that died before this runs again and makes the same alert key.
+    // Once off, the rule leaves the statuses, so turning it on starts afresh.
+    const fired = changes.filter((c) => c.kind === "rule_broken" && c.reading.oneShot).map((c) => c.reading.id);
+    if (fired.length > 0) {
       ctx.assertLive();
-      await deps.disableRule(treasury, change.reading.id);
-      delete next[change.reading.id];
+      await deps.state.save({
+        treasuryId: treasury.id,
+        paymentCursor: state?.paymentCursor ?? null,
+        ruleStatuses: { ...previous, ...Object.fromEntries(fired.map((id) => [id, "broken" as const])) },
+        lastTickAt: state?.lastTickAt ?? null,
+      });
+    }
+    for (const id of [...fired, ...pending]) {
+      ctx.assertLive();
+      await deps.disableRule(treasury, id);
+      delete next[id];
     }
 
     if (chatId !== null) {
