@@ -1,5 +1,5 @@
 import * as multisig from "@sqds/multisig";
-import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionMessage, type AccountInfo } from "@solana/web3.js";
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, type AccountInfo } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
 
 import { swapMemo } from "@/features/vote-drafts/domain/draft-memo";
@@ -235,6 +235,15 @@ describe("matchesVote", () => {
     const built = await voteInstructions(fakeConnection(), input("approve"));
     const withBudget = { ...built, instructions: [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1000 }), ...built.instructions] };
     expect(matchesVote(signedBy(member, withBudget), member.publicKey.toBase58(), built)).toEqual({ ok: true });
+  });
+
+  it("accepts a Lighthouse assertion the wallet added (Phantom on mainnet), but not the same data under another program", async () => {
+    const built = await voteInstructions(fakeConnection(), input("approve"));
+    const assertion = (programId: string) => new TransactionInstruction({ programId: new PublicKey(programId), keys: [{ pubkey: member.publicKey, isSigner: false, isWritable: false }], data: Buffer.from([1, 2, 3]) });
+    const lighthouse = { ...built, instructions: [...built.instructions, assertion("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95")] };
+    expect(matchesVote(signedBy(member, lighthouse), member.publicKey.toBase58(), built)).toEqual({ ok: true });
+    const lookalike = { ...built, instructions: [...built.instructions, assertion(other.publicKey.toBase58())] };
+    expect(matchesVote(signedBy(member, lookalike), member.publicKey.toBase58(), built)).toMatchObject({ ok: false });
   });
 
   it("refuses a transaction signed by another wallet than the session's", async () => {

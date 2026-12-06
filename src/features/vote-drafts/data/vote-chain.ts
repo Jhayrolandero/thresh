@@ -36,6 +36,14 @@ export type VoteInput = { action: VoteAction; multisig: string; transactionIndex
 
 const SYSTEM_PROGRAM_ID = SystemProgram.programId.toBase58();
 const COMPUTE_BUDGET_PROGRAM_ID = ComputeBudgetProgram.programId.toBase58();
+/**
+ * Lighthouse (lighthouse.voyage): wallets such as Phantom add its assertion instructions to mainnet
+ * transactions. They only check account state and fail the transaction if it changed; they can't move funds.
+ * Confirmed on a mainnet Approve, 2026-12-06 (the wallet's version added this program).
+ */
+const LIGHTHOUSE_PROGRAM_ID = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
+/** Programs a wallet may add or change without the vote counting as different. */
+const WALLET_ADDED_PROGRAMS = new Set([COMPUTE_BUDGET_PROGRAM_ID, LIGHTHOUSE_PROGRAM_ID]);
 /** SystemProgram Transfer: u32 instruction index 2, then u64 lamports. */
 const TRANSFER_INDEX = 2;
 
@@ -123,8 +131,8 @@ export type VoteMatch = { ok: true } | { ok: false; reason: string };
 
 /**
  * Whether a signed transaction is the vote that was built: the expected
- * member pays and signs, and its instructions (compute budget ones aside, which
- * wallets may add or change) are exactly the expected ones. Pure.
+ * member pays and signs, and its instructions (compute budget and Lighthouse
+ * assertions aside, which wallets may add or change) are exactly the expected ones. Pure.
  */
 export function matchesVote(signed: VersionedTransaction, member: string, expected: BuiltVote): VoteMatch {
   const payer = signed.message.staticAccountKeys[0]?.toBase58();
@@ -153,5 +161,5 @@ function programDiff(signed: { program: string }[], reference: { program: string
 
 const withoutBudget = (instructions: TransactionInstruction[]) =>
   instructions
-    .filter((ix) => ix.programId.toBase58() !== COMPUTE_BUDGET_PROGRAM_ID)
+    .filter((ix) => !WALLET_ADDED_PROGRAMS.has(ix.programId.toBase58()))
     .map((ix) => ({ program: ix.programId.toBase58(), keys: ix.keys.map((k) => [k.pubkey.toBase58(), k.isSigner, k.isWritable]), data: Buffer.from(ix.data).toString("base64") }));
