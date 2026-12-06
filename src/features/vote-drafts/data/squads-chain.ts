@@ -599,14 +599,16 @@ export function programLogs(error: unknown): string {
 }
 
 /**
- * What a failed send means. The node answering with an error (preflight or simulation refused it, or it wouldn't take
- * it) is a definite failure: nothing was forwarded. Its "already processed" answer means that very transaction is on
- * chain already, and anything else (a timeout, a lost response, an HTTP error) leaves the outcome unknown: the node may
- * have taken it, so the row stays pending and is settled by its signature.
+ * What a failed send means. Only a positive refusal is a definite failure: the node ran preflight and the simulation
+ * failed, or it rejected the signature, so nothing was forwarded. Anything else leaves the outcome unknown (the node
+ * may have taken it) and the row stays pending, settled by its signature: a timeout, a lost response, an HTTP error,
+ * any other error the RPC answers with (e.g. an internal error), and "already processed", which means that very
+ * transaction is on chain already.
  */
 export function sendFailure(error: unknown, signature: string | null): DraftTransactionError {
-  const answered = error instanceof SendTransactionError && !/already been processed/i.test(error.message);
-  return answered
+  const answer = error instanceof SendTransactionError ? error.transactionError.message : "";
+  const refused = /Transaction simulation failed|Transaction signature verification failure/i.test(answer) && !/already been processed/i.test(answer);
+  return refused
     ? new DraftTransactionError(`Solana refused the proposal: ${programLogs(error)}. Review again.`, null, "failed")
     : new DraftTransactionError("sent, but Solana's answer was lost", signature, "unknown");
 }

@@ -247,6 +247,22 @@ describe("submitCreate: only the transaction built for this member, at the index
     expect(store.rows[0]).toMatchObject({ status: "suggested", transactionIndex: null, signature: null, createdBy: null, prepared: null });
   });
 
+  it("any other error the RPC answers with (an internal error) is not a refusal: the row stays pending with its signature", async () => {
+    const { deps, row, store, chain, prepared: p } = await prepared();
+    const signed = signAs(p.transaction, member);
+    failSendWith(chain, new SendTransactionError({ action: "simulate", signature: "", transactionMessage: "Internal error" }));
+    const result = await submitCreate(deps, row.id, wallet, signed);
+    expect(result.ok === false && "rebuild" in result).toBe(false);
+    expect(store.rows[0]).toMatchObject({ status: "pending", signature: signatureOf(signed), createdBy: wallet });
+  });
+
+  it("a signature the node rejects is a definite failure", async () => {
+    const { deps, row, store, chain, prepared: p } = await prepared();
+    failSendWith(chain, refusal("Transaction signature verification failure"));
+    expect(await submitCreate(deps, row.id, wallet, signAs(p.transaction, member))).toMatchObject({ ok: false, rebuild: true });
+    expect(store.rows[0].status).toBe("suggested");
+  });
+
   it("a lost response after the node accepted it: stays pending with its signature, then settles by that signature as submitted", async () => {
     const { deps, row, store, chain, prepared: p } = await prepared();
     const signed = signAs(p.transaction, member);
