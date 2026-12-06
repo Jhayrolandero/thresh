@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { DitherArt } from "@/common/dither/dither-art";
 import { cn } from "@/lib/utils";
 
 import { formatPct } from "./format";
@@ -51,8 +52,9 @@ export function CoinMark({ label, imageUrl, size = 32 }: { label: string; imageU
 
 /** The card's corner art: a moving dithered diamond, orb or ring. */
 export function CornerArt({ kind, size, className }: { kind: "warm-diamond" | "teal-orb" | "teal-ring"; size: number; className?: string }) {
-  const looks = { "warm-diamond": "t-obj-warm t-diamond", "teal-orb": "t-obj-teal t-orb", "teal-ring": "t-obj-teal t-ring" };
-  return <div aria-hidden className={cn("t-obj", looks[kind], className)} style={{ width: size, height: size }} />;
+  const looks = { "warm-diamond": ["diamond", "warm"], "teal-orb": ["orb", "teal"], "teal-ring": ["ring", "teal"] } as const;
+  const [variant, tone] = looks[kind];
+  return <DitherArt variant={variant} tone={tone} className={cn("absolute", className)} style={{ width: size, height: size }} />;
 }
 
 /** The radial colour that warms a card's top-right corner. */

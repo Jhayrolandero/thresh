@@ -1,3 +1,5 @@
+import { DitherArt } from "@/common/dither/dither-art";
+
 import type { TotalValueData } from "../../application/dashboard-tiles";
 import type { SolanaNetwork } from "../../domain/solana-account";
 import { formatUsd } from "./format";
@@ -5,7 +7,7 @@ import { Delta, Stat } from "./tile-parts";
 import { TileHeader } from "./tile-header";
 import { SourceLine, type TileView } from "./tile-slot";
 
-/** The hero tile: a moving dithered strip on top (the canvas's art strip over the app's own dither), the number at the bottom. */
+/** The hero tile: a moving dithered strip on top, the number at the bottom. */
 export function totalValueView(data: TotalValueData, network: SolanaNetwork): TileView {
   return {
     bare: true,
@@ -13,11 +15,7 @@ export function totalValueView(data: TotalValueData, network: SolanaNetwork): Ti
     body: (
       <>
         <div className="relative h-16 shrink-0 overflow-hidden border-b border-border" aria-hidden>
-          {/* .dz sets its own position, so the app's dither sits in a wrapper that is placed. */}
-          <div className="absolute inset-0 opacity-25">
-            <div className="dz dz-chunk dz-accent size-full" />
-          </div>
-          <div className="t-dither absolute inset-0" />
+          <DitherArt variant="strip" tone="warm" className="absolute inset-0 size-full" />
         </div>
         <div className="relative flex flex-1 flex-col gap-3 p-5">
           <TileHeader id="total-value" description={network === "mainnet" ? undefined : "Devnet balances, valued at mainnet prices."} />

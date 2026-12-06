@@ -1,5 +1,6 @@
 import { ExternalLinkIcon, TriangleAlertIcon } from "lucide-react";
 
+import { DitherArt } from "@/common/dither/dither-art";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import { cn } from "@/lib/utils";
 
@@ -41,7 +42,7 @@ export function ProposalCard({ draft, note, className }: { draft: VoteDraft; not
   const mainnet = draft.network === "mainnet";
   return (
     <section data-proposal-card="" data-proposal-status={status} data-proposal-network={draft.network} className={cn("relative flex flex-col gap-3 overflow-hidden border border-border bg-card p-5", className)}>
-      <div aria-hidden className="t-obj t-obj-teal t-ring" style={{ width: 120, height: 120, top: 70, right: -44 }} />
+      <DitherArt variant="ring" tone="teal" className="absolute" style={{ width: 120, height: 120, top: 70, right: -44 }} />
       <div className="relative flex items-start gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <span className={CAP}>

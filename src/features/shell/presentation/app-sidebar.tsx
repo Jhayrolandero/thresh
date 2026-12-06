@@ -1,22 +1,48 @@
 import { Suspense } from "react";
+import Link from "next/link";
+import { PlusIcon } from "lucide-react";
 
 import { AdminSidebarEntry } from "@/features/ops/presentation/admin-sidebar-entry";
+import { OperatorSidebar, OperatorSidebarSkeleton } from "@/features/ops/presentation/operator-sidebar";
 
+import { SidebarToggle } from "./sidebar-toggle";
 import { SidebarHeading, WatchedTreasuries, WatchedTreasuriesSkeleton } from "./watched-treasuries";
 
-/** The 256px treasuries list; the status bar's Sidebar toggle shows and hides it. */
-export function AppSidebar() {
+/** The operator's section links; non-operators get the treasuries sidebar instead. */
+export function AdminAppSidebar() {
+  return (
+    <Suspense fallback={<OperatorSidebarSkeleton />}>
+      <OperatorSidebar fallback={<TreasuriesSidebar />} />
+    </Suspense>
+  );
+}
+
+/** The treasuries list. Beside its first heading: + (new treasury) and the toggle that hides the sidebar. */
+export function TreasuriesSidebar() {
+  const actions = (
+    <>
+      <Link
+          href="/"
+          aria-label="New treasury"
+          title="New treasury"
+          className="grid size-7 shrink-0 place-items-center text-muted-foreground outline-none hover:bg-raise hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
+          <PlusIcon className="size-4" strokeWidth={1.75} aria-hidden />
+      </Link>
+      <SidebarToggle />
+    </>
+  );
   return (
     <nav aria-label="Treasuries" className="flex w-64 shrink-0 flex-col gap-0.5 border-r border-border px-2 py-6">
       <Suspense
         fallback={
           <>
-            <SidebarHeading>Treasuries</SidebarHeading>
+            <SidebarHeading actions={actions}>Treasuries</SidebarHeading>
             <WatchedTreasuriesSkeleton />
           </>
         }
       >
-        <WatchedTreasuries />
+        <WatchedTreasuries actions={actions} />
       </Suspense>
       <Suspense fallback={null}>
         <AdminSidebarEntry />

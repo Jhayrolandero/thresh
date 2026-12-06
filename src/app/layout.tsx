@@ -20,14 +20,14 @@ export const metadata: Metadata = {
   description: "Watch a Solana treasury and get told when something needs attention.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children, sidebar }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
       className={`${geist.variable} ${geistMono.variable} dark h-full`}
     >
       <body className="min-h-full">
-        <AppShell>{children}</AppShell>
+        <AppShell sidebar={sidebar}>{children}</AppShell>
       </body>
     </html>
   );

@@ -12,8 +12,17 @@ import { SidebarTreasuryLink } from "./sidebar-treasury-link";
 
 const NOTE = "px-3 py-2 text-[13px] leading-normal text-muted-foreground";
 
-export function SidebarHeading({ children, className }: { children: ReactNode; className?: string }) {
-  return <h2 className={`px-3 pb-3 font-mono text-[11px] font-normal tracking-[0.08em] text-dim uppercase ${className ?? ""}`}>{children}</h2>;
+const HEADING = "font-mono text-[11px] font-normal tracking-[0.08em] text-dim uppercase";
+
+/** A sidebar section heading; `actions` (the + and the sidebar toggle) sit on the same row, right-aligned. */
+export function SidebarHeading({ children, className, actions }: { children: ReactNode; className?: string; actions?: ReactNode }) {
+  if (!actions) return <h2 className={`px-3 pb-3 ${HEADING} ${className ?? ""}`}>{children}</h2>;
+  return (
+    <div className={`flex items-center gap-0.5 pr-1 pb-2 pl-3 ${className ?? ""}`}>
+      <h2 className={`flex-1 ${HEADING}`}>{children}</h2>
+      {actions}
+    </div>
+  );
 }
 
 /**
@@ -21,7 +30,7 @@ export function SidebarHeading({ children, className }: { children: ReactNode; c
  * (watched treasuries whose Squad lists the wallet as a member, on chain, or the wallet itself),
  * then the rest. Each broken-rule badge streams in on its own.
  */
-export async function WatchedTreasuries() {
+export async function WatchedTreasuries({ actions }: { actions?: ReactNode }) {
   await connection();
   let watched: WatchedTreasury[];
   try {
@@ -29,7 +38,7 @@ export async function WatchedTreasuries() {
   } catch {
     return (
       <>
-        <SidebarHeading>Treasuries</SidebarHeading>
+        <SidebarHeading actions={actions}>Treasuries</SidebarHeading>
         <p className={NOTE}>Couldn&apos;t load your treasuries.</p>
       </>
     );
@@ -37,7 +46,7 @@ export async function WatchedTreasuries() {
   if (watched.length === 0) {
     return (
       <>
-        <SidebarHeading>Treasuries</SidebarHeading>
+        <SidebarHeading actions={actions}>Treasuries</SidebarHeading>
         <p className={NOTE}>Nothing watched yet. Paste an address to start.</p>
       </>
     );
@@ -51,13 +60,15 @@ export async function WatchedTreasuries() {
     <>
       {yours.length > 0 && (
         <>
-          <SidebarHeading>Your treasuries</SidebarHeading>
+          <SidebarHeading actions={actions}>Your treasuries</SidebarHeading>
           <TreasuryList label="Your treasuries" treasuries={yours} />
         </>
       )}
       {rest.length > 0 && (
         <>
-          <SidebarHeading className={yours.length > 0 ? "pt-6" : undefined}>Treasuries</SidebarHeading>
+          <SidebarHeading className={yours.length > 0 ? "pt-6" : undefined} actions={yours.length > 0 ? undefined : actions}>
+            Treasuries
+          </SidebarHeading>
           <TreasuryList label="Watched treasuries" treasuries={rest} />
         </>
       )}

@@ -14,7 +14,7 @@ export const SESSION_COOKIE = "thresh_session";
 /** The nonce a browser asked for, so only that browser can finish the sign-in (login CSRF). */
 export const LOGIN_NONCE_COOKIE = "thresh_login_nonce";
 
-/** A wallet app's name as shown in "Signed in with …": display only, never trusted for anything. */
+/** A wallet app's name as kept with the session: display only, never trusted for anything. */
 export const WALLET_NAME_MAX = 40;
 
 export type LoginChallenge = { nonce: string; issuedAt: Date; domain: string };

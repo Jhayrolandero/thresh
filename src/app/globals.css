@@ -1,7 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "./dither.css";
 @import "./canvas-motion.css";
 
 @theme inline {

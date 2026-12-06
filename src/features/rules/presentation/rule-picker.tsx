@@ -4,6 +4,7 @@ import { useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { CheckIcon, EyeIcon } from "lucide-react";
 
+import { DitherArt } from "@/common/dither/dither-art";
 import { PublishPricesAsOf } from "@/features/shell/presentation/shell-state";
 import { publicTreasuryName } from "@/features/treasury/domain/public-treasuries";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
@@ -101,14 +102,14 @@ function ResultCard({ allocation, watch }: { allocation: Allocation; watch: Watc
     ...(squads ? ([["Squads", `${squads.threshold} of ${squads.of}`]] as [string, string][]) : []),
     ["Stablecoins", formatPct(allocation.stableSharePct)],
   ];
-  const art = name === "Pyth operations" ? "t-obj-teal t-orb" : "t-obj-warm t-diamond";
+  const pyth = name === "Pyth operations";
   return (
     <section
       data-result-card=""
-      style={{ background: `radial-gradient(ellipse 80% 70% at 100% 0%, ${name === "Pyth operations" ? "rgba(45,140,130,0.22)" : "rgba(255,90,38,0.16)"}, rgba(10,10,10,0) 70%), var(--card)` }}
+      style={{ background: `radial-gradient(ellipse 80% 70% at 100% 0%, ${pyth ? "rgba(45,140,130,0.22)" : "rgba(255,90,38,0.16)"}, rgba(10,10,10,0) 70%), var(--card)` }}
       className="relative flex flex-col gap-3.5 overflow-hidden border border-border p-[18px]"
     >
-      <div aria-hidden className={cn("t-obj -top-3.5 -right-3.5 size-[90px]", art)} />
+      <DitherArt variant={pyth ? "orb" : "diamond"} tone={pyth ? "teal" : "warm"} className="absolute -top-3.5 -right-3.5 size-[90px]" />
       <div className="relative flex items-baseline gap-2.5">
         <span className="font-mono text-[11px] tracking-[0.08em] text-foreground uppercase">Result</span>
         <span className="text-[13px] text-muted-foreground">
@@ -194,7 +195,6 @@ function RuleCardRow({ card, on, onToggle }: { card: RuleCard; on: boolean; onTo
         {card.preview && <span className="text-xs text-dim">{card.preview}</span>}
         {card.note && <span className="text-xs text-dim">{card.note}</span>}
       </div>
-      {card.families[0] && <span className={cn(BADGE, "h-[22px] border-border text-muted-foreground")}>{card.families[0]}</span>}
     </li>
   );
 }

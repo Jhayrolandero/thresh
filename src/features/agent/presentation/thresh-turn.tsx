@@ -129,12 +129,7 @@ export function ThreshTurn({
             <RulePicker
               rules={rules}
               watch={watch}
-              actions={
-                <>
-                  <WatchButton watch={watch} focusOnMount={latest} secondary />
-                  {checkAnother}
-                </>
-              }
+              actions={checkAnother}
             />
           )}
           {!picking && !running && (watch || canRetry) && (
@@ -190,10 +185,10 @@ function RetryButton({ onClick }: { onClick: () => void }) {
 /**
  * Watches the treasury with no rules (saved, so it is in the sidebar), then
  * opens its page. Takes focus when it appears on the newest turn, so Enter
- * watches it right away. Next to the rule cards it is the secondary action.
+ * watches it right away. Not shown next to the rule cards: "Start watching with N rules" does it there.
  * If saving fails, it says so and stays here.
  */
-function WatchButton({ watch, focusOnMount, secondary = false }: { watch: WatchRequest; focusOnMount: boolean; secondary?: boolean }): ReactNode {
+function WatchButton({ watch, focusOnMount }: { watch: WatchRequest; focusOnMount: boolean }): ReactNode {
   const ref = useRef<HTMLButtonElement>(null);
   const router = useRouter();
   const [saving, startSaving] = useTransition();
@@ -213,8 +208,8 @@ function WatchButton({ watch, focusOnMount, secondary = false }: { watch: WatchR
     });
   return (
     <>
-      <button ref={ref} type="button" disabled={saving} onClick={open} className={cn(secondary ? BTN_DEFAULT : BTN_PRIMARY, "disabled:opacity-70")}>
-        <EyeIcon strokeWidth={1.75} className={secondary ? undefined : "text-primary-foreground"} />
+      <button ref={ref} type="button" disabled={saving} onClick={open} className={cn(BTN_PRIMARY, "disabled:opacity-70")}>
+        <EyeIcon strokeWidth={1.75} className="text-primary-foreground" />
         Watch this treasury
       </button>
       {error && (

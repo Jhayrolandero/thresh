@@ -25,7 +25,7 @@ export function MemberSquadCards({ squads, onCheck, onPasteInstead }: { squads: 
   const priced = squads.some((s) => s.holdings.status === "ok");
   return (
     <div className={cn("flex flex-col gap-4", ENTER)} data-member-squads="">
-      <div role="radiogroup" aria-label="Your Squads" className="grid grid-cols-[repeat(auto-fill,minmax(min(200px,100%),1fr))] gap-3">
+      <div role="radiogroup" aria-label="Your Squads" className="flex flex-col gap-2">
         {squads.map((squad) => (
           <SquadCard key={`${squad.network}:${squad.multisig}`} squad={squad} checked={picked !== null && squadKey(picked) === squadKey(squad)} onPick={() => setPickedKey(squadKey(squad))} />
         ))}
@@ -65,14 +65,14 @@ function SquadCard({ squad, checked, onPick }: { squad: ChatSquad; checked: bool
       data-network={squad.network}
       onClick={onPick}
       className={cn(
-        "relative flex cursor-pointer flex-col gap-3.5 overflow-hidden border bg-card p-4 text-left text-foreground",
+        "relative flex cursor-pointer flex-wrap items-center gap-x-8 gap-y-3 overflow-hidden border bg-card px-4 py-3.5 text-left text-foreground",
         checked ? "border-primary shadow-[inset_0_0_0_1px_var(--primary)]" : "border-border hover:border-line-2",
       )}
     >
-      <span className="flex items-center gap-2.5">
+      <span className="flex min-w-[200px] flex-1 items-center gap-2.5">
         <span className="t-avatar block size-8 shrink-0 border border-primary/45" aria-hidden />
         <span className="flex min-w-0 flex-col">
-          <span className="line-clamp-2 font-semibold break-words">
+          <span className="truncate font-semibold">
             {squad.label ?? (
               <>
                 Squad <span className="whitespace-nowrap">{shortenAddress(squad.multisig)}</span>
@@ -84,12 +84,12 @@ function SquadCard({ squad, checked, onPick }: { squad: ChatSquad; checked: bool
           </span>
         </span>
       </span>
-      <span className="flex flex-wrap gap-x-5 gap-y-2">
+      <span className="flex flex-wrap gap-x-8 gap-y-2">
         <Stat label="Squads" value={`${squad.threshold} of ${squad.voters}`} />
         <Stat label="Value" value={valueOf(squad.holdings)} />
         <Stat label="You" value={squad.role} />
       </span>
-      {squad.watched && <span className="font-mono text-[11px] text-muted-foreground">ALREADY WATCHED</span>}
+      {squad.watched && <span className="ml-auto font-mono text-[11px] text-muted-foreground">ALREADY WATCHED</span>}
     </button>
   );
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import { DitherArt } from "@/common/dither/dither-art";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 import { PUBLIC_TREASURIES, type PublicTreasury } from "@/features/treasury/domain/public-treasuries";
 import { PublishPricesAsOf } from "@/features/shell/presentation/shell-state";
@@ -46,9 +47,9 @@ export function PublicTreasuryCards({ onPick }: { onPick: (message: string) => v
 }
 
 /** Each card's corner dither and glow, by treasury: the canvas gives Jito a warm diamond and Pyth a teal orb. */
-const CARD_ART: Record<string, { glow: string; object: string }> = {
-  jito: { glow: "rgba(255,90,38,0.16)", object: "t-obj-warm t-diamond" },
-  pyth: { glow: "rgba(45,140,130,0.22)", object: "t-obj-teal t-orb" },
+const CARD_ART: Record<string, { glow: string; variant: "diamond" | "orb"; tone: "warm" | "teal" }> = {
+  jito: { glow: "rgba(255,90,38,0.16)", variant: "diamond", tone: "warm" },
+  pyth: { glow: "rgba(45,140,130,0.22)", variant: "orb", tone: "teal" },
 };
 const DEFAULT_ART = CARD_ART.jito;
 
@@ -70,7 +71,7 @@ function TreasuryCard({
       style={{ background: `radial-gradient(ellipse 80% 70% at 100% 0%, ${art.glow}, rgba(10,10,10,0) 70%), var(--card)` }}
       className="relative flex min-w-0 cursor-pointer flex-col gap-[18px] overflow-hidden border border-border px-5 py-[18px] text-left text-foreground transition-colors outline-none hover:border-line-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
-      <span aria-hidden className={`t-obj ${art.object} -top-4 -right-4 size-[84px]`} />
+      <DitherArt variant={art.variant} tone={art.tone} className="absolute -top-4 -right-4 size-[84px]" />
       <span className="relative flex flex-col gap-1">
         <span className="text-base font-medium">
           {treasury.name}
