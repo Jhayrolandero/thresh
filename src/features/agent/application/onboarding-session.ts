@@ -36,6 +36,7 @@ import type { ChatSquad, SquadsOutcome } from "../domain/member-squads";
 import type { OnboardStep, OnboardToolName } from "../domain/onboarding";
 import { DEVNET_HOLDINGS_LINE, DEVNET_TRANSFERS_LINE, THRESH_WALLET_LINE } from "../domain/onboarding-copy";
 import { summarizeTransfers } from "../domain/transfer-summary";
+import { CHANGE_REFUSALS } from "../domain/change-refusals";
 import { MAX_CHOICE_RULES, MAX_PROPOSED_ACTIONS, changeAction, type ProposedAction, type RuleChange, type RuleChoice, type RuleChoiceAction } from "../domain/proposed-action";
 import {
   STEP_LABELS,
@@ -255,11 +256,11 @@ export function createOnboardingSession(
 
   /** Records a proposal unless the cap is reached or the same one is already recorded. */
   function propose(action: ProposedAction): { ok: true } | Refusal {
-    if (actions.length >= MAX_PROPOSED_ACTIONS) return { refused: `At most ${MAX_PROPOSED_ACTIONS} changes per message.` };
+    if (actions.length >= MAX_PROPOSED_ACTIONS) return { refused: CHANGE_REFUSALS.tooManyChanges };
     const same = actions.some((a) => JSON.stringify(a) === JSON.stringify(action));
-    if (same) return { refused: "That change is already proposed in this message." };
-    if (action.kind === "rename" && actions.some((a) => a.kind === "rename")) return { refused: "One rename per message." };
-    if (action.kind === "draft_vote" && actions.some((a) => a.kind === "draft_vote")) return { refused: "One vote per message." };
+    if (same) return { refused: CHANGE_REFUSALS.alreadyProposed };
+    if (action.kind === "rename" && actions.some((a) => a.kind === "rename")) return { refused: CHANGE_REFUSALS.oneRenamePerMessage };
+    if (action.kind === "draft_vote" && actions.some((a) => a.kind === "draft_vote")) return { refused: CHANGE_REFUSALS.oneVotePerMessage };
     actions.push(action);
     return { ok: true };
   }
@@ -525,9 +526,9 @@ export function createOnboardingSession(
   async function draftVote(ruleId: string) {
     attemptChange();
     const rule = listedRules.get(ruleId);
-    if (!deps.votes || !rule) return { refused: "Only a rule id list_rules returned in this turn can get a vote." };
+    if (!deps.votes || !rule) return { refused: CHANGE_REFUSALS.voteNeedsListedRule };
     if (proposing) return proposeVote(rule);
-    if (votes.length > 0) return { refused: "One vote per message." };
+    if (votes.length > 0) return { refused: CHANGE_REFUSALS.oneVotePerMessage };
     let outcome: DraftOutcome;
     const votesDep = deps.votes;
     try {
@@ -586,7 +587,7 @@ export function createOnboardingSession(
 
   /** Group chat: a vote is only proposed (the rule must be broken now); an admin's Save drafts it. */
   function proposeVote(rule: ChatRule) {
-    if (rule.status !== "broken") return { refused: "That rule isn't broken now, so there is nothing to draft a vote for." };
+    if (rule.status !== "broken") return { refused: CHANGE_REFUSALS.notBroken };
     const recorded = propose({ kind: "draft_vote", ruleId: rule.id, ruleText: rule.text, network: rule.treasury.network });
     return isRefusal(recorded) ? recorded : { status: "proposed", note: PROPOSED_NOTE };
   }
@@ -595,7 +596,7 @@ export function createOnboardingSession(
   async function changeRule(ruleId: string, change: RuleChange) {
     attemptChange();
     const rule = listedRules.get(ruleId);
-    if (!proposing || !rule) return { refused: "Only a rule id list_rules returned in this turn can be changed." };
+    if (!proposing || !rule) return { refused: CHANGE_REFUSALS.changeNeedsListedRule };
     const recorded = propose(changeAction(change, rule));
     return isRefusal(recorded) ? recorded : { status: "proposed", note: PROPOSED_NOTE };
   }
@@ -608,14 +609,14 @@ export function createOnboardingSession(
    */
   async function chooseRule(ruleIds: readonly string[], action: RuleChoiceAction) {
     attemptChange();
-    if (!proposing || !deps.votes) return { refused: "Offering a choice of rules isn't available here." };
-    if (offered) return { refused: "One choice of rules per message." };
+    if (!proposing || !deps.votes) return { refused: CHANGE_REFUSALS.choiceUnavailable };
+    if (offered) return { refused: CHANGE_REFUSALS.oneChoicePerMessage };
     const ids = [...new Set(ruleIds)];
     const listed = ids.flatMap((id) => listedRules.get(id) ?? []);
-    if (listed.length !== ids.length) return { refused: "Only rule ids list_rules or rule_status returned in this turn can be offered." };
+    if (listed.length !== ids.length) return { refused: CHANGE_REFUSALS.choiceNeedsListedRules };
     const fits = action === "vote" ? listed.filter((r) => r.status === "broken") : listed;
-    if (fits.length === 0) return { refused: "None of those rules is broken now, so there is nothing to draft a vote for." };
-    if (fits.length > MAX_CHOICE_RULES) return { refused: `At most ${MAX_CHOICE_RULES} rules can be offered at once: ask the member which kind of rule they mean.` };
+    if (fits.length === 0) return { refused: CHANGE_REFUSALS.noneBroken };
+    if (fits.length > MAX_CHOICE_RULES) return { refused: CHANGE_REFUSALS.tooManyToChoose };
     if (fits.length === 1) return action === "vote" ? proposeVote(fits[0]) : changeRule(fits[0].id, action);
     offered = { action, network: fits[0].treasury.network, rules: fits.map((r) => ({ id: r.id, text: r.text, reading: r.now })) };
     return {
@@ -901,6 +902,8 @@ export function createOnboardingSession(
      * that way out used it for "pause the single coin rule" (live check, 2026-12-06).
      */
     mayLeaveUnchanged: () => rulesReadBy !== "list_rules" || deps.rules === undefined,
+    /** Whether a rule id is one list_rules or rule_status returned this turn (the only ids a trace may keep). */
+    isListedRule: (id: string): boolean => listedRules.has(id),
     /** True once list_rules returned rules this turn: draft_vote has ids to work with. */
     hasListedRules: () => listedRules.size > 0,
     /** The rename tool exists only when the server wired it, or in a group chat (where it only proposes). */

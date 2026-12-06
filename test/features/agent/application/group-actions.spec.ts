@@ -472,7 +472,7 @@ describe("a group chat that may propose changes", () => {
     });
   });
 
-  describe("the tool trace kept for diagnosing a run (no inputs but rule ids, no provider text)", () => {
+  describe("the tool trace kept for diagnosing a run (no inputs but the action and listed rule ids, no provider or model text)", () => {
     it("records the tools open at each step and what every call did, a refusal in the tool's own words", async () => {
       const { deps } = setup([BROKEN, BROKEN_TWO, OK]);
       const model = scriptedModel([
@@ -485,17 +485,24 @@ describe("a group chat that may propose changes", () => {
         { step: 0, offered: expect.arrayContaining(["list_rules"]) },
         { step: 0, tool: "list_rules", status: "ok" },
         { step: 1, offered: ["draft_vote", "change_rule", "choose_rule"] },
-        { step: 1, tool: "choose_rule", status: "refused", detail: "Only rule ids list_rules or rule_status returned in this turn can be offered.", args: JSON.stringify({ action: "vote", ruleIds: [BROKEN.id, "made-up"] }) },
+        { step: 1, tool: "choose_rule", status: "refused", detail: "Only rule ids list_rules or rule_status returned in this turn can be offered.", args: JSON.stringify({ action: "vote", ruleIds: [BROKEN.id], unlisted: 1 }) },
         { step: 2, offered: [] },
       ]);
     });
 
-    it("a call that does not parse is traced as invalid, with its arguments; the model's failure by its error name only", async () => {
+    it("a call that does not parse is traced as invalid with no arguments at all; the model's failure by its error name only", async () => {
       const { deps } = setup([BROKEN, BROKEN_TWO, OK]);
-      const model = scriptedModel([[{ tool: "list_rules", input: { address: VAULT } }], [{ tool: "choose_rule", input: { action: "vote", ruleIds: [] } }], "Nothing."]);
+      const hostile = "https://user:hunter2@rpc.internal.example/?api-key=SECRET";
+      const model = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [{ tool: "choose_rule", input: { action: hostile, ruleIds: [hostile] } }],
+        "Nothing.",
+      ]);
       const run = await ask("draft a vote", deps, model);
       const failed = run.trace?.find((e) => "tool" in e && e.tool === "choose_rule");
-      expect(failed).toMatchObject({ status: expect.stringMatching(/^(invalid|error)$/), args: JSON.stringify({ action: "vote", ruleIds: [] }) });
+      expect(failed).toMatchObject({ status: expect.stringMatching(/^(invalid|error)$/) });
+      expect(failed).not.toHaveProperty("args");
+      expect(JSON.stringify(run.trace)).not.toMatch(/hunter2|SECRET|rpc\.internal/);
 
       const offline = await ask("draft a vote", deps, failingModel());
       expect(offline.trace?.at(-1)).toEqual({ step: -1, tool: "model", status: "error", detail: "Error" });

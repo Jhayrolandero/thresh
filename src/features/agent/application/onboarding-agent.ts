@@ -142,7 +142,7 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     } catch (error) {
       // Provider down, misconfigured, timed out or aborted: the checks take over.
       offline = true;
-      trace.push(traceFailure(-1, "model", undefined, error, false));
+      trace.push(traceFailure(-1, "model", error, false));
     }
 
     const checksMs = Math.min(input.checksTimeoutMs ?? ONBOARDING_CHECKS_TIMEOUT_MS, totalMs - (Date.now() - startedAt));
@@ -320,9 +320,9 @@ async function askModel(
     if (part.type === "error") throw part.error;
     if (part.type === "abort") throw new Error("model call aborted");
     if (part.type === "start-step") step += 1;
-    if (part.type === "tool-result") trace.push(traceResult(step, part.toolName, part.input, part.output));
-    if (part.type === "tool-error") trace.push(traceFailure(step, part.toolName, part.input, part.error, false));
-    if (part.type === "tool-call" && part.invalid) trace.push(traceFailure(step, part.toolName, part.input, part.error, true));
+    if (part.type === "tool-result") trace.push(traceResult(step, part.toolName, part.input, part.output, session.isListedRule));
+    if (part.type === "tool-error") trace.push(traceFailure(step, part.toolName, part.error, false));
+    if (part.type === "tool-call" && part.invalid) trace.push(traceFailure(step, part.toolName, part.error, true));
     if (part.type === "text-delta" && step >= forced) input.onText?.(step, part.text);
   }
   return { line: cleanAnswer(await result.text), calls: (await result.steps).length };
