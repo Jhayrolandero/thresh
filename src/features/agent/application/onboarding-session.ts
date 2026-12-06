@@ -1,4 +1,7 @@
 import { interpretCompile, resolveAction, type CompileResult, type CompileRuleInput } from "@/features/rules/application/compile-rule";
+import { snapshotHoldings } from "@/features/rules/application/rule-snapshot";
+import { coinPricesFrom, type CoinPrices } from "@/features/rules/domain/price-level";
+import { SIGNALS } from "@/features/rules/domain/signals";
 import type { TokenResolver } from "@/features/rules/application/resolve-swap-token";
 import { CoinGeckoRateLimitError } from "@/features/treasury/data/coingecko/errors";
 import { SolanaRpcRateLimitError } from "@/features/treasury/data/solana/errors";
@@ -416,6 +419,22 @@ export function createOnboardingSession(
   }
 
   /**
+   * The coin prices of the treasury this chat sits on (a group's own, or the page's), read only for a rule with a price
+   * level, to pick its direction and to refuse a level the price is already past. undefined: no treasury is in scope here
+   * (the rule's price is checked again where the holdings are read); null: the read failed.
+   */
+  async function levelPrices(input: CompileRuleInput): Promise<CoinPrices | null | undefined> {
+    const hasLevel = input.outcome === "rule" && (input.terms ?? []).some((t) => t.signal !== undefined && SIGNALS[t.signal].priceLevel === true);
+    const target = proposing ?? options.scope ?? focus;
+    if (!hasLevel || !target || !deps.holdingsSnapshot) return undefined;
+    try {
+      return coinPricesFrom(snapshotHoldings(await deps.holdingsSnapshot(target, signal), target.network));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * A rule the member wrote in this message, compiled by the model and
    * checked here (schema, numbers from the message). No row: the rule shows
    * as a card under the answer. Coins are checked against the holdings later.
@@ -431,7 +450,7 @@ export function createOnboardingSession(
         { id: `compile_rule:${compileCalls++}`, tool: "compile_rule", target: describeRuleTarget(input.text), by: "agent" },
         async () => {
           const swapTo = await resolveAction(input, deps.resolveToken);
-          return interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, chooseNumbers: true, heldCoins: null, swapTo });
+          return interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, chooseNumbers: true, heldCoins: null, swapTo, prices: await levelPrices(input) });
         },
         (compiled) => describeCompile(compiled.status),
       );

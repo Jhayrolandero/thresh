@@ -5,6 +5,17 @@ import type { RuleStatus } from "@/features/rules/domain/evaluate";
 
 const reading = (id: string, status: RuleStatus): RuleReading => ({ id, text: `Rule ${id}`, status, now: "SOL 55%", detail: "SOL's share of the treasury is 55%, past the 40% limit." });
 
+describe("a price-level rule's alert", () => {
+  it("records that the rule was switched off, on the break only", () => {
+    const level = { ...reading("r", "broken"), oneShot: true };
+    const broke = detectRuleChanges({ r: "ok" }, [level]).changes[0];
+    expect(ruleAlertDraft("t", broke, null).facts).toMatchObject({ kind: "rule_broken", turnedOff: true });
+    const back = detectRuleChanges({ r: "broken" }, [{ ...level, status: "ok" }]).changes[0];
+    expect(ruleAlertDraft("t", back, null).facts).not.toHaveProperty("turnedOff");
+    expect(ruleAlertDraft("t", detectRuleChanges({ r: "ok" }, [reading("r", "broken")]).changes[0], null).facts).not.toHaveProperty("turnedOff");
+  });
+});
+
 describe("detectRuleChanges", () => {
   it.each<[RuleStatus | undefined, RuleStatus, string[]]>([
     ["ok", "broken", ["rule_broken"]],

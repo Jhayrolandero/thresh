@@ -33,6 +33,9 @@ const settle = <T,>(promise: Promise<T>): Promise<Settled<T>> =>
     (error: unknown) => ({ ok: false as const, error }),
   );
 
+/** A devnet coin has no real price (its balance is only valued at the mainnet price of the matching coin): a price level never reads it. */
+const unitPrice = (priceUsd: number | null, network: SolanaNetwork): number | null => (network === "mainnet" ? priceUsd : null);
+
 /** Pure: holdings as the rules see them, one entry per ticker, largest first. */
 export function snapshotHoldings(snapshot: HoldingsSnapshot, network: SolanaNetwork): SnapshotHoldings {
   const total = snapshot.totalValueUsd;
@@ -43,13 +46,14 @@ export function snapshotHoldings(snapshot: HoldingsSnapshot, network: SolanaNetw
     const prev = bySymbol.get(symbol);
     const stable = isStablecoin(network, h.tokenAddress);
     if (!prev) {
-      bySymbol.set(symbol, { symbol, valueUsd: h.valueUsd, sharePct: 0, stable, change24hPct: h.priceChange24hPct });
+      bySymbol.set(symbol, { symbol, valueUsd: h.valueUsd, priceUsd: unitPrice(h.priceUsd, network), sharePct: 0, stable, change24hPct: h.priceChange24hPct });
     } else {
       // Two tokens with one ticker: their value adds up; the larger one's price change speaks for both.
       const larger = h.valueUsd > prev.valueUsd;
       bySymbol.set(symbol, {
         symbol,
         valueUsd: prev.valueUsd + h.valueUsd,
+        priceUsd: larger ? unitPrice(h.priceUsd, network) : prev.priceUsd,
         sharePct: 0,
         stable: prev.stable && stable,
         change24hPct: larger ? h.priceChange24hPct : prev.change24hPct,

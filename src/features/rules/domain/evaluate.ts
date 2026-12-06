@@ -22,7 +22,7 @@ export const CLOSE_RATIO = 0.8;
 
 type TermResult = { state: "holds" | "fails" | "unknown"; close: boolean; ratio: number | null; now: string; detail: string };
 
-const compare = (value: number, op: string, target: number | string | boolean): boolean => {
+export const compare = (value: number, op: string, target: number | string | boolean): boolean => {
   switch (op) {
     case ">": return value > Number(target);
     case ">=": return value >= Number(target);

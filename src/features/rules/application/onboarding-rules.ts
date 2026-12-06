@@ -1,5 +1,6 @@
 import type { Check } from "../domain/check";
 import { checkFamilies } from "../domain/describe";
+import { coinPricesOf } from "../domain/price-level";
 import { evaluateCheck, type RuleCheck } from "../domain/evaluate";
 import { sameCheck, type RuleAuthor } from "../domain/rule";
 import type { Family } from "../domain/signals";
@@ -63,15 +64,16 @@ function heldCoins(snapshot: RuleSnapshot): ReadonlySet<string> | null {
  */
 export function buildOnboardRules(snapshot: RuleSnapshot, proposals: readonly CompileResult[], starters: readonly StarterRule[]): OnboardRules {
   const held = heldCoins(snapshot);
+  const prices = coinPricesOf(snapshot);
   const own = proposals.map((p, i) => {
-    const checked = p.status === "compiled" ? compiledOrRejected(p.text, p.check, { sourceText: null, heldCoins: held, tradeIgnored: p.note !== null }) : p;
+    const checked = p.status === "compiled" ? compiledOrRejected(p.text, p.check, { sourceText: null, heldCoins: held, prices, tradeIgnored: p.note !== null }) : p;
     return toCard(`message-${i}`, checked, "you", true, snapshot);
   });
   const ownChecks = own.flatMap((c) => (c.check ? [c.check] : []));
   const starterCards = starters
     .filter((s) => !ownChecks.some((check) => sameCheck(check, s.check)))
     .map((s, i) =>
-      toCard(`starter-${i}`, compiledOrRejected(s.text, s.check, { sourceText: s.text, heldCoins: held, tradeIgnored: false }), "thresh", false, snapshot),
+      toCard(`starter-${i}`, compiledOrRejected(s.text, s.check, { sourceText: s.text, heldCoins: held, prices, tradeIgnored: false }), "thresh", false, snapshot),
     );
   return { status: "ok", allocation: allocationOf(snapshot), cards: [...own, ...starterCards], fetchedAt: snapshot.fetchedAt };
 }

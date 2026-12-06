@@ -1,4 +1,4 @@
-import type { AlertDraft, AlertFacts, PaymentFacts, PriceFacts, RuleFacts } from "./alert";
+import { TURNED_OFF_NOTE, type AlertDraft, type AlertFacts, type PaymentFacts, type PriceFacts, type RuleFacts } from "./alert";
 
 /** The explanation without a model: plain sentences filled from the facts. The fallback when the model is offline or strays. */
 export function templateExplanation(facts: AlertFacts): string {
@@ -31,8 +31,13 @@ function ruleSentence(f: RuleFacts): string {
   return f.detail;
 }
 
+/** The explanation, with the sentence that the rule was switched off when it was (a fixed sentence: no model, no numbers). */
+export function withTurnedOffNote(body: string, facts: AlertFacts): string {
+  return facts.kind === "rule_broken" && facts.turnedOff ? `${body} ${TURNED_OFF_NOTE}` : body;
+}
+
 /** Facts that are identifiers or machine times, not something the note says: their digits must not make a number "grounded". */
-const NOT_FOR_NARRATION = new Set(["at", "transferId", "txHash", "toAddress", "ruleId", "vote"]);
+const NOT_FOR_NARRATION = new Set(["at", "transferId", "txHash", "toAddress", "ruleId", "vote", "turnedOff"]);
 
 /**
  * The facts the model is shown, and the only ones a number in its text may come from. Ids, times and

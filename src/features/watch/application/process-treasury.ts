@@ -24,6 +24,7 @@ import { detectPaymentsOut } from "../domain/detect-payments";
 import { detectPriceMoves, type HeldCoin } from "../domain/detect-price-moves";
 import { detectRuleChanges, ruleAlertDraft, type RuleReading } from "../domain/detect-rule-changes";
 import { SOURCE_PRICE_NEWS } from "../domain/alert";
+import { withTurnedOffNote } from "../domain/explain";
 import { alertsTabUrl, telegramText } from "../domain/telegram-message";
 
 /** Everything one tick reads about a treasury, in the shapes the detectors take. */
@@ -50,6 +51,8 @@ export type ProcessDeps = {
   /** Drafts (or finds) the vote for a broken rule. Never throws: a refusal says why. */
   vote(treasury: WatchedTreasury, ruleId: string): Promise<VoteResult>;
   explain(draft: AlertDraft): Promise<string>;
+  /** Switches a rule off (a price-level rule after it fired). Idempotent: a tick run again calls it again. */
+  disableRule(treasury: WatchedTreasury, ruleId: string): Promise<void>;
   telegram: TelegramPoster;
   /** The link to a drafted vote, from the stored draft's id; null when it can't be found. */
   voteUrl(squadDraftId: string): Promise<string | null>;
@@ -159,13 +162,22 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
       drafts.push(change.kind === "rule_broken" ? withVote(draft, await deps.vote(treasury, change.reading.id)) : draft);
     }
 
-    const explained = await Promise.all(drafts.map(async (d) => ({ ...d, body: await deps.explain(d) })));
+    const explained = await Promise.all(drafts.map(async (d) => ({ ...d, body: withTurnedOffNote(await deps.explain(d), d.facts) })));
     ctx.assertLive();
 
     const chatId = await deps.telegram.groupOf(treasury.id);
     const initial = (kind: AlertDraft["kind"]): TelegramStatus => (!isPostedToTelegram(kind) ? "not_posted" : chatId === null ? "not_linked" : "pending");
     const stored = await deps.alerts.insertNew(treasury.id, explained.map((a): AlertToStore => ({ ...a, telegramStatus: initial(a.kind) })));
     result.alerts = stored.length;
+
+    // A price-level rule fires once: off after its alert is stored (a tick that died before this runs again from the same
+    // baseline, makes the same alert key and switches it off then). Dropped from the statuses, so turning it on starts afresh.
+    for (const change of changes) {
+      if (change.kind !== "rule_broken" || !change.reading.oneShot) continue;
+      ctx.assertLive();
+      await deps.disableRule(treasury, change.reading.id);
+      delete next[change.reading.id];
+    }
 
     if (chatId !== null) {
       const due = await deps.alerts.awaitingPost(treasury.id, nowMs - NEW_WINDOW_MS);

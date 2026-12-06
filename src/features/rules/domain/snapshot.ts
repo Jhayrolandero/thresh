@@ -9,6 +9,8 @@ export type SnapshotCoin = {
   /** Upper-case ticker (a token with no symbol keeps its short address). */
   symbol: string;
   valueUsd: number;
+  /** Price of one unit in USD, from the same read as valueUsd; null when unpriced (and on devnet, whose coins have no real price). */
+  priceUsd: number | null;
   /** Share of the treasury's total value, in percent. */
   sharePct: number;
   stable: boolean;

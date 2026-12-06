@@ -32,10 +32,10 @@ const HOLDINGS: HoldingsSnapshot = {
   holdingCount: 4,
   truncated: false,
   holdings: [
-    holding({ tokenAddress: "sol", symbol: "SOL", valueUsd: 600, priceChange24hPct: -4 }),
+    holding({ tokenAddress: "sol", symbol: "SOL", valueUsd: 600, priceUsd: 57.3, priceChange24hPct: -4 }),
     holding({ tokenAddress: USDC, symbol: "USDC", valueUsd: 300, priceChange24hPct: 0 }),
     // Same ticker, another mint: one coin; the larger one's change speaks for both.
-    holding({ tokenAddress: "fake-usdc", symbol: "usdc", valueUsd: 100, priceChange24hPct: 9 }),
+    holding({ tokenAddress: "fake-usdc", symbol: "usdc", valueUsd: 100, priceUsd: 0.5, priceChange24hPct: 9 }),
     // Unpriced: left out, never counted as 0.
     holding({ tokenAddress: "dust", symbol: "DUST", valueUsd: null }),
   ],
@@ -45,14 +45,23 @@ describe("snapshotHoldings", () => {
   it("one entry per ticker, largest first, with shares and the stablecoin share", () => {
     const s = snapshotHoldings(HOLDINGS, "mainnet");
     expect(s.coins).toEqual([
-      { symbol: "SOL", valueUsd: 600, sharePct: 60, stable: false, change24hPct: -4 },
+      { symbol: "SOL", valueUsd: 600, priceUsd: 57.3, sharePct: 60, stable: false, change24hPct: -4 },
       // Not every USDC mint is a known stablecoin, so the merged coin is not flagged as one…
-      { symbol: "USDC", valueUsd: 400, sharePct: 40, stable: false, change24hPct: 0 },
+      { symbol: "USDC", valueUsd: 400, priceUsd: 1, sharePct: 40, stable: false, change24hPct: 0 },
     ]);
     // …but the real USDC still counts toward stablecoins (from the mints, before grouping).
     expect(s.stableValueUsd).toBe(300);
     expect(s.stableSharePct).toBe(30);
     expect(s.totalValueUsd).toBe(1000);
+  });
+
+  it("carries each coin's unit price from the same read as its value; the larger holding's price speaks for a shared ticker", () => {
+    const prices = snapshotHoldings(HOLDINGS, "mainnet").coins.map((c) => [c.symbol, c.priceUsd]);
+    expect(prices).toEqual([["SOL", 57.3], ["USDC", 1]]);
+  });
+
+  it("a devnet coin has no price a level can read (its balance is only valued at the mainnet price)", () => {
+    expect(snapshotHoldings(HOLDINGS, "devnet").coins.map((c) => c.priceUsd)).toEqual([null, null]);
   });
 
   it("a known stablecoin mint counts toward the stablecoin share", () => {

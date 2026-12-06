@@ -3,7 +3,15 @@ import type { RuleStatus } from "@/features/rules/domain/evaluate";
 import { SOURCE_RULES, type AlertDraft, type RuleFacts } from "./alert";
 
 /** One enabled rule as it reads now. */
-export type RuleReading = { id: string; text: string; status: RuleStatus; now: string; detail: string };
+export type RuleReading = {
+  id: string;
+  text: string;
+  status: RuleStatus;
+  now: string;
+  detail: string;
+  /** A price-level rule: when it breaks it is switched off after its alert (see SignalSpec.priceLevel). */
+  oneShot?: boolean;
+};
 
 /** What the last tick saw of each rule, by rule id. */
 export type RuleStatuses = Record<string, RuleStatus>;
@@ -40,7 +48,15 @@ export function detectRuleChanges(previous: RuleStatuses, readings: RuleReading[
  */
 export function ruleAlertDraft(treasuryId: string, change: RuleChange, since: Date | null): AlertDraft {
   const { reading, kind } = change;
-  const facts: RuleFacts = { kind, ruleId: reading.id, ruleText: reading.text, now: reading.now, detail: reading.detail, vote: null };
+  const facts: RuleFacts = {
+    kind,
+    ruleId: reading.id,
+    ruleText: reading.text,
+    now: reading.now,
+    detail: reading.detail,
+    vote: null,
+    ...(kind === "rule_broken" && reading.oneShot ? { turnedOff: true as const } : {}),
+  };
   return {
     kind,
     dedupeKey: `${treasuryId}:${kind}:${reading.id}:${since ? since.toISOString() : "first"}`,

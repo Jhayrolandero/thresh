@@ -6,6 +6,8 @@ import { CHAT_EMPTY_LINE } from "@/features/agent/domain/onboarding-copy";
 import { usedCoinGecko } from "@/features/agent/domain/onboarding";
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 import { compiledOrRejected } from "@/features/rules/application/compile-rule";
+import { hasPriceLevel } from "@/features/rules/domain/check";
+import type { CoinPrices } from "@/features/rules/domain/price-level";
 import { withCoinGeckoAttribution } from "@/features/treasury/domain/attribution";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
@@ -57,6 +59,7 @@ export type AskThresh = (question: GroupQuestion, signal?: AbortSignal) => Promi
 type RunThresh = (input: RunOnboardingInput) => Promise<OnboardingRun>;
 
 /** The coins a treasury holds, for checking a proposed rule; null when they can't be read (then the rule is not held to them, as on the web). */
+export type CoinPricesOf = (treasury: Pick<GroupTreasury, "address" | "network">) => Promise<CoinPrices | null>;
 export type HeldCoins = (treasury: Pick<GroupTreasury, "address" | "network">) => Promise<ReadonlySet<string> | null>;
 
 /** Which of the listed treasuries a message is about (zero-based, most likely first); see resolveGroupTreasury. */
@@ -78,6 +81,8 @@ export function createAskThresh(deps: {
   run: RunThresh;
   runInput: Pick<RunOnboardingInput, "deps" | "model">;
   heldCoins?: HeldCoins;
+  /** The treasury's coin prices (null: could not be read), for a proposed price-level rule; without it such a rule is not added. */
+  coinPrices?: CoinPricesOf;
   /** Defaults to the model in runInput. */
   resolve?: ResolveTreasury;
 }): AskThresh {
@@ -123,7 +128,7 @@ export function createAskThresh(deps: {
     const proposed = run.actions ?? [];
     const changeRequested = run.changeRequested === true || proposed.length > 0;
     if (proposed.length === 0) return { text: credit ? withCoinGeckoAttribution(answer) : answer, actions: [], notes: [], changeRequested, treasuryId };
-    const { actions, notes } = await heldOnly(proposed, treasury, deps.heldCoins);
+    const { actions, notes } = await heldOnly(proposed, treasury, deps);
     const unused = run.ruleProposals.flatMap((p) => (p.status === "compiled" ? [] : [notAdded(p.text, p.reason)]));
     // Every proposal was dropped: say why, in the checker's words.
     if (actions.length === 0) return { text: [...unused, ...notes].join("\n") || answer, actions: [], notes: [], changeRequested, treasuryId };
@@ -132,9 +137,12 @@ export function createAskThresh(deps: {
 }
 
 /** A proposed rule must name coins the treasury holds, like the web's Rules tab; the rest pass through. */
-async function heldOnly(actions: ProposedAction[], treasury: Pick<GroupTreasury, "address" | "network">, heldCoins: HeldCoins | undefined) {
+async function heldOnly(actions: ProposedAction[], treasury: Pick<GroupTreasury, "address" | "network">, deps: { heldCoins?: HeldCoins; coinPrices?: CoinPricesOf }) {
   const needsCoins = actions.some((a) => a.kind === "add_rule");
-  const held = needsCoins && heldCoins ? await heldCoins(treasury).catch(() => null) : null;
+  const held = needsCoins && deps.heldCoins ? await deps.heldCoins(treasury).catch(() => null) : null;
+  // Read only for a price-level rule; unreadable (or not wired) counts as unknown: such a rule is refused with the reason.
+  const needsPrices = actions.some((a) => a.kind === "add_rule" && hasPriceLevel(a.check));
+  const prices = needsPrices && deps.coinPrices ? await deps.coinPrices(treasury).catch(() => null) : null;
   const kept: ProposedAction[] = [];
   const notes: string[] = [];
   for (const action of actions) {
@@ -142,7 +150,7 @@ async function heldOnly(actions: ProposedAction[], treasury: Pick<GroupTreasury,
       kept.push(action);
       continue;
     }
-    const checked = compiledOrRejected(action.text, action.check, { sourceText: null, heldCoins: held, tradeIgnored: action.note !== null });
+    const checked = compiledOrRejected(action.text, action.check, { sourceText: null, heldCoins: held, prices, tradeIgnored: action.note !== null });
     if (checked.status === "compiled") kept.push(action);
     else notes.push(notAdded(action.text, checked.reason));
   }

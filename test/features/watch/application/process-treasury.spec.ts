@@ -35,6 +35,7 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
     news: vi.fn(async () => [{ title: "Solana upgrade ships early", sourceName: "CoinDesk" }]),
     vote: vi.fn(async () => ({ status: "drafted" as const, squadDraftId: "draft-1" })),
     explain: createExplainer(null),
+    disableRule: vi.fn(async () => undefined),
     telegram: { groupOf: async () => (current.chat === undefined ? -100123 : current.chat), groupSize: async () => groupSize, post },
     voteUrl: async (id) => `https://explorer.solana.com/tx/${id}?cluster=devnet`,
     appBaseUrl: "http://localhost:3100",
@@ -98,6 +99,45 @@ describe("processing a treasury", () => {
     expect((await h.run()).alerts).toBe(0); // still broken: a state, not an event
     expect(h.alerts.rows).toHaveLength(1);
     expect(h.deps.vote).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches a price-level rule off after its alert, says so, and starts it afresh when turned on again", async () => {
+    const level = { ...rule("broken"), now: "SOL $57.30", detail: "SOL's price is $57.30, past the $57 limit.", oneShot: true };
+    h.current.world = world({ rules: [level] });
+    expect((await h.run()).alerts).toBe(1);
+    expect(h.deps.vote).toHaveBeenCalledTimes(1);
+    expect(h.deps.disableRule).toHaveBeenCalledTimes(1);
+    expect(h.deps.disableRule).toHaveBeenCalledWith(treasury, "r1");
+    expect(h.alerts.rows[0]).toMatchObject({ kind: "rule_broken", facts: { turnedOff: true } });
+    expect(h.alerts.rows[0].body).toContain("Thresh turned this rule off after it fired");
+    expect(h.posts[0].text).toContain("Turn it on again in the Rules tab to re-arm it.");
+    expect((await h.state.get("t1"))?.ruleStatuses).toEqual({});
+  });
+
+  it("leaves other rules on after they break, and says nothing of it", async () => {
+    h.current.world = world({ rules: [rule("broken")] });
+    await h.run();
+    expect(h.deps.disableRule).not.toHaveBeenCalled();
+    expect(h.alerts.rows[0].body).not.toContain("turned this rule off");
+    expect(h.alerts.rows[0].facts).not.toHaveProperty("turnedOff");
+  });
+
+  it("does not switch a price-level rule off while it holds, or when it comes back", async () => {
+    const level = (status: "ok" | "broken") => ({ ...rule(status), oneShot: true });
+    h.current.world = world({ rules: [level("ok")] });
+    await h.run();
+    expect(h.deps.disableRule).not.toHaveBeenCalled();
+  });
+
+  it("a price-level tick run again from the same stored state makes no second alert and switches the rule off again", async () => {
+    const level = { ...rule("broken"), oneShot: true };
+    h.current.world = world({ rules: [level] });
+    const before = await h.state.get("t1");
+    await h.run();
+    await h.state.save({ treasuryId: "t1", paymentCursor: before?.paymentCursor ?? null, ruleStatuses: before?.ruleStatuses ?? {}, lastTickAt: before?.lastTickAt ?? null });
+    await h.run();
+    expect(h.alerts.rows.filter((a) => a.kind === "rule_broken")).toHaveLength(1);
+    expect(h.deps.disableRule).toHaveBeenCalledTimes(2);
   });
 
   it("puts a Vote button under a rule alert with a drafted vote only when the app has a public address; the text link always stays", async () => {

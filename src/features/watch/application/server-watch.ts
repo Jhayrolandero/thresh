@@ -5,6 +5,7 @@ import { generateText } from "ai";
 import { getModel } from "@/features/agent/application/get-model";
 import { ruleSnapshotFrom } from "@/features/rules/application/rule-snapshot";
 import { checkTreasuryRules } from "@/features/rules/application/treasury-rules";
+import { hasPriceLevel, parseCheck } from "@/features/rules/domain/check";
 import { RuleRepository } from "@/features/rules/data/rule-repository";
 import { TelegramRepository } from "@/features/telegram/data/telegram-repository";
 import { readMiniAppUrl } from "@/features/telegram/data/telegram-env";
@@ -51,8 +52,12 @@ async function readWorld(treasury: WatchedTreasury, rules: RuleRepository): Prom
   const sources = getCachedSources(treasury.address, treasury.network);
   const notes: string[] = [];
 
-  const checked = await checkTreasuryRules({ snapshot: (_t, options) => ruleSnapshotFrom(sources, options) }, treasury, await rules.listByTreasury(treasury.id));
-  const readings = checked.rows.flatMap((r) => (r.result ? [{ id: r.id, text: r.text, status: r.result.status, now: r.result.now, detail: r.result.detail }] : []));
+  const stored = await rules.listByTreasury(treasury.id);
+  const oneShot = new Set(stored.filter((r) => { const parsed = parseCheck(r.check); return parsed.ok && hasPriceLevel(parsed.check); }).map((r) => r.id));
+  const checked = await checkTreasuryRules({ snapshot: (_t, options) => ruleSnapshotFrom(sources, options) }, treasury, stored);
+  const readings = checked.rows.flatMap((r) =>
+    r.result ? [{ id: r.id, text: r.text, status: r.result.status, now: r.result.now, detail: r.result.detail, oneShot: oneShot.has(r.id) }] : [],
+  );
 
   const holdings = await sources.holdings.catch((error: unknown) => {
     notes.push(`Holdings: ${describeFailure(error)}`);
@@ -103,6 +108,9 @@ export function createServerTickDeps(onResult?: (result: TreasuryResult) => void
       latestNews([{ symbol: coinId, items: await coingecko.getNews({ coinId }) }], HEADLINES_PER_ALERT).map((n) => ({ title: n.title, sourceName: n.sourceName })),
     vote: (treasury, ruleId) => voteFor(treasury, ruleId, drafts),
     explain: createExplainer(narrate),
+    disableRule: async (treasury, ruleId) => {
+      await rules.setEnabled(treasury.id, ruleId, false);
+    },
     telegram: createTelegramPoster(new TelegramRepository(db)),
     voteUrl: (id) => alerts.draftUrl(id),
     appBaseUrl: readAppBaseUrl(),

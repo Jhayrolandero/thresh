@@ -111,6 +111,32 @@ describe("createAskThresh", () => {
       expect(await ask(QUESTION)).toEqual({ text: "Not added: \"keep BONK under 10%\". This treasury doesn't hold BONK, so there is nothing to check.", actions: [], notes: [], changeRequested: true, treasuryId: TREASURY.id });
     });
 
+    describe("a proposed price level", () => {
+      const level = (op: "<" | ">") => ({ ...rule, text: "if SOL reaches $57", check: { version: 1, mode: "all", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op, threshold: 57 }] } as never });
+      const askWith = (action: typeof rule, coinPrices?: () => Promise<ReadonlyMap<string, number | null> | null>) => {
+        const runFn = vi.fn(async () => ({ result: null, agent: "answered" as const, steps: [], ruleProposals: [], reply: "ok", actions: [action] }));
+        return createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => new Set(["SOL"]), ...(coinPrices ? { coinPrices } : {}) }) as (question: GroupQuestion) => Promise<GroupAnswer>;
+      };
+
+      it("is kept while the price is still short of the level", async () => {
+        expect((await askWith(level("<"), async () => new Map([["SOL", 55]]))(QUESTION)).actions).toHaveLength(1);
+      });
+
+      it("is dropped when the price is already past it, with the reason", async () => {
+        const answer = await askWith(level("<"), async () => new Map([["SOL", 57.3]]))(QUESTION);
+        expect(answer.actions).toEqual([]);
+        expect(answer.text).toBe('Not added: "if SOL reaches $57". SOL is already $57.30, above $57: this rule would break at once, so there is nothing to wait for.');
+      });
+
+      it("is dropped when the price can't be read or no price source is wired", async () => {
+        for (const ask of [askWith(level("<"), async () => Promise.reject(new Error("down"))), askWith(level("<"), async () => null), askWith(level("<"))]) {
+          const answer = await ask(QUESTION);
+          expect(answer.actions).toEqual([]);
+          expect(answer.text).toContain("can't read SOL's current price");
+        }
+      });
+    });
+
     it("keeps a rule when the holdings can't be read, as the web does", async () => {
       const runFn = vi.fn(async () => ({ result: null, agent: "answered" as const, steps: [], ruleProposals: [], reply: "ok", actions: [rule] }));
       const ask = createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => Promise.reject(new Error("CoinGecko down")) }) as (question: GroupQuestion) => Promise<GroupAnswer>;

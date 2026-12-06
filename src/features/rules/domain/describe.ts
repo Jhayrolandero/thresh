@@ -1,4 +1,4 @@
-import type { Check, MetricOp, OnBreak, Term } from "./check";
+import { hasPriceLevel, type Check, type MetricOp, type OnBreak, type Term } from "./check";
 import { FAMILIES, PAYMENT_OUT, SIGNALS, formatReading, type Family } from "./signals";
 
 const OP_WORDS: Record<MetricOp, string> = {
@@ -24,8 +24,12 @@ function describeTerm(term: Term): string {
 export function describeCheck(check: Check): string {
   const joined = check.terms.map(describeTerm).join(check.mode === "all" ? ", and " : ", or ");
   const action = check.onBreak ? ` ${describeAction(check.onBreak)}` : "";
-  return `I'll check that ${joined}.${action}`;
+  const once = hasPriceLevel(check) ? ` ${ONE_SHOT_NOTE}` : "";
+  return `I'll check that ${joined}.${action}${once}`;
 }
+
+/** Said under a price-level rule: it fires once, then turns itself off. */
+export const ONE_SHOT_NOTE = "A price level fires once: the rule then turns itself off, and can be turned on again to re-arm.";
 
 /** "If it breaks: Thresh drafts a vote to swap 50% of SOL into JUP." Written from the action alone. */
 export function describeAction(action: OnBreak): string {

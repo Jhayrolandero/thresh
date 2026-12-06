@@ -65,6 +65,43 @@ describe("a group chat that may propose changes", () => {
     expect(run.actions).toEqual([expect.objectContaining({ kind: "add_rule", text: "alert me if any coin drops more than 15% in a day", preview: expect.stringContaining("15%") })]);
   });
 
+  describe("a price level (user, 2026-12-06)", () => {
+    const USDT = { symbol: "USDT", mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", decimals: 6 };
+    const sol = (priceUsd: number | null) => ({
+      totalValueUsd: 1000,
+      holdingCount: 1,
+      truncated: false,
+      holdings: [{ network: "solana", tokenAddress: "So11111111111111111111111111111111111111112", tokenType: "native", name: "Solana", symbol: "SOL", decimals: 9, coingeckoCoinId: "solana", balanceRaw: "1", balance: 10, priceUsd, valueUsd: 1000, priceChange24hPct: 0, totalReserveUsd: null }],
+    });
+    const reaches = { outcome: "rule", text: "if SOL reaches $57, swap 50% of it for USDT", mode: "all", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", threshold: 57 }], onBreak: { from: "SOL", to: "USDT", percent: 50 } };
+    const withPrice = (priceUsd: number | null | Error) => {
+      const { deps } = setup();
+      const holdingsSnapshot = vi.fn(async () => {
+        if (priceUsd instanceof Error) throw priceUsd;
+        return sol(priceUsd);
+      });
+      return { deps: { ...deps, holdingsSnapshot, resolveToken: async () => ({ ok: true as const, token: USDT }) } as OnboardingDeps, holdingsSnapshot };
+    };
+    const run = (deps: OnboardingDeps) =>
+      ask("if SOL reaches $57, swap 50% of it for USDT", deps, scriptedModel([[{ tool: "compile_rule", input: reaches }], "Here's the rule."]));
+
+    it("proposes 'reaches' with the direction read from the group's own treasury price, and the swap", async () => {
+      const { deps, holdingsSnapshot } = withPrice(55);
+      const result = await run(deps);
+      expect(holdingsSnapshot).toHaveBeenCalledWith(SCOPE, expect.any(AbortSignal));
+      expect(result.actions).toEqual([expect.objectContaining({ kind: "add_rule", check: expect.objectContaining({ terms: [expect.objectContaining({ signal: "coin_price_usd", op: "<", threshold: 57 })], onBreak: expect.objectContaining({ kind: "swap", from: "SOL" }) }) })]);
+      expect((await run(withPrice(60).deps)).actions).toEqual([expect.objectContaining({ check: expect.objectContaining({ terms: [expect.objectContaining({ op: ">" })] }) })]);
+    });
+
+    it("refuses when the price can't be read, with the reason, and proposes nothing", async () => {
+      for (const price of [null, new Error("CoinGecko down")]) {
+        const result = await run(withPrice(price).deps);
+        expect(result.actions).toEqual([]);
+        expect(result.ruleProposals[0]).toMatchObject({ status: "unsupported", reason: expect.stringContaining("can't read SOL's current price") });
+      }
+    });
+  });
+
   it("but a chosen number the rule's words don't state is still refused: the admin must see every number", async () => {
     const { deps } = setup();
     const hidden = { outcome: "rule", text: "alert me when a coin drops a lot", mode: "all", terms: [{ type: "metric", signal: "coin_change", coin: "any", window: "24h", op: ">", threshold: -15 }] };

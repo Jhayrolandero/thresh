@@ -43,6 +43,7 @@ export const metricTermSchema = z
     if (spec.coin === "required" && !term.coin) ctx.addIssue({ code: "custom", path: ["coin"], message: `${term.signal} needs a coin (a ticker or "${ANY_COIN}")` });
     if (spec.coin === "none" && term.coin) ctx.addIssue({ code: "custom", path: ["coin"], message: `${term.signal} takes no coin` });
     if (spec.window === "required" && !term.window) ctx.addIssue({ code: "custom", path: ["window"], message: `${term.signal} needs a window` });
+    if (spec.priceLevel && term.coin?.toLowerCase() === ANY_COIN) ctx.addIssue({ code: "custom", path: ["coin"], message: `${term.signal} takes one coin, not "${ANY_COIN}"` });
     if (spec.window === "none" && term.window) ctx.addIssue({ code: "custom", path: ["window"], message: `${term.signal} takes no window` });
   });
 
@@ -127,6 +128,11 @@ export function parseCheck(input: unknown): { ok: true; check: Check } | { ok: f
 /** True when a check reads 7-day history (price history is only fetched then). */
 export function needsHistory(check: Check): boolean {
   return check.terms.some((t) => t.type === "metric" && t.window === "7d");
+}
+
+/** True when a check holds a price level: its rule fires once, then is switched off (see SignalSpec.priceLevel). */
+export function hasPriceLevel(check: Check): boolean {
+  return check.terms.some((t) => t.type === "metric" && SIGNALS[t.signal].priceLevel === true);
 }
 
 /** Builders for checks written in code (starter rules, tests). */

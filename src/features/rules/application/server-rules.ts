@@ -12,6 +12,7 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import { RuleRepository } from "../data/rule-repository";
+import { coinPricesOf } from "../domain/price-level";
 import { sameCheck } from "../domain/rule";
 import type { RuleSnapshot } from "../domain/snapshot";
 import { compileRule, type CompileResult } from "./compile-rule";
@@ -86,7 +87,7 @@ export async function suggestRules(target: Target, proposals: readonly CompileRe
         ownChecks,
         model: () => getModel("fast"),
         compile: (text, abortSignal) =>
-          compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), resolveToken, abortSignal }),
+          compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), prices: coinPricesOf(snapshot), resolveToken, abortSignal }),
       }),
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -119,7 +120,7 @@ export async function suggestNewRules(target: Target): Promise<OnboardRules> {
 /** Compiles a rule typed on the Rules tab, with the coins the treasury holds as context. */
 export async function compileRuleFor(target: Target, text: string): Promise<CompileResult> {
   const snapshot = await ruleSnapshotFrom(getCachedSources(target.address, target.network), { needsHistory: false });
-  return compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), resolveToken: createTokenResolver(createServerCoinGeckoClient()) });
+  return compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), prices: coinPricesOf(snapshot), resolveToken: createTokenResolver(createServerCoinGeckoClient()) });
 }
 
 export { repositories as ruleRepositories };
