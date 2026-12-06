@@ -74,6 +74,14 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
     expect(await drafts.latestSubmittedForRule(treasury.id, rule.id)).toMatchObject({ transactionIndex: 2, signature: "sig-2", status: "submitted" });
   });
 
+  it("markSubmitted turns an old pending row into the rule's latest submitted draft", async () => {
+    const { treasury, rule } = await seed();
+    const row = await insertRow(treasury.id, rule.id, 2, "pending", "sig-2");
+    await drafts.markSubmitted(row.id);
+    expect(await drafts.pendingForRule(treasury.id, rule.id)).toBeNull();
+    expect(await drafts.latestSubmittedForRule(treasury.id, rule.id)).toMatchObject({ id: row.id, status: "submitted", transactionIndex: 2 });
+  });
+
   it("rows with no rule are never blocked", async () => {
     const { treasury } = await seed();
     expect(await insertRow(treasury.id, null, 2, "pending")).toBeDefined();

@@ -136,19 +136,64 @@ describe("suggestVote and the rule's earlier votes", () => {
 });
 
 describe("settlePending: an old row from before Thresh stopped creating proposals", () => {
-  it("stays in flight while its send may still land, and blocks a new suggestion meanwhile", async () => {
-    const store = storeWith({ transactionIndex: 5, status: "pending", createdBy: null, signature: "old", createdAt: new Date(Date.parse("2026-12-04T14:07:00Z")) });
-    const { deps } = setup({ store });
-    expect(await suggestVote(deps, MAINNET, RULE, HOLDINGS)).toEqual({ status: "refused", reason: IN_FLIGHT_LINE });
+  const THRESH = "ThReShProposer1111111111111111111111111111111";
+  const legacy = (over: Partial<StoredDraft> = {}) => storeWith({ transactionIndex: 5, status: "pending", createdBy: null, signature: "old", createdAt: new Date(Date.parse("2026-12-04T14:07:00Z")), ...over });
+  const withThresh = (deps: DraftDeps, creator: string | null = THRESH): DraftDeps => ({ ...deps, legacyProposer: THRESH, reader: { ...deps.reader, transactionCreator: vi.fn(async () => creator) } });
+
+  it("stays in flight while its send may still land and nothing is on chain, and blocks a new suggestion meanwhile", async () => {
+    const store = legacy();
+    const { deps } = setup({ store, proposals: { 5: null } });
+    expect(await suggestVote(withThresh(deps), MAINNET, RULE, HOLDINGS)).toEqual({ status: "refused", reason: IN_FLIGHT_LINE });
     expect(store.rows[0].status).toBe("pending");
   });
 
-  it("is marked failed once its send has expired, and the rule is free for a suggestion", async () => {
+  it("whose proposal landed on chain (created by Thresh) is marked submitted even past the expiry, and no second vote is suggested", async () => {
     const created = Date.parse("2026-12-04T12:00:00Z");
-    const store = storeWith({ transactionIndex: 5, status: "pending", createdBy: null, signature: "old", createdAt: new Date(created) });
+    const store = legacy({ createdAt: new Date(created) });
     const { deps } = setup({ store });
-    expect(await settlePending({ ...deps, now: () => created + PENDING_EXPIRY_MS + 1 }, store.rows[0] as unknown as StoredDraft)).toBe("failed");
+    const late = { ...withThresh(deps), now: () => created + PENDING_EXPIRY_MS + 1 };
+    expect(await settlePending(late, store.rows[0] as unknown as StoredDraft)).toBe("landed");
+    expect(store.rows[0].status).toBe("submitted");
+    const outcome = await suggestVote(late, MAINNET, RULE, HOLDINGS);
+    expect(outcome).toMatchObject({ status: "already_open", draft: { transactionIndex: 5 } });
+    expect(store.rows.filter((r) => r.status === "suggested")).toHaveLength(0);
+  });
+
+  it("is marked submitted by the next suggestion too, before the expiry", async () => {
+    const store = legacy();
+    const { deps } = setup({ store });
+    expect((await suggestVote(withThresh(deps), MAINNET, RULE, HOLDINGS)).status).toBe("already_open");
+    expect(store.rows[0].status).toBe("submitted");
+  });
+
+  it("is marked failed once its send has expired and nothing landed, and the rule is free for a suggestion", async () => {
+    const created = Date.parse("2026-12-04T12:00:00Z");
+    const store = legacy({ createdAt: new Date(created) });
+    const { deps } = setup({ store, proposals: { 5: null } });
+    expect(await settlePending({ ...withThresh(deps), now: () => created + PENDING_EXPIRY_MS + 1 }, store.rows[0] as unknown as StoredDraft)).toBe("failed");
     expect(store.rows[0].status).toBe("failed");
     expect((await suggestVote(deps, MAINNET, RULE, HOLDINGS)).status).toBe("suggested");
+  });
+
+  it("is marked failed when the index went to another creator", async () => {
+    const store = legacy();
+    const { deps } = setup({ store });
+    expect(await settlePending(withThresh(deps, MEMBER), store.rows[0] as unknown as StoredDraft)).toBe("failed");
+    expect(store.rows[0].status).toBe("failed");
+  });
+
+  it("with no Thresh address known, a proposal at its index is not guessed at: stays pending", async () => {
+    const store = legacy();
+    const { deps } = setup({ store });
+    expect(await settlePending({ ...deps, legacyProposer: null }, store.rows[0] as unknown as StoredDraft)).toBe("in_flight");
+    expect(store.rows[0].status).toBe("pending");
+  });
+
+  it("a failed chain read throws and writes nothing", async () => {
+    const store = legacy();
+    const { deps, reader } = setup({ store });
+    vi.mocked(reader.readProposal).mockRejectedValueOnce(new Error("rpc down"));
+    await expect(settlePending({ ...deps, legacyProposer: THRESH, now: () => Date.parse("2026-12-05T00:00:00Z") }, store.rows[0] as unknown as StoredDraft)).rejects.toThrow("rpc down");
+    expect(store.rows[0].status).toBe("pending");
   });
 });

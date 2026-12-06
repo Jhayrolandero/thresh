@@ -49,6 +49,8 @@ export type DraftStore = {
   pendingForRule(treasuryId: string, ruleId: string): Promise<StoredDraft | null>;
   /** The newest draft for the rule known to be on chain. */
   latestSubmittedForRule(treasuryId: string, ruleId: string): Promise<StoredDraft | null>;
+  /** An old Thresh draft found on chain: submitted, so the rule stays covered by it. */
+  markSubmitted(id: string): Promise<void>;
   /** An old Thresh draft that never landed: the rule is free again. */
   markFailed(id: string): Promise<void>;
   /** A member's create that never landed: the row is the rule's open suggestion again (see SettleCreate). */
@@ -198,6 +200,10 @@ export class SquadDraftRepository implements DraftStore, SuggestionStore {
     return rows.length > 0 ? "applied" : "superseded";
   }
 
+  async markSubmitted(id: string): Promise<void> {
+    await this.db.update(squadDrafts).set({ status: "submitted", prepared: null }).where(eq(squadDrafts.id, id));
+  }
+
   async markFailed(id: string): Promise<void> {
     await this.db.update(squadDrafts).set({ status: "failed" }).where(eq(squadDrafts.id, id));
   }
@@ -262,6 +268,9 @@ export function memoryDraftStore(): DraftStore & SuggestionStore & { rows: Draft
     },
     async markCreateSubmitted(id, signature) {
       return settleCreate(id, signature, { status: "submitted", prepared: null });
+    },
+    async markSubmitted(id) {
+      set(id, { status: "submitted", prepared: null });
     },
     async markFailed(id) {
       set(id, { status: "failed" });

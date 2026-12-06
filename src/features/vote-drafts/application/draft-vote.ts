@@ -26,7 +26,12 @@ export type DraftDeps = {
   /** Simulates a vote's vault message as members would execute it, with a given fee payer (a funded member of the Squad, never Thresh). */
   simulateVaultAs?: (plan: DraftPlan, feePayer: string) => Promise<Simulation>;
   now?: () => number;
+  /** Thresh's own address on this network (it signs nothing any more): only to recognise old drafts it created before this change. Null when none is configured. */
+  legacyProposer?: string | null;
 };
+
+/** What settling a pending row needs: chain, storage, the clock, and Thresh's old proposer address (identity only, to recognise its own old drafts). */
+export type SettleDeps = Pick<DraftDeps, "reader" | "store" | "now" | "legacyProposer">;
 
 export type Availability = { available: true; threshold: number; voters: number; transactionIndex: number } | { available: false; reason: string };
 
@@ -134,12 +139,26 @@ export type PendingOutcome = "landed" | "failed" | "in_flight" | "superseded";
 /**
  * A pending row's outcome, from chain: "landed" when a member's create is on chain (marked submitted); "failed" when
  * it never landed and can't any more; otherwise still "in_flight". A member's create is settled by its own signature
- * (settleMemberCreate). A row with no member is an old draft from before Thresh stopped creating proposals: it can only
- * expire (marked failed). A chain read that fails throws: no second attempt on a guess. "superseded": a member's attempt
- * that was settled, or replaced by a later attempt, meanwhile (nothing written).
+ * (settleMemberCreate). A row with no member is an old draft Thresh's wallet created before this change; it is settled
+ * from chain too: the proposal at its index, created by Thresh's address, means it landed (marked submitted, so the
+ * rule stays covered and no duplicate is suggested); the index taken by someone else, or nothing landed and the send
+ * has expired, marks it failed. With no Thresh address known a proposal at the index can't be attributed: it stays
+ * in flight rather than be guessed. A chain read that fails throws: nothing is written on a guess. "superseded": a
+ * member's attempt that was settled, or replaced by a later attempt, meanwhile (nothing written).
  */
-export async function settlePending(deps: Pick<DraftDeps, "reader" | "store" | "now">, pending: StoredDraft): Promise<PendingOutcome> {
+export async function settlePending(deps: SettleDeps, pending: StoredDraft): Promise<PendingOutcome> {
   if (pending.createdBy) return settleMemberCreate(deps, pending);
+  const proposal = await deps.reader.readProposal(pending.multisig, pending.transactionIndex);
+  if (proposal) {
+    const proposer = deps.legacyProposer ?? null;
+    if (proposer === null) return "in_flight";
+    if ((await deps.reader.transactionCreator(pending.multisig, pending.transactionIndex)) === proposer) {
+      await deps.store.markSubmitted(pending.id);
+      return "landed";
+    }
+    await deps.store.markFailed(pending.id);
+    return "failed";
+  }
   const now = deps.now ?? Date.now;
   if (now() - pending.createdAt.getTime() > PENDING_EXPIRY_MS) {
     await deps.store.markFailed(pending.id);
@@ -155,7 +174,7 @@ export async function settlePending(deps: Pick<DraftDeps, "reader" | "store" | "
  * longer land (signed over the prepared build's blockhash, so timed from that build's expiry), makes the row the
  * rule's suggestion again.
  */
-async function settleMemberCreate(deps: Pick<DraftDeps, "reader" | "store" | "now">, pending: StoredDraft): Promise<PendingOutcome> {
+async function settleMemberCreate(deps: SettleDeps, pending: StoredDraft): Promise<PendingOutcome> {
   const signature = pending.signature;
   // A row claimed without a signature can't be settled by one; claims always carry it (CreateClaim).
   if (!signature) return "in_flight";
@@ -173,7 +192,7 @@ async function settleMemberCreate(deps: Pick<DraftDeps, "reader" | "store" | "no
  * Whether the rule's pending row (if any) still blocks another vote once settled from chain. A superseded settle means
  * the row moved on meanwhile: it blocks only if it is pending again (a later attempt, in flight).
  */
-async function pendingBlocks(deps: Pick<DraftDeps, "reader" | "store" | "now">, treasuryId: string, ruleId: string): Promise<boolean> {
+async function pendingBlocks(deps: SettleDeps, treasuryId: string, ruleId: string): Promise<boolean> {
   const pending = await deps.store.pendingForRule(treasuryId, ruleId);
   if (!pending) return false;
   const outcome = await settlePending(deps, pending);

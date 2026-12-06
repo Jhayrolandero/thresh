@@ -15,6 +15,7 @@ import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasur
 
 import { createJupiterClient } from "../data/jupiter-client";
 import { SquadDraftRepository } from "../data/squad-draft-repository";
+import { readProposerAddress } from "../data/draft-env";
 import { createSquadsReader, simulateVaultMessage } from "../data/squads-chain";
 import { isOpen, type ChatRule, type DraftOutcome, type VoteDraft } from "../domain/vote-draft";
 import { MAINNET_ONLY_LINE, toVoteSuggestion, type VoteSuggestion } from "../domain/vote-suggestion";
@@ -29,13 +30,16 @@ const readFailedLine = (network: SolanaNetwork) => `Couldn't read the Squads on 
 
 /**
  * Real clients for one network: its RPC from env, Jupiter on mainnet, the database. Built per call. No proposer key
- * is read: Thresh creates nothing on chain, a member creates every proposal with their own wallet.
+ * is read: Thresh creates nothing on chain, a member creates every proposal with their own wallet. Thresh's address
+ * (derived, identity only) is passed to settle old drafts its wallet created.
  */
 function serverDeps(network: SolanaNetwork): DraftDeps & { store: SquadDraftRepository } {
   const connection = new Connection(readSolanaRpcUrl(network), "confirmed");
   return {
     reader: createSquadsReader(connection),
     store: new SquadDraftRepository(createServerDb()),
+    // Thresh's address, only to recognise drafts its wallet created before it stopped creating proposals.
+    legacyProposer: readProposerAddress(network),
     jupiter: network === "mainnet" ? createJupiterClient({ fetch }) : null,
     // A suggestion's simulation: a funded member of the Squad stands in as fee payer (never a Thresh key).
     simulateVaultAs: (plan, feePayer) => simulateVaultMessage(connection, plan, new PublicKey(feePayer)),
