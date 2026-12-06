@@ -174,7 +174,7 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       await handleCallback(tap(buttons.save));
       await settle();
       expect(draftVote).toHaveBeenCalledWith({ address: WALLET, network: "devnet" }, "11111111-1111-4111-8111-111111111111");
-      expect(api.edits[0].text).toBe(kept(VOTE, `Saved by @maya\nVote drafted (proposal 7, 0 of 2 votes): ${DRAFT.explorerUrl}`));
+      expect(api.edits[0].text).toBe(kept(VOTE, `Saved by @maya\nVote drafted (proposal 7, 0 of 2 votes)\n${DRAFT.explorerUrl}`));
       // A devnet vote: the Vote link button only (app.squads.so has no devnet view).
       expect(api.edits[0].buttons).toEqual([{ text: "Vote", url: `https://thresh.example/t/${WALLET}/votes/${DRAFT_ID}?network=devnet` }]);
     });
