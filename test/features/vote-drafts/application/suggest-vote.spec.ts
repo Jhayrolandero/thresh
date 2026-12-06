@@ -120,6 +120,16 @@ describe("draftVote suggests instead of refusing where Thresh can't create the v
     expect(store.rows.every((r) => r.status !== "suggested")).toBe(true);
   });
 
+  it("an open suggestion counts as the rule's open vote even once Thresh could draft (its key topped up): nothing is sent", async () => {
+    const low = setup({ proposerLamports: SOL / 200 });
+    const first = await draftVote(low.deps, MAINNET, RULE, HOLDINGS);
+    vi.mocked(low.deps.reader.lamports).mockImplementation(async () => SOL);
+    const again = await draftVote(low.deps, MAINNET, RULE, HOLDINGS);
+    expect(again.status).toBe("already_open");
+    expect("suggestion" in again && first.status === "suggested" && again.suggestion.suggestionId === first.suggestion.suggestionId).toBe(true);
+    expect(low.sender.send).not.toHaveBeenCalled();
+  });
+
   it("a key that can vote or execute stays a refusal", async () => {
     const { deps, store } = setup({ thresh: 7 });
     expect((await draftVote(deps, MAINNET, RULE, HOLDINGS)).status).toBe("refused");

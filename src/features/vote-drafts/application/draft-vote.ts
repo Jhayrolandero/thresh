@@ -161,6 +161,10 @@ export async function draftVote(deps: DraftDeps, treasury: DraftTreasury, rule: 
         return { status: "already_open", draft: fromStored(previous, { threshold: availability.threshold, proposal, network: treasury.network, vault: treasury.address, memo }) };
       }
     }
+    // A suggestion made while Thresh couldn't create votes (e.g. before its key was topped up) is still creatable by a
+    // member: it counts as the rule's open vote, so two swaps for one rule can't both be made (Level 1).
+    const suggested = await deps.store.openSuggestionForRule(treasury.id, rule.ruleId);
+    if (suggested) return { status: "already_open", suggestion: toVoteSuggestion(suggested, treasury) };
   }
 
   const transactionIndex = availability.transactionIndex + 1;

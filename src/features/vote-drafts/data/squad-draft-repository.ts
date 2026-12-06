@@ -119,7 +119,8 @@ export class SquadDraftRepository implements DraftStore, SuggestionStore {
   /** One suggestion by id (open or closed), with its treasury; null when there is none or it was created since. */
   async getSuggestion(id: string): Promise<SuggestionWithTreasury | null> {
     const row = await this.withTreasury(id);
-    if (!row || (row.draft.status !== "suggested" && row.draft.status !== "closed")) return null;
+    // A suggestion whose rule was deleted (rule_id set null) is no longer one.
+    if (!row || (row.draft.status !== "suggested" && row.draft.status !== "closed") || row.draft.ruleId === null || row.draft.suggestion === null) return null;
     return { suggestion: asSuggestion(row.draft), treasury: row.treasury };
   }
 
@@ -133,12 +134,12 @@ export class SquadDraftRepository implements DraftStore, SuggestionStore {
     return rows.map(asDraft);
   }
 
-  /** A treasury's open suggestions, newest first. */
+  /** A treasury's open suggestions, newest first (one whose rule was deleted is left out). */
   async openSuggestions(treasuryId: string): Promise<StoredSuggestion[]> {
     const rows = await this.db
       .select()
       .from(squadDrafts)
-      .where(and(eq(squadDrafts.treasuryId, treasuryId), eq(squadDrafts.status, "suggested")))
+      .where(and(eq(squadDrafts.treasuryId, treasuryId), eq(squadDrafts.status, "suggested"), isNotNull(squadDrafts.ruleId)))
       .orderBy(desc(squadDrafts.createdAt));
     return rows.map(asSuggestion);
   }
@@ -244,7 +245,7 @@ export function memoryDraftStore(): DraftStore & SuggestionStore & { rows: Draft
       return open.length;
     },
     async getSuggestion(id) {
-      const row = rows.find((r) => r.id === id && (r.status === "suggested" || r.status === "closed"));
+      const row = rows.find((r) => r.id === id && (r.status === "suggested" || r.status === "closed") && r.ruleId !== null && r.suggestion !== null);
       return row ? { suggestion: asSuggestion({ ...row }), treasury: treasuryOf(row.treasuryId) } : null;
     },
     async savePrepared(id, prepared) {

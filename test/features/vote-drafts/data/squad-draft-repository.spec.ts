@@ -154,6 +154,17 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
     expect(await drafts.openSuggestionForRule(treasury.id, rule.id)).toMatchObject({ id: row!.id, transactionIndex: null, proposalPda: null, createdBy: null, signature: null });
   });
 
+  it("a suggestion whose rule is deleted drops out (rule_id becomes null); the treasury's other suggestions still list", async () => {
+    const { treasury, rule } = await seed();
+    const [other] = await ruleRepo.add(treasury.id, [{ text: "Keep USDC over 10%", check: allOf(metric({ signal: "coin_share", coin: "SOL", op: "<", threshold: 50 })), addedBy: "you" }]);
+    const gone = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
+    const kept = await drafts.suggest({ treasuryId: treasury.id, ruleId: other.id, multisig: MULTISIG, suggestion: details });
+    await ruleRepo.remove(treasury.id, rule.id);
+    expect((await drafts.openSuggestions(treasury.id)).map((s) => s.id)).toEqual([kept!.id]);
+    expect(await drafts.getSuggestion(gone!.id)).toBeNull();
+    expect(await drafts.getSuggestion(kept!.id)).not.toBeNull();
+  });
+
   it("a claim is refused while Thresh's own draft for the rule is pending (one in flight per rule)", async () => {
     const { treasury, rule } = await seed();
     const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
