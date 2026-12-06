@@ -305,7 +305,7 @@ describe("a group's treasury", () => {
 
     expect(promptText(model, 1)).toContain('"id":"r-1"');
     // The second call offers the vote and change tools; the third answers.
-    expect(toolNames(model, 1)).toEqual(["change_rule", "choose_rule", "draft_vote"]);
+    expect(toolNames(model, 1)).toEqual(["change_rule", "choose_rule", "draft_vote", "no_change"]);
     expect(run.actions).toEqual([{ kind: "draft_vote", ruleId: "r-1", ruleText: "Keep SOL under 40%", network: "mainnet" }]);
     expect(run.changeRequested).toBe(true);
     expect(run.reply ?? run.result?.summary).toContain("proposed a vote");

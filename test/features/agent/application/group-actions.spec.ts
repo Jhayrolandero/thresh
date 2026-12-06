@@ -8,7 +8,7 @@ import { createSolanaRpc } from "@/features/treasury/data/solana/solana-rpc";
 import type { ChatRule } from "@/features/vote-drafts/domain/vote-draft";
 
 import { fakeRpc } from "../../treasury/data/solana/fake-rpc";
-import { scriptedModel } from "./scripted-model";
+import { failingModel, scriptedModel } from "./scripted-model";
 
 const VAULT = "GAdn7TZhszf5KTfwNRx3A2nP6KCRFEWucZubgdEqbJA2";
 const SCOPE = { address: VAULT, network: "mainnet" as const };
@@ -38,6 +38,8 @@ function setup(rules: ChatRule[] = [BROKEN, OK, OTHER_NETWORK]) {
   return { deps, draft, rename, listRules };
 }
 
+/** The server's wiring: rule_status is there, so list_rules is the change flow's tool. */
+const withStatus = (deps: OnboardingDeps, rules: ChatRule[]): OnboardingDeps => ({ ...deps, rules: async () => rules });
 const STABLE = { outcome: "rule", text: "keep at least 30% in stablecoins", mode: "all", terms: [{ type: "metric", signal: "stable_share", op: ">=", threshold: 30 }] };
 const ask = (text: string, deps: OnboardingDeps, model: ReturnType<typeof scriptedModel>, history?: { role: "user" | "assistant"; text: string }[]) =>
   runOnboarding({ text, deps, model: () => model, treasury: SCOPE, propose: true, history });
@@ -190,7 +192,7 @@ describe("a group chat that may propose changes", () => {
       ],
       "I've asked for it to be paused. An admin can tap Save.",
     ]);
-    const run = await ask("pause the SOL rule", deps, model);
+    const run = await ask("pause the SOL rule", withStatus(deps, [BROKEN, OK, OTHER_NETWORK]), model);
 
     expect(run.actions).toEqual([{ kind: "set_rule_enabled", ruleId: BROKEN.id, ruleText: BROKEN.text, enabled: false }]);
     const second = JSON.stringify(model.doStreamCalls[2].prompt);
@@ -356,8 +358,8 @@ describe("a group chat that may propose changes", () => {
       expect(prompt).not.toContain("ask which and call nothing");
       expect(prompt).not.toContain("they did not say which, ask which");
       // The second round (after list_rules) is allowed in a group that may propose, and only there.
-      expect(prompt).toContain("one more round for draft_vote, change_rule or choose_rule");
-      expect(groupInstructions(SCOPE, { rules: true })).not.toContain("one more round");
+      expect(prompt).toContain("you must make one more call: after list_rules, draft_vote, change_rule or choose_rule");
+      expect(groupInstructions(SCOPE, { rules: true })).not.toContain("one more call");
     });
   });
 
@@ -389,6 +391,115 @@ describe("a group chat that may propose changes", () => {
       const model = scriptedModel([[{ tool: "list_rules", input: { address: VAULT } }], [{ tool: "draft_vote", input: { ruleId: "id-from-an-earlier-message" } }], "I can't."]);
       const run = await ask("single coin", deps, model);
       expect(run.actions).toEqual([]);
+    });
+  });
+
+
+  describe("the decision after the rules are read (live bug, 2026-12-06: prose instead of the buttons)", () => {
+    /** What the chat's memory held on the preview: the model's own earlier "can't" and "tried" replies. */
+    const POISONED_HISTORY = [
+  { role: "user" as const, text: "draft proposal for broken rules" },
+  { role: "assistant" as const, text: "Two rules are broken, so tell me which one you want the vote for. Say \"stablecoins\" or \"single coin\", or both and I'll draft one vote each." },
+  { role: "user" as const, text: "single coin" },
+  { role: "assistant" as const, text: "I can't open a vote from here right now, so nothing was drafted." },
+  { role: "user" as const, text: "draft proposal for broken rules" },
+  { role: "assistant" as const, text: "Two rules are broken. I tried to record a vote proposal for them but nothing was drafted from here, so there's nothing for an admin to save." },
+];
+
+    it("with earlier refusals in the history, the second step must call a tool: toolChoice is required, with the proposal tools and the way out", async () => {
+      const { deps } = setup([BROKEN, BROKEN_TWO, OK]);
+      const model = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [{ tool: "choose_rule", input: { action: "vote", ruleIds: [BROKEN.id, BROKEN_TWO.id] } }],
+        "Both are on the table.",
+      ]);
+      const run = await ask("draft proposal for broken rules", withStatus(deps, [BROKEN, BROKEN_TWO, OK]), model, POISONED_HISTORY);
+
+      expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain("I tried to record a vote proposal");
+      expect(model.doStreamCalls[1].toolChoice).toEqual({ type: "required" });
+      // After list_rules (the change flow's tool) there is no way out: the ask ends in a proposal or the buttons.
+      expect(model.doStreamCalls[1].tools?.map((t) => t.name).sort()).toEqual(["change_rule", "choose_rule", "draft_vote"]);
+      expect(model.doStreamCalls[2].toolChoice).toEqual({ type: "none" });
+      expect(run.ruleChoice).toMatchObject({ action: "vote", rules: [{ id: BROKEN.id }, { id: BROKEN_TWO.id }] });
+      expect(run.changeRequested).toBe(true);
+    });
+
+    it("the same after rule_status", async () => {
+      const rules = [BROKEN, BROKEN_TWO, OK];
+      const model = scriptedModel([
+        [{ tool: "rule_status", input: { address: VAULT } }],
+        [{ tool: "choose_rule", input: { action: "vote", ruleIds: [BROKEN.id, BROKEN_TWO.id] } }],
+        "Both are on the table.",
+      ]);
+      const run = await ask("draft proposal for broken rules", { ...setup(rules).deps, rules: async () => rules }, model, POISONED_HISTORY);
+      expect(model.doStreamCalls[1].toolChoice).toEqual({ type: "required" });
+      // After rule_status (the read-only tool) a member who only asked a question has a way out.
+      expect(model.doStreamCalls[1].tools?.map((t) => t.name).sort()).toEqual(["change_rule", "choose_rule", "draft_vote", "no_change"]);
+      expect(run.ruleChoice).toBeDefined();
+    });
+
+    it("a member who only asked a question gets the way out after rule_status: no_change records nothing and the answer is in words", async () => {
+      const { deps } = setup([BROKEN, BROKEN_TWO, OK]);
+      const rules = [BROKEN, BROKEN_TWO, OK];
+      const model = scriptedModel([[{ tool: "rule_status", input: { address: VAULT } }], [{ tool: "no_change", input: {} }], "Two rules are broken."]);
+      const run = await ask("which of our rules are broken?", { ...deps, rules: async () => rules }, model);
+      expect(run.actions).toEqual([]);
+      expect(run.ruleChoice).toBeUndefined();
+      expect(run.changeRequested).toBe(false);
+      expect(run.trace).toContainEqual({ step: 1, tool: "no_change", status: "ok", detail: "no_change" });
+    });
+
+    it("when rule_status is not wired, list_rules is the only way to read the rules, so the way out stays", async () => {
+      const { deps } = setup([BROKEN, BROKEN_TWO, OK]);
+      const model = scriptedModel([[{ tool: "list_rules", input: { address: VAULT } }], [{ tool: "no_change", input: {} }], "Two rules are broken."]);
+      await ask("which of our rules are broken?", deps, model);
+      expect(model.doStreamCalls[1].tools?.map((t) => t.name)).toContain("no_change");
+    });
+
+    it("a web chat (a group that cannot propose) is not forced: its second step stays free", async () => {
+      const { deps } = setup();
+      const model = scriptedModel([[{ tool: "list_rules", input: { address: VAULT } }], "They hold."]);
+      await runOnboarding({ text: "what are our rules?", deps, model: () => model, treasury: SCOPE });
+      expect(model.doStreamCalls[1].toolChoice).not.toEqual({ type: "required" });
+    });
+
+    it("the group prompt tells the model to ignore its own earlier \"can't\" and \"tried\" replies, and about the way out", () => {
+      const prompt = groupInstructions(SCOPE, { propose: true, rules: true });
+      expect(prompt).toContain("ignore it and never copy it");
+      expect(prompt).toContain("say a tool refused only when one returned a refusal");
+      expect(prompt).toContain("no_change when they only asked a question");
+      expect(prompt).toContain("use rule_status for questions about the rules and list_rules only to change a rule or draft a vote");
+    });
+  });
+
+  describe("the tool trace kept for diagnosing a run (no inputs but rule ids, no provider text)", () => {
+    it("records the tools open at each step and what every call did, a refusal in the tool's own words", async () => {
+      const { deps } = setup([BROKEN, BROKEN_TWO, OK]);
+      const model = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [{ tool: "choose_rule", input: { action: "vote", ruleIds: [BROKEN.id, "made-up"] } }],
+        "I can't.",
+      ]);
+      const run = await ask("draft a vote", withStatus(deps, [BROKEN, BROKEN_TWO, OK]), model);
+      expect(run.trace).toEqual([
+        { step: 0, offered: expect.arrayContaining(["list_rules"]) },
+        { step: 0, tool: "list_rules", status: "ok" },
+        { step: 1, offered: ["draft_vote", "change_rule", "choose_rule"] },
+        { step: 1, tool: "choose_rule", status: "refused", detail: "Only rule ids list_rules or rule_status returned in this turn can be offered.", args: JSON.stringify({ action: "vote", ruleIds: [BROKEN.id, "made-up"] }) },
+        { step: 2, offered: [] },
+      ]);
+    });
+
+    it("a call that does not parse is traced as invalid, with its arguments; the model's failure by its error name only", async () => {
+      const { deps } = setup([BROKEN, BROKEN_TWO, OK]);
+      const model = scriptedModel([[{ tool: "list_rules", input: { address: VAULT } }], [{ tool: "choose_rule", input: { action: "vote", ruleIds: [] } }], "Nothing."]);
+      const run = await ask("draft a vote", deps, model);
+      const failed = run.trace?.find((e) => "tool" in e && e.tool === "choose_rule");
+      expect(failed).toMatchObject({ status: expect.stringMatching(/^(invalid|error)$/), args: JSON.stringify({ action: "vote", ruleIds: [] }) });
+
+      const offline = await ask("draft a vote", deps, failingModel());
+      expect(offline.trace?.at(-1)).toEqual({ step: -1, tool: "model", status: "error", detail: "Error" });
+      expect(JSON.stringify(offline.trace)).not.toContain("secret-proxy");
     });
   });
 

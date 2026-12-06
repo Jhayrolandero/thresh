@@ -5,6 +5,7 @@ import type { OnboardStep } from "@/features/agent/domain/onboarding";
 import { CHAT_EMPTY_LINE } from "@/features/agent/domain/onboarding-copy";
 import { usedCoinGecko } from "@/features/agent/domain/onboarding";
 import type { ProposedAction, RuleChoice } from "@/features/agent/domain/proposed-action";
+import type { ToolTraceEntry } from "@/features/agent/domain/tool-trace";
 import { compiledOrRejected } from "@/features/rules/application/compile-rule";
 import { hasPriceLevel, needsHistory } from "@/features/rules/domain/check";
 import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
@@ -49,6 +50,11 @@ export type GroupAnswer = {
    * With it, `text` is not sent either: the buttons are the answer.
    */
   ruleChoice?: RuleChoice;
+  /**
+   * The tools offered at each model step and what each call did (names, statuses, refusal text): kept in the
+   * workflow step's output so a failed answer can be diagnosed afterwards. Never shown to the group.
+   */
+  trace?: ToolTraceEntry[];
   /** The treasury this answer is about (one of the question's). Absent: the question's only treasury. */
   treasuryId?: string;
 };
@@ -133,12 +139,12 @@ export function createAskThresh(deps: {
     const proposed = run.actions ?? [];
     const ruleChoice = run.ruleChoice;
     const changeRequested = run.changeRequested === true || proposed.length > 0 || ruleChoice !== undefined;
-    const choice = ruleChoice ? { ruleChoice } : {};
+    const choice = { ...(ruleChoice ? { ruleChoice } : {}), ...(run.trace && run.trace.length > 0 ? { trace: run.trace } : {}) };
     if (proposed.length === 0) return { text: credit ? withCoinGeckoAttribution(answer) : answer, actions: [], notes: [], changeRequested, treasuryId, ...choice };
     const { actions, notes } = await heldOnly(proposed, treasury, deps);
     const unused = run.ruleProposals.flatMap((p) => (p.status === "compiled" ? [] : [notAdded(p.text, p.reason)]));
     // Every proposal was dropped: say why, in the checker's words (next to the buttons, when there are some).
-    if (actions.length === 0) return ruleChoice ? { text: answer, actions: [], notes: [...unused, ...notes], changeRequested, treasuryId, ...choice } : { text: [...unused, ...notes].join("\n") || answer, actions: [], notes: [], changeRequested, treasuryId };
+    if (actions.length === 0) return ruleChoice ? { text: answer, actions: [], notes: [...unused, ...notes], changeRequested, treasuryId, ...choice } : { text: [...unused, ...notes].join("\n") || answer, actions: [], notes: [], changeRequested, treasuryId, ...choice };
     return { text: answer, actions, notes: [...unused, ...notes], changeRequested, treasuryId, ...choice };
   };
 }

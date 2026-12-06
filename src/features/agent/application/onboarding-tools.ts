@@ -249,7 +249,7 @@ function voteTools(session: OnboardingSession) {
   return {
     list_rules: tool({
       description:
-        "The rules of the watched treasury at an address the user wrote (its vault or its Squads multisig), each with id, status now (broken, close, ok, unknown, off) and its reading. Call it when the user asks about their rules or asks you to draft a vote (a fix) for a broken rule.",
+        "The rules of the watched treasury at an address the user wrote (its vault or its Squads multisig), each with id, status now (broken, close, ok, unknown, off) and its reading. Call it when the user asks about their rules or asks you to draft a vote (a fix) for a broken rule." + (session.proposing && session.canRuleStatus ? " In a group chat that may propose, call it only to change a rule or draft a vote; for a question about whether the rules hold, use rule_status." : ""),
       inputSchema: z.object({ address: addressInput }),
       execute: ({ address }) => safely(() => session.listRules(address)),
     }),
@@ -275,6 +275,13 @@ function changeRuleTools(session: OnboardingSession) {
         change: z.enum(RULE_CHANGES).describe('"pause" turns a rule off, "resume" turns it back on, "delete" removes it.'),
       }),
       execute: ({ ruleId, change }) => safely(() => session.changeRule(ruleId, change)),
+    }),
+
+    no_change: tool({
+      description:
+        "Call it, once, after rule_status (it is not offered after list_rules), when the member did not ask for a vote or a change to a rule (they only asked a question about the rules): it records nothing, and you then answer in words from what you read. A question such as \"are our rules ok?\" or \"which rules are broken?\" asks for no change, even when earlier messages in the chat asked for a vote: call no_change. Never call it when they asked for a vote, a pause, a resume or a delete, or when they answered your question about which rule.",
+      inputSchema: z.object({}),
+      execute: () => ({ status: "no_change", note: "Nothing is recorded. Answer the question in words, using only what the rules tool returned this turn." }),
     }),
 
     choose_rule: tool({

@@ -6,6 +6,7 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 import type { ChatTurn } from "../domain/chat-history";
 import type { ProposedAction, RuleChoice } from "../domain/proposed-action";
+import { traceFailure, traceResult, type ToolTraceEntry } from "../domain/tool-trace";
 import { ACTION_TOOLS, QUESTION_TOOLS, type OnboardOutcome, type OnboardStep } from "../domain/onboarding";
 import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, PINNED_KINDS, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
 import { asksForOwnSquads, squadsReply, type SquadsOutcome } from "../domain/member-squads";
@@ -88,6 +89,8 @@ export type OnboardingRun = OnboardOutcome & {
   actions?: ProposedAction[];
   /** More than one rule fits what a member asked for (choose_rule): the group is shown a button per rule. */
   ruleChoice?: RuleChoice;
+  /** The tools offered at each model step and what each call did (see ToolTraceEntry); empty when the model never ran. */
+  trace?: ToolTraceEntry[];
   /** A group chat's member asked for a change (a change tool was called), even if no proposal came of it: the caller still checks they are an admin. */
   changeRequested?: boolean;
   /** Model calls (LLM round trips) when the model answered; the eval keeps this at 3 or fewer. */
@@ -132,11 +135,14 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     let modelLine: string | null = null;
     let modelCalls: number | undefined;
     let offline = false;
+    // Filled as the model runs, so a run that fails or times out keeps what it did.
+    const trace: ToolTraceEntry[] = [];
     try {
-      ({ line: modelLine, calls: modelCalls } = await askModel(input, session, run.signal));
-    } catch {
+      ({ line: modelLine, calls: modelCalls } = await askModel(input, session, run.signal, trace));
+    } catch (error) {
       // Provider down, misconfigured, timed out or aborted: the checks take over.
-        offline = true;
+      offline = true;
+      trace.push(traceFailure(-1, "model", undefined, error, false));
     }
 
     const checksMs = Math.min(input.checksTimeoutMs ?? ONBOARDING_CHECKS_TIMEOUT_MS, totalMs - (Date.now() - startedAt));
@@ -161,21 +167,21 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     const ruleChoice = session.ruleChoice();
     if (squads) {
       // The answer is decided by what the search found, never by the model's wording.
-      return { result: null, agent, reply: squadsReply(squads), squads, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}) };
+      return { result: null, agent, reply: squadsReply(squads), squads, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}), trace };
     }
     if (session.candidates.length === 0 && steps.every((step) => QUESTION_TOOLS.has(step.tool) || ACTION_TOOLS.has(step.tool))) {
       // A plain question: no tool ran, or only market, rule and vote reads that say nothing about what an address is: there is no kind, only the answer.
-      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}) };
+      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}), trace };
     }
     const classification = session.classify();
-    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}) };
+    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}), trace };
 
     // If the checks had to add evidence, the model answered without it: its line is not trusted.
     // Kinds with a decided sentence (nothing here, Thresh's own wallet) never use the model's wording.
     const checksAddedEvidence = steps.some((step) => step.by === "checks");
     const summary = (!offline && !checksAddedEvidence && !PINNED_KINDS.has(classification.kind) && modelLine) || summarizeResult(classification);
     const vaultLink = classification.kind === "wallet" && classification.address ? session.vaultLinkOf(classification.address) : null;
-    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}), ...(vaultLink ? { vaultLink } : {}) };
+    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}), trace, ...(vaultLink ? { vaultLink } : {}) };
   } finally {
     clearTimeout(totalTimer);
     unlink();
@@ -211,6 +217,8 @@ const DRAFT_VOTE_TOOL = "draft_vote";
 const CHANGE_RULE_TOOL = "change_rule";
 /** A group chat's choice of rules as buttons, when more than one fits. */
 const CHOOSE_RULE_TOOL = "choose_rule";
+/** The way out of the forced decision after the rules were read: the member only asked a question. */
+const NO_CHANGE_TOOL = "no_change";
 /** The logged-in wallet's Squads: the page shows the result, so the model stops after calling it. */
 const FIND_SQUADS_TOOL = "find_my_squads";
 /** Payments of the treasury at the address in scope, and whether its rules hold: both read-only. */
@@ -225,6 +233,8 @@ const SCOPED_READS: readonly (readonly [ToolName, (s: OnboardingSession) => bool
   ["suggest_rules", (s) => s.canSuggestRules],
 ];
 type ToolName = keyof ReturnType<typeof createOnboardingTools>;
+/** What prepareStep may return here: which tool the model must call, and which tools are open. */
+type StepPlan = { toolChoice?: { type: "tool"; toolName: ToolName } | "required" | "none"; activeTools?: readonly ToolName[] };
 /**
  * The answer turn: no tool may be called. toolChoice "none" alone is not enough: some models (DeepSeek through
  * OpenRouter) call a tool anyway, which the SDK rejects (AI_ToolChoiceViolationError) and the run ends as "offline".
@@ -238,6 +248,7 @@ async function askModel(
   input: RunOnboardingInput,
   session: OnboardingSession,
   signal: AbortSignal,
+  trace: ToolTraceEntry[],
 ): Promise<{ line: string | null; calls: number }> {
   // An address in the latest message: find, check, then answer. Otherwise the
   // model answers at once; it gets tools only if the user wrote an address earlier.
@@ -266,39 +277,52 @@ async function askModel(
     tools,
     stopWhen: [isStepCount(input.maxSteps ?? ONBOARDING_MAX_STEPS), hasToolCall(FIND_SQUADS_TOOL)],
     prepareStep: ({ stepNumber }) => {
-      if (forced > 0) {
-        // Turn 1 finds the candidates; turn 2 must check one (all three tools at once); turn 3 answers.
-        if (stepNumber === 0) return { toolChoice: { type: "tool", toolName: "extract_candidates" } };
-        if (stepNumber === 1) return { toolChoice: "required", activeTools: [...CHECK_TOOLS, RULE_TOOL, ...renameTools] };
-        // The answer turn (and a next candidate's checks) keeps what it had; the market reads are for questions, not for this flow.
-        return treasuryReads.length > 0 && tools ? { activeTools: (Object.keys(tools) as ToolName[]).filter((name) => !treasuryReads.includes(name)) } : undefined;
-      }
-      // No address: find_my_squads, the market tools and (for /rule) compile_rule at first. After that the
-      // market reads stop (one round, then the answer), but compile_rule stays open as it did in the side chat,
-      // and find_my_squads too when no market tools are wired.
-      if (!session.hasAddresses) {
-        if (stepNumber === 0) return { activeTools: [...squadsTools, ...marketTools, ...compileTools] };
-        const later = [...(marketTools.length === 0 ? squadsTools : []), ...compileTools];
-        return later.length > 0 ? { activeTools: later } : ANSWER_ONLY;
-      }
-      // A follow-up about an address from earlier: one optional round of checks (or its rules), then the
-      // answer; after list_rules, one optional draft_vote before the answer.
-      // A proposing group chat may also compile a rule in its first call, and act on a listed rule in its second.
-      if (stepNumber === 0) return { activeTools: [...CHECK_TOOLS, ...listTools, ...renameTools, ...compileTools, ...squadsTools, ...treasuryReads] };
-      if (stepNumber === 1 && session.hasListedRules()) return { activeTools: [DRAFT_VOTE_TOOL, ...changeTools] };
-      return ANSWER_ONLY;
+      const plan = planStep(stepNumber);
+      const open = plan?.activeTools;
+      trace.push({ step: stepNumber, offered: open ? [...open] : "all" });
+      return plan;
     },
     timeout: { totalMs: input.timeoutMs ?? ONBOARDING_TIMEOUT_MS },
     // A dead proxy should fall back in seconds, not after retries.
     maxRetries: 0,
     abortSignal: signal,
   });
+  /** The tools open to the model at each step; see the comments below. */
+  function planStep(stepNumber: number): StepPlan | undefined {
+    if (forced > 0) {
+      // Turn 1 finds the candidates; turn 2 must check one (all three tools at once); turn 3 answers.
+      if (stepNumber === 0) return { toolChoice: { type: "tool" as const, toolName: "extract_candidates" as const } };
+      if (stepNumber === 1) return { toolChoice: "required" as const, activeTools: [...CHECK_TOOLS, RULE_TOOL, ...renameTools] };
+      // The answer turn (and a next candidate's checks) keeps what it had; the market reads are for questions, not for this flow.
+      return treasuryReads.length > 0 && tools ? { activeTools: (Object.keys(tools) as ToolName[]).filter((name) => !treasuryReads.includes(name)) } : undefined;
+    }
+    // No address: find_my_squads, the market tools and (for /rule) compile_rule at first. After that the
+    // market reads stop (one round, then the answer), but compile_rule stays open as it did in the side chat,
+    // and find_my_squads too when no market tools are wired.
+    if (!session.hasAddresses) {
+      if (stepNumber === 0) return { activeTools: [...squadsTools, ...marketTools, ...compileTools] };
+      const later = [...(marketTools.length === 0 ? squadsTools : []), ...compileTools];
+      return later.length > 0 ? { activeTools: later } : ANSWER_ONLY;
+    }
+    // A follow-up about an address from earlier: one optional round of checks (or its rules), then the
+    // answer; after list_rules, one optional draft_vote before the answer.
+    // A proposing group chat may also compile a rule in its first call, and act on a listed rule in its second.
+    if (stepNumber === 0) return { activeTools: [...CHECK_TOOLS, ...listTools, ...renameTools, ...compileTools, ...squadsTools, ...treasuryReads] };
+    // A proposing group must decide once the rules are read: a model left free here has answered in prose that it
+    // "tried" or "can't" (live, 2026-12-06, with earlier replies of that kind in the chat's history), so it has to pick
+    // a tool: a proposal or the buttons, or no_change when the member only asked a question (offered only after rule_status).
+    if (stepNumber === 1 && session.hasListedRules()) return session.proposing ? { toolChoice: "required" as const, activeTools: [DRAFT_VOTE_TOOL, ...changeTools, ...(session.mayLeaveUnchanged() ? [NO_CHANGE_TOOL as ToolName] : [])] } : { activeTools: [DRAFT_VOTE_TOOL, ...changeTools] };
+    return ANSWER_ONLY;
+  }
 
   let step = -1;
   for await (const part of result.stream) {
     if (part.type === "error") throw part.error;
     if (part.type === "abort") throw new Error("model call aborted");
     if (part.type === "start-step") step += 1;
+    if (part.type === "tool-result") trace.push(traceResult(step, part.toolName, part.input, part.output));
+    if (part.type === "tool-error") trace.push(traceFailure(step, part.toolName, part.input, part.error, false));
+    if (part.type === "tool-call" && part.invalid) trace.push(traceFailure(step, part.toolName, part.input, part.error, true));
     if (part.type === "text-delta" && step >= forced) input.onText?.(step, part.text);
   }
   return { line: cleanAnswer(await result.text), calls: (await result.steps).length };

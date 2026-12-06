@@ -99,6 +99,14 @@ describe("createAskThresh", () => {
       expect(await ask(QUESTION)).toEqual({ text: "I'll draft one for both.", actions: [], notes: [], changeRequested: true, ruleChoice, treasuryId: TREASURY.id });
     });
 
+    it("keeps the agent's tool trace on the answer (for the workflow step's output), with or without proposals", async () => {
+      const trace = [{ step: 0, offered: ["list_rules"] }, { step: 0, tool: "list_rules", status: "ok" as const }, { step: 1, offered: ["choose_rule"] }];
+      const { ask } = asker({ reply: "Two rules are broken.", trace });
+      expect(await ask(QUESTION)).toEqual({ text: "Two rules are broken.", actions: [], notes: [], changeRequested: false, treasuryId: TREASURY.id, trace });
+      const withProposal = asker({ reply: "Here.", actions: [stableRuleAction()], trace });
+      expect((await withProposal.ask(QUESTION)).trace).toEqual(trace);
+    });
+
     it("passes the agent's proposals on, with the model's words kept apart", async () => {
       const { ask } = asker({ reply: "Here's the rule.", actions: [rule, rename] });
       expect(await ask(QUESTION)).toEqual({ text: "Here's the rule.", actions: [rule, rename], notes: [], changeRequested: true, treasuryId: TREASURY.id });

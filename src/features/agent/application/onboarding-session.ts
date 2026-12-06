@@ -239,6 +239,8 @@ export function createOnboardingSession(
   const votes: ChatVote[] = [];
   /** Changes proposed this turn (group chat), in the order the model sent them. */
   const actions: ProposedAction[] = [];
+  /** Which tool read the rules this turn: list_rules is the change flow's, so once it ran, the member's ask is not left unanswered (see mayLeaveUnchanged). */
+  let rulesReadBy: "list_rules" | "rule_status" | null = null;
   /** The rules offered as buttons this turn (group chat): more than one fit what the member asked for. */
   let offered: RuleChoice | undefined;
   /** Calls to a tool that asks for a change (group chat), whether or not a proposal came of it: the caller still gates them on admin. */
@@ -506,6 +508,7 @@ export function createOnboardingSession(
             ? listed.filter((r) => r.treasury.network === focus.network)
             : listed;
         for (const rule of own) listedRules.set(rule.id, rule);
+        rulesReadBy = "list_rules";
         return own;
       },
       describeRules,
@@ -783,6 +786,7 @@ export function createOnboardingSession(
     // A proposing group may go on to draft a vote or change a rule in the same message ("what's broken? draft fixes"):
     // the ids are handed out and kept, as list_rules does. Elsewhere this stays a read that opens nothing.
     if (proposing) for (const rule of listed) listedRules.set(rule.id, rule);
+    rulesReadBy ??= "rule_status";
     return {
       rules: listed.map((r) => ({ ...(proposing ? { id: r.id } : {}), text: r.text, status: r.status, now: r.now, network: r.treasury.network })),
       broken: listed.filter((r) => r.status === "broken").length,
@@ -890,6 +894,13 @@ export function createOnboardingSession(
     rename,
     /** Treasuries renamed this turn: the page refreshes its sidebar and header. */
     renamed: (): ChatRename[] => [...renamed],
+    /**
+     * Whether the model may end a proposing group's turn without proposing anything after reading the rules: only
+     * when they were read by rule_status (the read-only tool), or when it is the only way to read them. After
+     * list_rules (the change flow's tool) the member's ask must end in a proposal or the buttons: a model left
+     * that way out used it for "pause the single coin rule" (live check, 2026-12-06).
+     */
+    mayLeaveUnchanged: () => rulesReadBy !== "list_rules" || deps.rules === undefined,
     /** True once list_rules returned rules this turn: draft_vote has ids to work with. */
     hasListedRules: () => listedRules.size > 0,
     /** The rename tool exists only when the server wired it, or in a group chat (where it only proposes). */
