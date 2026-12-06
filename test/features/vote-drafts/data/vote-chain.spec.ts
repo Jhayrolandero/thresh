@@ -1,5 +1,5 @@
 import * as multisig from "@sqds/multisig";
-import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionMessage, type AccountInfo } from "@solana/web3.js";
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, type AccountInfo } from "@solana/web3.js";
 import { describe, expect, it } from "vitest";
 
 import { swapMemo } from "@/features/vote-drafts/domain/draft-memo";
@@ -235,6 +235,31 @@ describe("matchesVote", () => {
     const built = await voteInstructions(fakeConnection(), input("approve"));
     const withBudget = { ...built, instructions: [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1000 }), ...built.instructions] };
     expect(matchesVote(signedBy(member, withBudget), member.publicKey.toBase58(), built)).toEqual({ ok: true });
+  });
+
+  describe("Lighthouse instructions a wallet adds (Phantom on mainnet)", () => {
+    const LIGHTHOUSE = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
+    const ix = (programId: string, variant: number, writable = false, signer = false) =>
+      new TransactionInstruction({ programId: new PublicKey(programId), keys: [{ pubkey: other.publicKey, isSigner: signer, isWritable: writable }], data: Buffer.from([variant, 0, 1]) });
+    const check = async (extra: TransactionInstruction) => {
+      const built = await voteInstructions(fakeConnection(), input("approve"));
+      return matchesVote(signedBy(member, { ...built, instructions: [...built.instructions, extra] }), member.publicKey.toBase58(), built);
+    };
+
+    it("accepts a read-only assertion (AssertAccountInfo, AssertSysvarClock)", async () => {
+      expect(await check(ix(LIGHTHOUSE, 5))).toEqual({ ok: true });
+      expect(await check(ix(LIGHTHOUSE, 15))).toEqual({ ok: true });
+    });
+
+    it("refuses MemoryWrite / MemoryClose, the CPI assertions and unknown variants", async () => {
+      for (const variant of [0, 1, 16, 17, 99]) expect(await check(ix(LIGHTHOUSE, variant))).toMatchObject({ ok: false });
+    });
+
+    it("refuses an assertion with a writable or signer account, and the same data under another program", async () => {
+      expect(await check(ix(LIGHTHOUSE, 5, true))).toMatchObject({ ok: false });
+      expect(await check(ix(LIGHTHOUSE, 5, false, true))).toMatchObject({ ok: false });
+      expect(await check(ix(other.publicKey.toBase58(), 5))).toMatchObject({ ok: false });
+    });
   });
 
   it("refuses a transaction signed by another wallet than the session's", async () => {
