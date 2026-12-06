@@ -1,3 +1,5 @@
+import type { RuleChange, RuleChoiceAction } from "@/features/agent/domain/proposed-action";
+
 /** What the bot says. Plain text: it is sent with no parse mode, so nothing in it needs escaping. */
 export const BOT_USERNAME_DEFAULT = "thresh_treasury_bot";
 
@@ -48,6 +50,17 @@ export const CHOOSE_TREASURY_LINE = "Which treasury?";
 export const REQUEST_GONE_LINE = "I can't find that question any more. Ask it again.";
 /** What the "Which treasury?" message becomes once a button is tapped (its buttons go). */
 export const pickedTreasuryLine = (treasuryLabel: string): string => `Asking about ${treasuryLabel}.`;
+
+/** The "Which rule?" question for a vote (copy: user, 2026-12-06). */
+export const chooseVoteRuleLine = (count: number): string => `${count} rules fit. Which one should the vote fix?`;
+/** The "Which rule?" question for a pause, resume or delete. */
+export const chooseChangeRuleLine = (change: RuleChange): string => `Which rule should I ${change}?`;
+const RULE_LINE_VERBS: Record<RuleChange, string> = { pause: "Pausing", resume: "Resuming", delete: "Deleting" };
+/** What the "Which rule?" message becomes once a button is tapped (its buttons go): the rules are ours, cut short to fit. */
+export const pickedRuleLine = (action: RuleChoiceAction, ruleTexts: readonly string[]): string => {
+  const rules = ruleTexts.map((text) => (text.length <= 120 ? text : `${text.slice(0, 119)}…`)).join("; ");
+  return action === "vote" ? `Drafting ${ruleTexts.length === 1 ? "a vote" : "votes"} for: ${rules}` : `${RULE_LINE_VERBS[action]}: ${rules}`;
+};
 
 /**
  * The first line of a proposal, answer, alert or result in a group that follows

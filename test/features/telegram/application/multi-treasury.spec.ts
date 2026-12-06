@@ -191,7 +191,7 @@ describe("a group that follows several treasuries (real repositories, fake Teleg
       await settle();
       expect(await database.rules.listByTreasury(jito)).toHaveLength(1);
       expect(await database.rules.listByTreasury(ops)).toEqual([]);
-      expect(api.edits.at(-1)?.text).toBe('[Jito Foundation]\nSaved by @maya\nAdded: "keep at least 30% in stablecoins"');
+      expect(api.edits.at(-1)?.text).toBe(`[Jito Foundation]\n${proposalText(stableRuleAction())}\n\nSaved by @maya\nAdded: "keep at least 30% in stablecoins"`);
       expect(record).toHaveBeenCalledWith(expect.objectContaining({ action: "rule_add", treasury: { address: WALLET, network: "devnet" } }));
     });
 
@@ -216,7 +216,7 @@ describe("a group that follows several treasuries (real repositories, fake Teleg
       await handleCallback(pick(OPS));
       await settle();
       await handleCallback(tap(api.buttons[0].cancel, ADMIN, { messageId: api.buttons[0].messageId }));
-      expect(api.edits.at(-1)?.text).toBe("[Treasury 3dnr…LTzc]\nCancelled by @maya");
+      expect(api.edits.at(-1)?.text).toBe(`[Treasury 3dnr…LTzc]\n${proposalText({ kind: "rename", label: "Ops Squad" })}\n\nCancelled by @maya`);
     });
 
     it("an answer (not a change) after the pick names the treasury", async () => {

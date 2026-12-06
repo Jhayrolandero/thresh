@@ -120,6 +120,13 @@
       "when": 1796525270982,
       "tag": "0016_rule_armed_at",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796528897610,
+      "tag": "0017_telegram_rule_choice",
+      "breakpoints": true
     }
   ]
 }

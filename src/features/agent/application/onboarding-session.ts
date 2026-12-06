@@ -36,7 +36,7 @@ import type { ChatSquad, SquadsOutcome } from "../domain/member-squads";
 import type { OnboardStep, OnboardToolName } from "../domain/onboarding";
 import { DEVNET_HOLDINGS_LINE, DEVNET_TRANSFERS_LINE, THRESH_WALLET_LINE } from "../domain/onboarding-copy";
 import { summarizeTransfers } from "../domain/transfer-summary";
-import { MAX_PROPOSED_ACTIONS, type ProposedAction, type RuleChange } from "../domain/proposed-action";
+import { MAX_CHOICE_RULES, MAX_PROPOSED_ACTIONS, changeAction, type ProposedAction, type RuleChange, type RuleChoice, type RuleChoiceAction } from "../domain/proposed-action";
 import {
   STEP_LABELS,
   type FailureReason,
@@ -239,6 +239,8 @@ export function createOnboardingSession(
   const votes: ChatVote[] = [];
   /** Changes proposed this turn (group chat), in the order the model sent them. */
   const actions: ProposedAction[] = [];
+  /** The rules offered as buttons this turn (group chat): more than one fit what the member asked for. */
+  let offered: RuleChoice | undefined;
   /** Calls to a tool that asks for a change (group chat), whether or not a proposal came of it: the caller still gates them on admin. */
   let changeAttempts = 0;
   const attemptChange = () => {
@@ -591,12 +593,33 @@ export function createOnboardingSession(
     attemptChange();
     const rule = listedRules.get(ruleId);
     if (!proposing || !rule) return { refused: "Only a rule id list_rules returned in this turn can be changed." };
-    const action: ProposedAction =
-      change === "delete"
-        ? { kind: "delete_rule", ruleId: rule.id, ruleText: rule.text }
-        : { kind: "set_rule_enabled", ruleId: rule.id, ruleText: rule.text, enabled: change === "resume" };
-    const recorded = propose(action);
+    const recorded = propose(changeAction(change, rule));
     return isRefusal(recorded) ? recorded : { status: "proposed", note: PROPOSED_NOTE };
+  }
+
+  /**
+   * Group chat: more than one rule fits what the member asked for (a vote, or a pause, resume or delete). The
+   * group is shown one button per rule instead of the model asking in text; each tap makes the same proposal
+   * the model would have recorded for that rule. The candidates are rules list_rules or rule_status returned
+   * this turn; a vote is only offered for broken ones. One left: that is just the proposal, recorded now.
+   */
+  async function chooseRule(ruleIds: readonly string[], action: RuleChoiceAction) {
+    attemptChange();
+    if (!proposing || !deps.votes) return { refused: "Offering a choice of rules isn't available here." };
+    if (offered) return { refused: "One choice of rules per message." };
+    const ids = [...new Set(ruleIds)];
+    const listed = ids.flatMap((id) => listedRules.get(id) ?? []);
+    if (listed.length !== ids.length) return { refused: "Only rule ids list_rules or rule_status returned in this turn can be offered." };
+    const fits = action === "vote" ? listed.filter((r) => r.status === "broken") : listed;
+    if (fits.length === 0) return { refused: "None of those rules is broken now, so there is nothing to draft a vote for." };
+    if (fits.length > MAX_CHOICE_RULES) return { refused: `At most ${MAX_CHOICE_RULES} rules can be offered at once: ask the member which kind of rule they mean.` };
+    if (fits.length === 1) return action === "vote" ? proposeVote(fits[0]) : changeRule(fits[0].id, action);
+    offered = { action, network: fits[0].treasury.network, rules: fits.map((r) => ({ id: r.id, text: r.text })) };
+    return {
+      status: "offered",
+      rules: offered.rules.length,
+      note: `The group now sees a button for each rule${action === "vote" ? " and one that drafts them all" : ""}: nothing has changed yet. Write at most one short line, and do not say you will draft, pause, resume or delete anything for each or for both: only a tap does.`,
+    };
   }
 
   /**
@@ -764,7 +787,7 @@ export function createOnboardingSession(
       rules: listed.map((r) => ({ ...(proposing ? { id: r.id } : {}), text: r.text, status: r.status, now: r.now, network: r.treasury.network })),
       broken: listed.filter((r) => r.status === "broken").length,
       note: proposing
-        ? "Status is as of this call. Say which rules hold and which are broken, using only these. If the member asked for fixes, call draft_vote once for the broken rule they mean (ids are in this result); it only records a proposal."
+        ? "Status is as of this call. Say which rules hold and which are broken, using only these. If the member asked for fixes, call draft_vote once for the broken rule they mean (ids are in this result); if several broken rules fit and they did not say which, call choose_rule with action \"vote\" and their ids instead. Both only record a proposal or offer buttons."
         : "Status is as of this call. Say which rules hold and which are broken, using only these.",
     };
   }
@@ -863,6 +886,7 @@ export function createOnboardingSession(
     listRules,
     draftVote,
     changeRule,
+    chooseRule,
     rename,
     /** Treasuries renamed this turn: the page refreshes its sidebar and header. */
     renamed: (): ChatRename[] => [...renamed],
@@ -886,6 +910,8 @@ export function createOnboardingSession(
     proposing: proposing !== undefined,
     /** Changes proposed this turn, for an admin to confirm. */
     actions: (): ProposedAction[] => [...actions],
+    /** The rules offered as buttons this turn, when more than one fit. */
+    ruleChoice: (): RuleChoice | undefined => offered,
     /** True when the model called a tool that asks for a change, even one that was refused. */
     changeRequested: () => changeAttempts > 0,
     /** Votes drafted (or found open) this turn. */

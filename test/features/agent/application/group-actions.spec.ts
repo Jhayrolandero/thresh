@@ -15,6 +15,7 @@ const SCOPE = { address: VAULT, network: "mainnet" as const };
 const treasury = (network: "mainnet" | "devnet") => ({ address: VAULT, network });
 const BROKEN: ChatRule = { id: "rule-broken", text: "Keep SOL under 40%", status: "broken", now: "SOL 55%", treasury: treasury("mainnet") };
 const OK: ChatRule = { id: "rule-ok", text: "Keep 30% in stablecoins", status: "ok", now: "35%", treasury: treasury("mainnet") };
+const BROKEN_TWO: ChatRule = { id: "rule-broken-two", text: "Keep any single coin under 25% of the treasury", status: "broken", now: "SOL 55%", treasury: treasury("mainnet") };
 /** The same address on the other network: not this group's treasury. */
 const OTHER_NETWORK: ChatRule = { id: "rule-devnet", text: "Keep SOL under 40%", status: "broken", now: "SOL 55%", treasury: treasury("devnet") };
 
@@ -38,7 +39,8 @@ function setup(rules: ChatRule[] = [BROKEN, OK, OTHER_NETWORK]) {
 }
 
 const STABLE = { outcome: "rule", text: "keep at least 30% in stablecoins", mode: "all", terms: [{ type: "metric", signal: "stable_share", op: ">=", threshold: 30 }] };
-const ask = (text: string, deps: OnboardingDeps, model: ReturnType<typeof scriptedModel>) => runOnboarding({ text, deps, model: () => model, treasury: SCOPE, propose: true });
+const ask = (text: string, deps: OnboardingDeps, model: ReturnType<typeof scriptedModel>, history?: { role: "user" | "assistant"; text: string }[]) =>
+  runOnboarding({ text, deps, model: () => model, treasury: SCOPE, propose: true, history });
 
 describe("a group chat that may propose changes", () => {
   it("turns \"keep at least 30% in stablecoins\" into a proposed rule, grounded in the member's own words, saving nothing", async () => {
@@ -195,7 +197,7 @@ describe("a group chat that may propose changes", () => {
     expect(second).toContain("rule-broken");
     expect(second).toContain("Only a rule id list_rules returned");
     expect(run.modelCalls).toBe(3);
-    expect(model.doStreamCalls[1].tools?.map((t) => t.name).sort()).toEqual(["change_rule", "draft_vote"]);
+    expect(model.doStreamCalls[1].tools?.map((t) => t.name).sort()).toEqual(["change_rule", "choose_rule", "draft_vote"]);
   });
 
   it("proposes resuming and deleting by id; an id the model made up is refused", async () => {
@@ -278,4 +280,116 @@ describe("a group chat that may propose changes", () => {
     expect(system).toContain(groupInstructions(SCOPE, { propose: true }).slice(0, 200));
     expect(system).not.toContain(text);
   });
+
+  describe("more than one rule fits (choose_rule: the group gets buttons, not a question in text)", () => {
+    const BOTH = [BROKEN, BROKEN_TWO, OK];
+
+    it("a vote for several broken rules offers them as a choice and proposes nothing yet", async () => {
+      const { deps, draft } = setup(BOTH);
+      const model = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [{ tool: "choose_rule", input: { action: "vote", ruleIds: [BROKEN.id, BROKEN_TWO.id] } }],
+        "I'll draft one vote for each of them.",
+      ]);
+      const run = await ask("draft a vote for the broken rules", deps, model);
+
+      expect(run.ruleChoice).toEqual({ action: "vote", network: "mainnet", rules: [{ id: BROKEN.id, text: BROKEN.text }, { id: BROKEN_TWO.id, text: BROKEN_TWO.text }] });
+      expect(run.actions).toEqual([]);
+      expect(run.changeRequested).toBe(true);
+      expect(draft).not.toHaveBeenCalled();
+      // The model is told the buttons are the only way to get both.
+      expect(JSON.stringify(model.doStreamCalls[2].prompt)).toContain("only a tap does");
+    });
+
+    it("a vote is only offered for broken rules: a rule that holds is left out, and one left is simply proposed", async () => {
+      const { deps } = setup(BOTH);
+      const model = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [{ tool: "choose_rule", input: { action: "vote", ruleIds: [BROKEN.id, OK.id] } }],
+        "Proposed.",
+      ]);
+      const run = await ask("draft a vote for the SOL or stablecoin rule", deps, model);
+      expect(run.ruleChoice).toBeUndefined();
+      expect(run.actions).toEqual([{ kind: "draft_vote", ruleId: BROKEN.id, ruleText: BROKEN.text, network: "mainnet" }]);
+    });
+
+    it("pause, resume and delete are offered for any listed rules", async () => {
+      const { deps } = setup(BOTH);
+      const model = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [{ tool: "choose_rule", input: { action: "pause", ruleIds: [BROKEN.id, OK.id] } }],
+        "Which one?",
+      ]);
+      const run = await ask("pause the rule about SOL or stablecoins", deps, model);
+      expect(run.ruleChoice).toMatchObject({ action: "pause", rules: [{ id: BROKEN.id }, { id: OK.id }] });
+      expect(run.actions).toEqual([]);
+    });
+
+    it("refuses ids it was not given this turn, other networks' rules and a second choice; the attempt still counts as asking for a change", async () => {
+      const { deps } = setup(BOTH.concat(OTHER_NETWORK));
+      const model = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [
+          { tool: "choose_rule", input: { action: "vote", ruleIds: [BROKEN.id, "made-up"] } },
+          { tool: "choose_rule", input: { action: "vote", ruleIds: [BROKEN.id, OTHER_NETWORK.id] } },
+        ],
+        "I can't.",
+      ]);
+      const run = await ask("draft a vote", deps, model);
+      expect(run.ruleChoice).toBeUndefined();
+      expect(run.changeRequested).toBe(true);
+    });
+
+    it("only a group that may propose has the tool, and only after the rules were listed", async () => {
+      const { deps } = setup(BOTH);
+      const model = scriptedModel([[{ tool: "list_rules", input: { address: VAULT } }], [{ tool: "choose_rule", input: { action: "vote", ruleIds: [BROKEN.id, BROKEN_TWO.id] } }], "Pick one."]);
+      await ask("draft a vote", deps, model);
+      expect(model.doStreamCalls[0].tools?.map((t) => t.name)).not.toContain("choose_rule");
+      expect(model.doStreamCalls[1].tools?.map((t) => t.name)).toContain("choose_rule");
+      expect(model.doStreamCalls[2].tools?.map((t) => t.name) ?? []).not.toContain("choose_rule");
+    });
+
+    it("the group prompt says to offer the choice instead of asking in text, and never to promise one vote each", () => {
+      const prompt = groupInstructions(SCOPE, { propose: true, rules: true });
+      expect(prompt).toContain("choose_rule");
+      expect(prompt).toContain("never say you will draft one vote for each rule or for both");
+      expect(prompt).not.toContain("ask which and call nothing");
+      expect(prompt).not.toContain("they did not say which, ask which");
+      // The second round (after list_rules) is allowed in a group that may propose, and only there.
+      expect(prompt).toContain("one more round for draft_vote, change_rule or choose_rule");
+      expect(groupInstructions(SCOPE, { rules: true })).not.toContain("one more round");
+    });
+  });
+
+  describe("a member answers the bot's question about which rule (typed, not tapped)", () => {
+    it("bot asked which rule -> member replies 'single coin' -> the rules are read again and exactly one draft_vote is proposed", async () => {
+      const { deps, listRules } = setup([BROKEN, BROKEN_TWO, OK]);
+      const history = [
+        { role: "user" as const, text: "draft a vote for the broken rule" },
+        { role: "assistant" as const, text: "Two rules are broken: keep SOL under 40%, and keep any single coin under 25% of the treasury. Which one?" },
+      ];
+      const model = scriptedModel([
+        [{ tool: "list_rules", input: { address: VAULT } }],
+        [{ tool: "draft_vote", input: { ruleId: BROKEN_TWO.id } }],
+        "Here's the vote for the single-coin rule: an admin can tap Save.",
+      ]);
+      const run = await ask("single coin", deps, model, history);
+
+      expect(listRules).toHaveBeenCalledOnce();
+      expect(run.actions).toEqual([{ kind: "draft_vote", ruleId: BROKEN_TWO.id, ruleText: BROKEN_TWO.text, network: "mainnet" }]);
+      expect(run.changeRequested).toBe(true);
+      expect(run.modelCalls).toBe(3);
+      // The reply gets the earlier question and the draft step on the second call.
+      expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain("Which one?");
+      expect(model.doStreamCalls[1].tools?.map((t) => t.name)).toContain("draft_vote");
+    });
+
+    it("an id remembered from the earlier message does not work: it must be listed again in this turn", async () => {
+      const { deps } = setup([BROKEN, BROKEN_TWO]);
+      const model = scriptedModel([[{ tool: "list_rules", input: { address: VAULT } }], [{ tool: "draft_vote", input: { ruleId: "id-from-an-earlier-message" } }], "I can't."]);
+      const run = await ask("single coin", deps, model);
+      expect(run.actions).toEqual([]);
+    });
+  });
+
 });

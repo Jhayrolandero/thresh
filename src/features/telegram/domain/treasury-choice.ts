@@ -5,8 +5,13 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 export const CHOICE_STATUSES = ["pending", "picked"] as const;
 export type ChoiceStatus = (typeof CHOICE_STATUSES)[number];
 
+/** treasury: a "Which treasury?" question; vote_rule and change_rule: a "Which rule?" question (see rule-choice.ts). */
+export const CHOICE_KINDS = ["treasury", "vote_rule", "change_rule"] as const;
+export type ChoiceKind = (typeof CHOICE_KINDS)[number];
+
 /** A "Which treasury?" question waiting for a tap: the member's request, kept to continue it. */
 export type TreasuryChoiceRequest = {
+  kind: "treasury";
   id: string;
   chatId: number;
   askedBy: number | null;
@@ -21,7 +26,7 @@ export type TreasuryChoiceRequest = {
   expiresAt: Date;
 };
 
-/** How long the buttons work (the same as a proposal's Save). */
+/** How long the buttons work (the same as a proposal's Save), for a "Which rule?" question too. */
 export const CHOICE_TTL_MS = 10 * 60 * 1000;
 /** Treasuries per page of buttons: the rest are behind "More…". */
 export const CHOICE_PAGE_SIZE = 8;

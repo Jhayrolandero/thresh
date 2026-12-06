@@ -232,7 +232,7 @@ describe("createBot (grammY with a fake Telegram API)", () => {
       expect((await database.treasuries.get(WALLET, "mainnet"))?.label).toBe("Ops Squad");
       const methods = calls.map((c) => c.method);
       expect(methods).toEqual(["getChatMember", "answerCallbackQuery", "editMessageText"]);
-      expect(calls[2].payload).toMatchObject({ chat_id: supergroup.id, message_id: 901, text: 'Saved by @maya\nTreasury renamed to "Ops Squad"' });
+      expect(calls[2].payload).toMatchObject({ chat_id: supergroup.id, message_id: 901, text: 'Rename the treasury to "Ops Squad"?\n\nSaved by @maya\nTreasury renamed to "Ops Squad"' });
       expect(calls[2].payload.reply_markup).toBeUndefined();
     });
 

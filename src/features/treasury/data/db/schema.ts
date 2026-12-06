@@ -8,7 +8,7 @@ import { RULE_AUTHORS } from "@/features/rules/domain/rule";
 import type { AnswerJob } from "@/features/telegram/domain/answer-job";
 import { CLEARED_OUTCOMES } from "@/features/telegram/domain/answer-progress-state";
 import { ACTION_STATUSES } from "@/features/telegram/domain/pending-action";
-import { CHOICE_STATUSES } from "@/features/telegram/domain/treasury-choice";
+import { CHOICE_KINDS, CHOICE_STATUSES } from "@/features/telegram/domain/treasury-choice";
 import { ALERT_KINDS, TELEGRAM_STATUSES } from "@/features/watch/domain/alert";
 
 import { SOLANA_NETWORKS } from "../../domain/solana-account";
@@ -198,6 +198,9 @@ export const telegramAnswerProgress = pgTable(
  * fast taps give one answer. `treasury_ids` is the likely treasuries, most likely first: a button carries
  * its position in it, and "More…" pages through it. Not tied to a treasury row: the ids are checked
  * against the group's links when a button is tapped.
+ *
+ * The same row also keeps a "Which rule?" question (kind vote_rule or change_rule): `treasury_ids` then holds
+ * the one treasury, and `rule_choice` the candidate rules (ids and words) and what was asked for.
  */
 export const telegramChoices = pgTable("telegram_choices", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -212,6 +215,9 @@ export const telegramChoices = pgTable("telegram_choices", {
   replyToText: text("reply_to_text"),
   replyToMessageId: bigint("reply_to_message_id", { mode: "number" }),
   treasuryIds: jsonb("treasury_ids").notNull(),
+  kind: text("kind", { enum: CHOICE_KINDS }).notNull().default("treasury"),
+  /** Only for a rule question: { network, change, rules: [{ id, text }] } (change: null for a vote). */
+  ruleChoice: jsonb("rule_choice"),
   status: text("status", { enum: CHOICE_STATUSES }).notNull().default("pending"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),

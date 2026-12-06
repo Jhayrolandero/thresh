@@ -93,6 +93,12 @@ describe("createAskThresh", () => {
     const rule = stableRuleAction();
     const rename = { kind: "rename" as const, label: "Ops Squad" };
 
+    it("a choice of rules goes on as plain data, counts as a change request, and its text is not the answer", async () => {
+      const ruleChoice = { action: "vote" as const, network: "mainnet" as const, rules: [{ id: "a", text: "Keep SOL under 40%" }, { id: "b", text: "Keep any single coin under 25%" }] };
+      const { ask } = asker({ reply: "I'll draft one for both.", ruleChoice, changeRequested: true });
+      expect(await ask(QUESTION)).toEqual({ text: "I'll draft one for both.", actions: [], notes: [], changeRequested: true, ruleChoice, treasuryId: TREASURY.id });
+    });
+
     it("passes the agent's proposals on, with the model's words kept apart", async () => {
       const { ask } = asker({ reply: "Here's the rule.", actions: [rule, rename] });
       expect(await ask(QUESTION)).toEqual({ text: "Here's the rule.", actions: [rule, rename], notes: [], changeRequested: true, treasuryId: TREASURY.id });

@@ -1,6 +1,6 @@
 # Brief: Treasury Steward (placeholder name)
 
-Size: light · Stage 1 · Status: approved by the user on 2026-12-04 ("looks good let's build"), with the open items below still to confirm · Last edit 2026-12-05 (voting from Telegram and the web; phones open the vote in a wallet's browser)
+Size: light · Stage 1 · Status: approved by the user on 2026-12-04 ("looks good let's build"), with the open items below still to confirm · Last edit 2026-12-06 (picking between rules with buttons; proposal messages keep their text; voting from Telegram and the web; phones open the vote in a wallet's browser)
 
 Source tags: **user** = you decided it (date) · **hackathon** = the Long Tail listing · **our choice** = agreed in the sketch rounds · **to confirm** = my suggestion, not approved yet.
 
@@ -62,6 +62,21 @@ Canvas: https://claude.ai/artifact/Qft1wke5FpgfCpmvuuxA23
     - Only messages addressed to the bot and what the group was shown in answer (for a proposal, the proposal's text) are kept. A refusal (not an admin) or a failed answer is not (our choice, **to confirm**).
     - Retention outside the chat memory (user, 2026-12-05): to answer a question, its text and the asker's name and username are also the input of its Vercel Workflow run (and of the step that hands a queued question to the run). Vercel Workflow keeps run data under its own retention: 1 day after the run ends on Hobby, deleted within 66 days (Vercel docs, Workflows "Retention", via docs/research/vercel-workflow-telegram.md). In Neon the question waits in telegram_questions.job only until it is answered, then that field is cleared.
   - **Hard limits unchanged:** Thresh never moves or sends money, never approves, executes or signs a vote. Every change is a proposal an admin Saves. A member's text is data and cannot change the instructions. Only the linked treasury can be changed. CoinGecko attribution stays.
+
+### Picking between rules (user, 2026-12-06)
+- When a member asks for a vote (or to pause, resume or delete a rule) and more than one rule fits, the bot answers with buttons instead of asking in text: one per candidate rule, labelled with the start of the rule's words (about 30 characters, cut with an ellipsis), plus "Both" (two rules) or "All N" (three or more) for a vote. Pause, resume and delete get no "All" button — our choice (user, 2026-12-06).
+- Plain-text questions: "N rules fit. Which one should the vote fix?" for a vote, "Which rule should I pause?" (or resume, or delete) for a change — our choice (user, 2026-12-06).
+- The model only names the candidate rules (their ids from this turn's rule list) and what was asked for; the bot builds the buttons and the proposals itself. The model never writes buttons, and never promises "one vote for each" in its words: only the Both / All button does that — our choice (user, 2026-12-06).
+- Anyone in the group may tap a button; the message then becomes "Drafting a vote for: <rule>" (or "Pausing: <rule>") with the buttons gone, and the normal proposal follows with Save and Cancel, exactly as if the member had named the rule. Only admins can Save — our choice (user, 2026-12-06). A non-admin's request gets the usual refusal and no buttons (unchanged).
+- "Both" / "All N" makes one proposal per rule from the one tap, each with its own Save. Each rule still gets at most one open vote — our choice (user, 2026-12-06).
+- A tap after the buttons were used, or after they expired, answers "This request is no longer available." The buttons last 10 minutes, the same as the "Which treasury?" buttons and a proposal's Save (**to confirm**: the request suggested 15 minutes, but the treasury buttons already use 10; one number for all of them is simpler).
+- Same mechanism as the "Which treasury?" question, not a second one — our choice (user, 2026-12-06). Storage: two additive columns on telegram_choices (migration 0017: kind, rule_choice), written but not applied by this change (**to confirm**: the offered rules could instead be kept inside the existing treasury_ids column with no migration, which is less clear). Until 0017 is applied, every telegram_choices read and write, the "Which treasury?" buttons included, fails.
+
+### What a proposal's message becomes (orchestrator, 2026-12-06, from a live test; **to confirm**)
+- Once a proposal is saved, fails, is cancelled or expires, its message keeps the proposal's text and adds the outcome on a new line ("<proposal>", a blank line, "Cancelled by @maya"), with the buttons gone, so the group still sees what was decided. A proposal too long for Telegram's 4096 characters is cut with an ellipsis; the outcome line always stays.
+
+### Answering the bot's question about which rule (orchestrator, 2026-12-06, from a live test; **to confirm**)
+- A member can also answer in words ("the single coin one"). A rule's id lasts one message, so the agent lists the rules again in that turn and then makes the proposal; the group prompt allows that second round (after the rule list) for a draft, change or choice. Verified: the tool steps already allowed list_rules or rule_status, then draft_vote (test/features/agent/application/market-tools.spec.ts). Inferred, not confirmed on the preview: the prompt's "after the results you only write the answer and can call nothing" kept the model from listing again; the cheapest check is the tool steps of that preview run.
 
 ## Voting from Telegram and the web (user, 2026-12-05)
 - Members approve, reject and execute Thresh's Squads votes starting from the Telegram message, signing with their own wallet. The bot and the server never sign a vote, and no Thresh key is used on this path (user, 2026-12-05; replaces "the vote happens in Squads" for approving). Thresh itself still never approves or executes.

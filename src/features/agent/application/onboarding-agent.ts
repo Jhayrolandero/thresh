@@ -5,7 +5,7 @@ import type { CompileResult } from "@/features/rules/application/compile-rule";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 import type { ChatTurn } from "../domain/chat-history";
-import type { ProposedAction } from "../domain/proposed-action";
+import type { ProposedAction, RuleChoice } from "../domain/proposed-action";
 import { ACTION_TOOLS, QUESTION_TOOLS, type OnboardOutcome, type OnboardStep } from "../domain/onboarding";
 import { CHAT_EMPTY_LINE, CHAT_OFFLINE_LINE, PINNED_KINDS, UNDECIDED_LINES, summarizeResult } from "../domain/onboarding-copy";
 import { asksForOwnSquads, squadsReply, type SquadsOutcome } from "../domain/member-squads";
@@ -86,6 +86,8 @@ export type OnboardingRun = OnboardOutcome & {
   renamed?: ChatRename[];
   /** Changes proposed in a group chat (propose on): to be confirmed before anything is changed. */
   actions?: ProposedAction[];
+  /** More than one rule fits what a member asked for (choose_rule): the group is shown a button per rule. */
+  ruleChoice?: RuleChoice;
   /** A group chat's member asked for a change (a change tool was called), even if no proposal came of it: the caller still checks they are an admin. */
   changeRequested?: boolean;
   /** Model calls (LLM round trips) when the model answered; the eval keeps this at 3 or fewer. */
@@ -156,23 +158,24 @@ export async function runOnboarding(input: RunOnboardingInput): Promise<Onboardi
     const renamed = session.renamed();
     const actions = session.actions();
     const changeRequested = session.changeRequested();
+    const ruleChoice = session.ruleChoice();
     if (squads) {
       // The answer is decided by what the search found, never by the model's wording.
-      return { result: null, agent, reply: squadsReply(squads), squads, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
+      return { result: null, agent, reply: squadsReply(squads), squads, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}) };
     }
     if (session.candidates.length === 0 && steps.every((step) => QUESTION_TOOLS.has(step.tool) || ACTION_TOOLS.has(step.tool))) {
       // A plain question: no tool ran, or only market, rule and vote reads that say nothing about what an address is: there is no kind, only the answer.
-      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
+      return { result: null, agent, reply: offline ? CHAT_OFFLINE_LINE : (modelLine ?? CHAT_EMPTY_LINE), steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}) };
     }
     const classification = session.classify();
-    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested };
+    if (!classification) return { result: null, agent, undecidedLine: UNDECIDED_LINES[session.undecidedReason()], steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}) };
 
     // If the checks had to add evidence, the model answered without it: its line is not trusted.
     // Kinds with a decided sentence (nothing here, Thresh's own wallet) never use the model's wording.
     const checksAddedEvidence = steps.some((step) => step.by === "checks");
     const summary = (!offline && !checksAddedEvidence && !PINNED_KINDS.has(classification.kind) && modelLine) || summarizeResult(classification);
     const vaultLink = classification.kind === "wallet" && classification.address ? session.vaultLinkOf(classification.address) : null;
-    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(vaultLink ? { vaultLink } : {}) };
+    return { result: { ...classification, summary }, agent, steps, modelCalls, ruleProposals, votes, renamed, actions, changeRequested, ...(ruleChoice ? { ruleChoice } : {}), ...(vaultLink ? { vaultLink } : {}) };
   } finally {
     clearTimeout(totalTimer);
     unlink();
@@ -206,6 +209,8 @@ const LIST_RULES_TOOL = "list_rules";
 const DRAFT_VOTE_TOOL = "draft_vote";
 /** A group chat's other proposal tool: pause, resume or delete a rule list_rules returned. */
 const CHANGE_RULE_TOOL = "change_rule";
+/** A group chat's choice of rules as buttons, when more than one fits. */
+const CHOOSE_RULE_TOOL = "choose_rule";
 /** The logged-in wallet's Squads: the page shows the result, so the model stops after calling it. */
 const FIND_SQUADS_TOOL = "find_my_squads";
 /** Payments of the treasury at the address in scope, and whether its rules hold: both read-only. */
@@ -240,7 +245,7 @@ async function askModel(
   const listTools: (typeof LIST_RULES_TOOL)[] = session.canDraftVotes ? [LIST_RULES_TOOL] : [];
   const renameTools: (typeof RENAME_TOOL)[] = session.canRename ? [RENAME_TOOL] : [];
   const compileTools: (typeof RULE_TOOL)[] = session.proposing || input.action === "rule" ? [RULE_TOOL] : [];
-  const changeTools: (typeof CHANGE_RULE_TOOL)[] = session.proposing ? [CHANGE_RULE_TOOL] : [];
+  const changeTools: (typeof CHANGE_RULE_TOOL | typeof CHOOSE_RULE_TOOL)[] = session.proposing ? [CHANGE_RULE_TOOL, CHOOSE_RULE_TOOL] : [];
   const squadsTools: (typeof FIND_SQUADS_TOOL)[] = session.canFindSquads ? [FIND_SQUADS_TOOL] : [];
   const marketTools: (typeof MARKET_TOOLS)[number][] = session.canMarket ? [...MARKET_TOOLS] : [];
   /** What an address in scope also lets the model read: market, payments, rule status. */

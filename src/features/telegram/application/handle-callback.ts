@@ -9,26 +9,31 @@ import {
   HANDLED_LINE,
   NOT_ADMIN_TAP_LINE,
   ADMIN_CHECK_FAILED_LINE,
+  ANSWER_FAILED_LINE,
   REQUEST_GONE_LINE,
   SAVING_LINE,
   STALE_BUTTON_LINE,
   UNLINKED_TAP_LINE,
   headed,
+  pickedRuleLine,
   pickedTreasuryLine,
   treasuryHeading,
 } from "../domain/copy";
-import { EXPIRED_TEXT, UNCONFIRMED_TEXT, cancelledText, failedText, parseCallbackData, savedText, type PendingAction } from "../domain/pending-action";
+import { EXPIRED_TEXT, UNCONFIRMED_TEXT, cancelledText, failedText, parseCallbackData, savedText, withOutcome, type PendingAction } from "../domain/pending-action";
+import { actionFor, parsePickAllData, parsePickRuleData, type RuleChoiceRequest } from "../domain/rule-choice";
 import { senderLabel, type IncomingCallback } from "../domain/telegram-message";
 import { choicePage, parseMoreData, parsePickData, type TreasuryChoiceRequest } from "../domain/treasury-choice";
 import { ActionFailedError, type ActionReply } from "./execute-action";
 import type { UrlButton } from "../domain/vote-buttons";
 import { groupTreasuries } from "./group-treasuries";
+import { postProposal } from "./post-proposal";
 import type { TelegramApi } from "../domain/telegram-api";
 import { CHOOSE_TREASURY_LINE } from "../domain/copy";
 
 export type CallbackHandlerDeps = {
   api: TelegramApi;
-  telegram: Pick<TelegramRepository, "listByChat" | "getChoice" | "claimChoice" | "getAction" | "claimAction" | "finishAction" | "expireAction">;
+  telegram: Pick<TelegramRepository, "listByChat" | "getChoice" | "claimChoice" | "getAction" | "claimAction" | "finishAction" | "expireAction" | "createAction" | "setActionMessage"> &
+    Partial<Pick<TelegramRepository, "createActionOnce">>;
   treasuries: Pick<TreasuryRepository, "getById">;
   /** Makes the confirmed change (done by the Telegram user who tapped Save): the line to show and its link buttons; throws ActionFailedError with a reason safe to show. */
   execute: (target: TreasuryTarget, action: PendingAction["action"], by: number) => Promise<ActionReply>;
@@ -81,11 +86,11 @@ export function createActionFinisher(deps: FinishDeps) {
     } catch (error) {
       await deps.telegram.finishAction(action.id, "failed", new Date(deps.now())).catch(() => {});
       const reason = error instanceof ActionFailedError ? error.message : "something went wrong. Nothing was confirmed.";
-      return void (await edit(action.chatId, messageId, headed(heading, failedText(reason))));
+      return void (await edit(action.chatId, messageId, withOutcome(action.action, heading, failedText(reason))));
     }
     // The change is made: whatever happens to the bookkeeping, the group must not be told it failed.
     await deps.telegram.finishAction(action.id, "saved", new Date(deps.now())).catch(() => {});
-    await edit(action.chatId, messageId, headed(heading, savedText(senderLabel(callback.from), detail.line)), detail.buttons);
+    await edit(action.chatId, messageId, withOutcome(action.action, heading, savedText(senderLabel(callback.from), detail.line)), detail.buttons);
   }
 
   async function finishById(actionId: string, callback: IncomingCallback) {
@@ -102,19 +107,18 @@ export function createActionFinisher(deps: FinishDeps) {
     const action = await deps.telegram.getAction(actionId);
     if (!action || action.status !== "running") return;
     await deps.telegram.finishAction(action.id, "failed", new Date(deps.now()));
-    await edit(action.chatId, action.messageId ?? callback.messageId, headed(await headingFor(deps, action.chatId, action.treasuryId), UNCONFIRMED_TEXT));
+    await edit(action.chatId, action.messageId ?? callback.messageId, withOutcome(action.action, await headingFor(deps, action.chatId, action.treasuryId), UNCONFIRMED_TEXT));
   }
 
   return { finish, finishById, unconfirmed };
 }
 
 /**
- * A tap on Save, Cancel or a "Which treasury?" button. Only a group admin's tap counts (checked now, not
+ * A tap on Save, Cancel, a "Which treasury?" button or a "Which rule?" button. Only a group admin's tap counts (checked now, not
  * when the request was made), any admin's, and only the first: the action is
  * claimed with one statement before anything is changed. Every tap is
- * answered so the button stops spinning. A treasury button needs no admin: it
- * only continues the question (the message handler still asks an admin for any
- * change, and Save stays an admin's).
+ * answered so the button stops spinning. A treasury or rule button needs no admin: it
+ * only continues the question (an admin asked it, and Save stays an admin's).
  */
 export function createCallbackHandler(deps: CallbackHandlerDeps) {
   const background = deps.background ?? ((work: Promise<void>) => void work);
@@ -136,7 +140,7 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
   async function expire(action: PendingAction, callback: IncomingCallback, now: Date) {
     // Only the tap that moved it to expired may say so: a tap that raced a Save would overwrite "Saved".
     if (!(await deps.telegram.expireAction(action.id, now))) return void (await answer(callback.id, HANDLED_LINE));
-    await edit(action.chatId, action.messageId ?? callback.messageId, headed(await headingOf(action.chatId, action.treasuryId), EXPIRED_TEXT));
+    await edit(action.chatId, action.messageId ?? callback.messageId, withOutcome(action.action, await headingOf(action.chatId, action.treasuryId), EXPIRED_TEXT));
     await answer(callback.id, EXPIRED_TAP_LINE, true);
   }
 
@@ -153,7 +157,7 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     } catch {
       // Not handed over: nothing will make the change, so it must not stay "running".
       await deps.telegram.finishAction(claimed.id, "failed", new Date(deps.now())).catch(() => {});
-      await edit(claimed.chatId, claimed.messageId ?? callback.messageId, headed(await headingOf(claimed.chatId, claimed.treasuryId), failedText("something went wrong. Nothing was changed.")));
+      await edit(claimed.chatId, claimed.messageId ?? callback.messageId, withOutcome(claimed.action, await headingOf(claimed.chatId, claimed.treasuryId), failedText("something went wrong. Nothing was changed.")));
     }
   }
 
@@ -161,15 +165,19 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
    * The kept question behind a "Which treasury?" button, when it can still be used: it belongs to this
    * group, has not run out (10 minutes) and has not been picked. Says why not to the tapper, and returns null.
    */
-  async function usableChoice(choiceId: string, callback: IncomingCallback): Promise<TreasuryChoiceRequest | null> {
+  async function usableChoice(choiceId: string, callback: IncomingCallback, kind: "treasury"): Promise<TreasuryChoiceRequest | null>;
+  async function usableChoice(choiceId: string, callback: IncomingCallback, kind: "rule"): Promise<RuleChoiceRequest | null>;
+  async function usableChoice(choiceId: string, callback: IncomingCallback, kind: "treasury" | "rule"): Promise<TreasuryChoiceRequest | RuleChoiceRequest | null> {
     const choice = await deps.telegram.getChoice(choiceId);
-    // A button belongs to the group it was sent in; a missing, swept or expired one can't be continued.
-    if (!choice || choice.chatId !== callback.chatId || choice.expiresAt <= new Date(deps.now())) {
-      await answer(callback.id, REQUEST_GONE_LINE, true);
+    // A rule question says "no longer available" for a button used up or run out; the treasury question keeps its own two lines.
+    const gone = kind === "rule" ? STALE_BUTTON_LINE : REQUEST_GONE_LINE;
+    // A button belongs to the group it was sent in, and to the kind of question it was made for; a missing, swept or expired one can't be continued.
+    if (!choice || choice.chatId !== callback.chatId || (choice.kind === "treasury") !== (kind === "treasury") || choice.expiresAt <= new Date(deps.now())) {
+      await answer(callback.id, gone, true);
       return null;
     }
     if (choice.status !== "pending") {
-      await answer(callback.id, HANDLED_LINE);
+      await (kind === "rule" ? answer(callback.id, STALE_BUTTON_LINE, true) : answer(callback.id, HANDLED_LINE));
       return null;
     }
     return choice;
@@ -178,7 +186,7 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
   /** A treasury button: its message becomes "Asking about X." and the member's kept question continues for X. */
   async function pickTreasury(pick: { choiceId: string; position: number }, callback: IncomingCallback) {
     if (!deps.resume) return void (await answer(callback.id, REQUEST_GONE_LINE, true));
-    const choice = await usableChoice(pick.choiceId, callback);
+    const choice = await usableChoice(pick.choiceId, callback, "treasury");
     if (!choice) return;
     const treasuryId = choice.treasuryIds[pick.position];
     const group = await groupTreasuries(deps.telegram, deps.treasuries, callback.chatId);
@@ -186,15 +194,51 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     if (!treasury) return void (await answer(callback.id, UNLINKED_TAP_LINE, true));
     // One statement decides: two fast taps give one answer.
     const claimed = await deps.telegram.claimChoice(choice.id, new Date(deps.now()));
-    if (!claimed) return void (await answer(callback.id, HANDLED_LINE));
+    if (!claimed || claimed.kind !== "treasury") return void (await answer(callback.id, HANDLED_LINE));
     await answer(callback.id);
     await edit(callback.chatId, callback.messageId, pickedTreasuryLine(treasuryLabel(treasury)));
     await deps.resume(claimed, treasury.id, callback.updateId);
   }
 
+  /**
+   * A rule button, or "Both" / "All N" (position null): the picked rule's proposal (or one per rule) follows,
+   * built from the stored question as if the member had named the rule; each still needs an admin's Save. The
+   * message becomes "Drafting a vote for: ..." (buttons gone). A proposal that can't be sent after the claim
+   * is not retried by a second tap, so the member is told to ask again.
+   */
+  async function pickRules(pick: { choiceId: string; position: number | null }, callback: IncomingCallback) {
+    const choice = await usableChoice(pick.choiceId, callback, "rule");
+    if (!choice) return;
+    const chosen = pick.position === null ? (choice.action === "vote" ? choice.rules : []) : choice.rules.slice(pick.position, pick.position + 1);
+    if (chosen.length === 0) return void (await answer(callback.id, STALE_BUTTON_LINE, true));
+    const links = await deps.telegram.listByChat(callback.chatId);
+    if (!links.some((link) => link.treasuryId === choice.treasuryId)) return void (await answer(callback.id, UNLINKED_TAP_LINE, true));
+    // One statement decides: two fast taps give one set of proposals.
+    const claimed = await deps.telegram.claimChoice(choice.id, new Date(deps.now()));
+    if (!claimed) return void (await answer(callback.id, STALE_BUTTON_LINE, true));
+    await answer(callback.id);
+    const heading = await headingOf(callback.chatId, choice.treasuryId);
+    await edit(callback.chatId, callback.messageId, headed(heading, pickedRuleLine(choice.action, chosen.map((rule) => rule.text))));
+    try {
+      for (const [index, rule] of chosen.entries()) {
+        await postProposal(deps, {
+          treasuryId: choice.treasuryId,
+          chatId: choice.chatId,
+          requestedBy: choice.askedBy ?? callback.from.id,
+          action: actionFor(choice.action, rule, choice.network),
+          replyToMessageId: choice.messageId,
+          heading,
+          requestKey: `choice:${choice.id}:${pick.position ?? index}`,
+        });
+      }
+    } catch {
+      await deps.api.sendMessage(choice.chatId, ANSWER_FAILED_LINE, { replyToMessageId: choice.messageId }).catch(() => {});
+    }
+  }
+
   /** "More…": the next page of treasury buttons, on the same message. Picks nothing, so it claims nothing. */
   async function showMore(more: { choiceId: string; offset: number }, callback: IncomingCallback) {
-    const choice = await usableChoice(more.choiceId, callback);
+    const choice = await usableChoice(more.choiceId, callback, "treasury");
     if (!choice) return;
     const group = await groupTreasuries(deps.telegram, deps.treasuries, callback.chatId);
     const likely = choice.treasuryIds.flatMap((id) => group.find((t) => t.id === id) ?? []);
@@ -211,6 +255,10 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     if (picked) return pickTreasury(picked, callback);
     const more = parseMoreData(callback.data);
     if (more) return showMore(more, callback);
+    const rule = parsePickRuleData(callback.data);
+    if (rule) return pickRules(rule, callback);
+    const all = parsePickAllData(callback.data);
+    if (all) return pickRules({ choiceId: all.choiceId, position: null }, callback);
     const parsed = parseCallbackData(callback.data);
     if (!parsed) return void (await answer(callback.id));
     const action = await deps.telegram.getAction(parsed.id);
@@ -229,7 +277,7 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     if (parsed.choice === "save") return save(action, callback, now);
     const claimed = await deps.telegram.claimAction(action.id, "cancelled", callback.from.id, now);
     if (!claimed) return void (await answer(callback.id, HANDLED_LINE));
-    await edit(action.chatId, action.messageId ?? callback.messageId, headed(await headingOf(action.chatId, action.treasuryId), cancelledText(senderLabel(callback.from))));
+    await edit(action.chatId, action.messageId ?? callback.messageId, withOutcome(action.action, await headingOf(action.chatId, action.treasuryId), cancelledText(senderLabel(callback.from))));
     await answer(callback.id, CANCELLED_TAP_LINE);
   };
 }

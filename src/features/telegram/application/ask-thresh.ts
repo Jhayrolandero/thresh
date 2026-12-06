@@ -4,7 +4,7 @@ import type { ChatTurn } from "@/features/agent/domain/chat-history";
 import type { OnboardStep } from "@/features/agent/domain/onboarding";
 import { CHAT_EMPTY_LINE } from "@/features/agent/domain/onboarding-copy";
 import { usedCoinGecko } from "@/features/agent/domain/onboarding";
-import type { ProposedAction } from "@/features/agent/domain/proposed-action";
+import type { ProposedAction, RuleChoice } from "@/features/agent/domain/proposed-action";
 import { compiledOrRejected } from "@/features/rules/application/compile-rule";
 import { hasPriceLevel, needsHistory } from "@/features/rules/domain/check";
 import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
@@ -44,6 +44,11 @@ export type GroupAnswer = {
    * whatever is sent back.
    */
   changeRequested: boolean;
+  /**
+   * More than one rule fits what the member asked for (choose_rule): the group is shown one button per rule.
+   * With it, `text` is not sent either: the buttons are the answer.
+   */
+  ruleChoice?: RuleChoice;
   /** The treasury this answer is about (one of the question's). Absent: the question's only treasury. */
   treasuryId?: string;
 };
@@ -126,13 +131,15 @@ export function createAskThresh(deps: {
     const credit = usedCoinGecko(run.steps);
     const treasuryId = picked.id;
     const proposed = run.actions ?? [];
-    const changeRequested = run.changeRequested === true || proposed.length > 0;
-    if (proposed.length === 0) return { text: credit ? withCoinGeckoAttribution(answer) : answer, actions: [], notes: [], changeRequested, treasuryId };
+    const ruleChoice = run.ruleChoice;
+    const changeRequested = run.changeRequested === true || proposed.length > 0 || ruleChoice !== undefined;
+    const choice = ruleChoice ? { ruleChoice } : {};
+    if (proposed.length === 0) return { text: credit ? withCoinGeckoAttribution(answer) : answer, actions: [], notes: [], changeRequested, treasuryId, ...choice };
     const { actions, notes } = await heldOnly(proposed, treasury, deps);
     const unused = run.ruleProposals.flatMap((p) => (p.status === "compiled" ? [] : [notAdded(p.text, p.reason)]));
-    // Every proposal was dropped: say why, in the checker's words.
-    if (actions.length === 0) return { text: [...unused, ...notes].join("\n") || answer, actions: [], notes: [], changeRequested, treasuryId };
-    return { text: answer, actions, notes: [...unused, ...notes], changeRequested, treasuryId };
+    // Every proposal was dropped: say why, in the checker's words (next to the buttons, when there are some).
+    if (actions.length === 0) return ruleChoice ? { text: answer, actions: [], notes: [...unused, ...notes], changeRequested, treasuryId, ...choice } : { text: [...unused, ...notes].join("\n") || answer, actions: [], notes: [], changeRequested, treasuryId };
+    return { text: answer, actions, notes: [...unused, ...notes], changeRequested, treasuryId, ...choice };
   };
 }
 
