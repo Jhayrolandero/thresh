@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { runOnboarding } from "@/features/agent/application/onboarding-agent";
 import { onboardingInstructions } from "@/features/agent/application/onboarding-prompt";
 import type { OnboardingDeps } from "@/features/agent/application/onboarding-session";
 import { focusTurn, type PageFocus } from "@/features/agent/domain/side-chat";
+import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
 import { createSolanaRpc } from "@/features/treasury/data/solana/solana-rpc";
 
+import { coin, snapshot } from "../../rules/domain/snapshot-builder";
 import { fakeRpc } from "../../treasury/data/solana/fake-rpc";
 import { failingModel, scriptedModel } from "./scripted-model";
 
@@ -152,5 +154,77 @@ describe("the side chat's page treasury (runOnboarding focus)", () => {
     expect(withPage).toContain(MULTISIG);
     expect(withPage).toContain("devnet");
     expect(onboardingInstructions("follow_up")).not.toContain("side chat");
+  });
+});
+
+describe("a price-level rule compiled in the side chat on a treasury's page (user, 2026-12-06, review)", () => {
+  const USDT = { symbol: "USDT", mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", decimals: 6 };
+  /** The treasury as Save's guard reads it: SOL at this price, 20% of a $10,000 treasury. */
+  const solAt = (priceUsd: number): RuleSnapshot => snapshot({ coins: [coin({ symbol: "SOL", sharePct: 20, priceUsd }), coin({ symbol: "USDC", sharePct: 80, stable: true, priceUsd: 1 })] });
+  const level = (over: Record<string, unknown> = {}) => ({ type: "metric", signal: "coin_price_usd", coin: "SOL", threshold: 57, ...over });
+  const REACHES = { outcome: "rule", text: "if SOL reaches $57, swap 50% of it for USDT", mode: "all", terms: [level()], onBreak: { from: "SOL", to: "USDT", percent: 50 } };
+  const ABOVE = { outcome: "rule", text: "tell us if SOL goes above $57", mode: "all", terms: [level({ op: "<=" })] };
+
+  function withSnapshot(read: () => Promise<RuleSnapshot>) {
+    const { deps } = bothNetworks();
+    const ruleSnapshot = vi.fn(read);
+    const holdingsSnapshot = vi.fn(async () => {
+      throw new Error("the side chat on a page compiles on the rule snapshot, not on these holdings");
+    });
+    return { deps: { ...deps, ruleSnapshot, holdingsSnapshot, resolveToken: async () => ({ ok: true as const, token: USDT }) } satisfies OnboardingDeps, ruleSnapshot, holdingsSnapshot };
+  }
+  /** null: the page chip was removed, so no treasury is in scope. */
+  const compile = (deps: OnboardingDeps, input: Record<string, unknown>, page: PageFocus | null = focus("mainnet", "rules")) =>
+    runOnboarding({ text: String(input.text), history: page ? [focusTurn(page)] : [], focus: page ?? undefined, action: "rule", deps, model: () => scriptedModel([[{ tool: "compile_rule", input }], "Here's the rule."]) });
+
+  it("takes the direction of \"reaches $X\" from the snapshot Save holds the rule to, read for the page's treasury", async () => {
+    const { deps, ruleSnapshot, holdingsSnapshot } = withSnapshot(async () => solAt(60));
+    const run = await compile(deps, REACHES);
+    expect(ruleSnapshot).toHaveBeenCalledWith({ address: MULTISIG, network: "mainnet" }, { needsHistory: false });
+    expect(holdingsSnapshot).not.toHaveBeenCalled();
+    expect(run.ruleProposals).toEqual([expect.objectContaining({ status: "compiled", check: expect.objectContaining({ terms: [expect.objectContaining({ op: ">", threshold: 57 })], onBreak: expect.objectContaining({ kind: "swap" }) }) })]);
+  });
+
+  it("refuses a rule that is already broken on it, in Save's words, so no Add rule card is shown that Save would reject", async () => {
+    const { deps } = withSnapshot(async () => solAt(60));
+    const run = await compile(deps, ABOVE);
+    expect(run.ruleProposals).toEqual([expect.objectContaining({ status: "unsupported", reason: "SOL is already $60, above $57: this rule would break at once, so there is nothing to wait for." })]);
+    // Below the level the same rule holds and is offered.
+    expect((await compile(withSnapshot(async () => solAt(50)).deps, ABOVE)).ruleProposals).toEqual([expect.objectContaining({ status: "compiled" })]);
+  });
+
+  it("judges the whole check, with its mode: an 'any' rule with another holding term is not refused", async () => {
+    const either = { outcome: "rule", text: "tell us if SOL goes above $57 or SOL is over 40% of the treasury", mode: "any", terms: [level({ op: "<=" }), { type: "metric", signal: "coin_share", coin: "SOL", op: "<=", threshold: 40 }] };
+    const { deps } = withSnapshot(async () => solAt(60));
+    expect((await compile(deps, either)).ruleProposals).toEqual([expect.objectContaining({ status: "compiled" })]);
+  });
+
+  it("reads the price history when the rule has a 7-day term, as Save does", async () => {
+    const withWeek = { outcome: "rule", text: "tell us if SOL goes above $57 or drops 10% in 7d", mode: "any", terms: [level({ op: "<=" }), { type: "metric", signal: "coin_change", coin: "SOL", window: "7d", op: ">", threshold: -10 }] };
+    const { deps, ruleSnapshot } = withSnapshot(async () => solAt(50));
+    await compile(deps, withWeek);
+    expect(ruleSnapshot).toHaveBeenCalledWith({ address: MULTISIG, network: "mainnet" }, { needsHistory: true });
+  });
+
+  it("refuses when the snapshot can't be read, as Save does", async () => {
+    const { deps } = withSnapshot(async () => {
+      throw new Error("CoinGecko down");
+    });
+    const run = await compile(deps, ABOVE);
+    expect(run.ruleProposals).toEqual([expect.objectContaining({ status: "unsupported", reason: expect.stringContaining("can't read SOL's current price") })]);
+  });
+
+  it("reads nothing for a rule with no price level", async () => {
+    const { deps, ruleSnapshot } = withSnapshot(async () => solAt(60));
+    const stable = { outcome: "rule", text: "keep at least 30% in stablecoins", mode: "all", terms: [{ type: "metric", signal: "stable_share", op: ">=", threshold: 30 }] };
+    expect((await compile(deps, stable)).ruleProposals).toEqual([expect.objectContaining({ status: "compiled" })]);
+    expect(ruleSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("without the page (no treasury in scope) nothing changes: no snapshot is read and the check waits for the rule card", async () => {
+    const { deps, ruleSnapshot } = withSnapshot(async () => solAt(60));
+    expect((await compile(deps, ABOVE, null)).ruleProposals).toEqual([expect.objectContaining({ status: "compiled" })]);
+    expect((await compile(deps, REACHES, null)).ruleProposals).toEqual([expect.objectContaining({ status: "unsupported", reason: expect.stringContaining("can't read SOL's current price") })]);
+    expect(ruleSnapshot).not.toHaveBeenCalled();
   });
 });

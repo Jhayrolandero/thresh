@@ -6,6 +6,7 @@ import { memoryAlertStore } from "@/features/watch/data/alert-repository";
 import { memoryWatchStateStore } from "@/features/watch/data/watch-state-repository";
 import { createExplainer } from "@/features/watch/application/explain-alert";
 import { createTreasuryProcessor, type ProcessDeps, type TreasuryWorld } from "@/features/watch/application/process-treasury";
+import type { RuleFacts } from "@/features/watch/domain/alert";
 import type { UrlButton } from "@/features/telegram/domain/vote-buttons";
 
 const NOW = Date.parse("2026-12-04T10:00:00Z");
@@ -28,6 +29,11 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
     posts.push({ chatId, text, buttons });
     return 100 + posts.length;
   });
+  // The rules table as far as the tick uses it: switched on or off, and when armed (only an alert of that arm counts as its firing).
+  const rows = new Map<string, { enabled: boolean; armedAt: number }>();
+  const book = (id: string) => rows.get(id) ?? rows.set(id, { enabled: true, armedAt: 0 }).get(id)!;
+  /** The rules the tick switched off, in order. */
+  const switchedOff: string[] = [];
   const deps: ProcessDeps = {
     world: async () => current.world,
     state,
@@ -35,6 +41,15 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
     news: vi.fn(async () => [{ title: "Solana upgrade ships early", sourceName: "CoinDesk" }]),
     vote: vi.fn(async () => ({ status: "drafted" as const, squadDraftId: "draft-1" })),
     explain: createExplainer(null),
+    // Decides and writes in one step, as the repository's single UPDATE does.
+    switchOffFired: vi.fn(async (_treasury: WatchedTreasury, ids: readonly string[]) => {
+      const fired = ids.filter(
+        (id) => book(id).enabled && alerts.rows.some((a) => a.kind === "rule_broken" && (a.facts as RuleFacts).ruleId === id && (a.facts as RuleFacts).armedAt === new Date(book(id).armedAt).toISOString()),
+      );
+      for (const id of fired) book(id).enabled = false;
+      switchedOff.push(...fired);
+      return fired;
+    }),
     telegram: { groupOf: async () => (current.chat === undefined ? -100123 : current.chat), groupSize: async () => groupSize, post },
     voteUrl: async (id) => `https://explorer.solana.com/tx/${id}?cluster=devnet`,
     appBaseUrl: "http://localhost:3100",
@@ -43,7 +58,11 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
     leaseTtlMs: 120_000,
   };
   const run = () => createTreasuryProcessor(deps)(treasury, live);
-  return { current, state, alerts, posts, post, deps, run, groupSize: (n: number) => void (groupSize = n), tick: (ms: number) => void (clock += ms) };
+  /** The member turns the rule on again: armed from now, so alerts made before no longer count as its firing. */
+  const rearm = (id: string) => void Object.assign(book(id), { enabled: true, armedAt: clock });
+  /** The rule's arm as the tick reads it (rules.armed_at, ISO). */
+  const armOf = (id: string) => new Date(book(id).armedAt).toISOString();
+  return { current, state, alerts, posts, post, deps, run, book, rearm, armOf, switchedOff, groupSize: (n: number) => void (groupSize = n), tick: (ms: number) => void (clock += ms) };
 }
 
 describe("processing a treasury", () => {
@@ -98,6 +117,160 @@ describe("processing a treasury", () => {
     expect((await h.run()).alerts).toBe(0); // still broken: a state, not an event
     expect(h.alerts.rows).toHaveLength(1);
     expect(h.deps.vote).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches a price-level rule off after its alert, says so, and starts it afresh when turned on again", async () => {
+    const level = { ...rule("broken"), now: "SOL $57.30", detail: "SOL's price is $57.30, past the $57 limit.", oneShot: { armedAt: h.armOf("r1") } };
+    h.current.world = world({ rules: [level] });
+    expect((await h.run()).alerts).toBe(1);
+    expect(h.deps.vote).toHaveBeenCalledTimes(1);
+    expect(h.deps.switchOffFired).toHaveBeenCalledWith(treasury, ["r1"]);
+    expect(h.switchedOff).toEqual(["r1"]);
+    expect(h.alerts.rows[0].dedupeKey).toBe("t1:rule_broken:r1@1970-01-01T00:00:00.000Z:first");
+    expect(h.alerts.rows[0]).toMatchObject({ kind: "rule_broken", facts: { turnedOff: true, armedAt: "1970-01-01T00:00:00.000Z" } });
+    expect(h.alerts.rows[0].body).toContain("Thresh turned this rule off after it fired");
+    expect(h.posts[0].text).toContain("Turn it on again in the Rules tab to re-arm it.");
+    expect((await h.state.get("t1"))?.ruleStatuses).toEqual({});
+  });
+
+  describe("a price-level rule fires once, tracked on the rule itself (armed_at), not in the stored statuses (user, 2026-12-06)", () => {
+    const level = (status: "broken" | "ok" | "unknown", id = "r1") => ({ ...rule(status, id), now: "SOL $57.30", detail: "SOL's price is $57.30, past the $57 limit.", oneShot: { armedAt: h.armOf(id) } });
+    const brokenAlerts = () => h.alerts.rows.filter((a) => a.kind === "rule_broken");
+
+    it("retries a failed switch-off on the next tick, whatever the rule reads then, with no second alert", async () => {
+      h.current.world = world({ rules: [level("broken")] });
+      vi.mocked(h.deps.switchOffFired).mockRejectedValueOnce(new Error("database hiccup"));
+      await expect(h.run()).rejects.toThrow("database hiccup");
+      expect(brokenAlerts()).toHaveLength(1);
+      expect(h.book("r1").enabled).toBe(true); // the switch-off failed
+
+      h.tick(60_000);
+      h.current.world = world({ rules: [level("ok")] }); // the price is back under the level
+      expect(await h.run()).toMatchObject({ status: "ok", alerts: 0 });
+      expect(h.deps.switchOffFired).toHaveBeenCalledTimes(2);
+      expect(h.switchedOff).toEqual(["r1"]);
+      expect(h.book("r1").enabled).toBe(false);
+      expect(h.alerts.rows.map((a) => a.kind)).toEqual(["rule_broken"]); // no "back to OK" for a rule that is off
+      expect((await h.state.get("t1"))?.ruleStatuses).toEqual({});
+    });
+
+    it("retries it for a rule that reads unknown, and touches only fired price-level rules", async () => {
+      h.current.world = world({ rules: [level("broken", "a"), level("ok", "b"), rule("broken", "plain")] });
+      vi.mocked(h.deps.switchOffFired).mockRejectedValueOnce(new Error("down"));
+      await expect(h.run()).rejects.toThrow("down");
+      h.tick(60_000);
+      h.current.world = world({ rules: [level("unknown", "a"), level("ok", "b"), rule("broken", "plain")] });
+      await h.run();
+      expect(vi.mocked(h.deps.switchOffFired).mock.calls.map(([, ids]) => ids)).toEqual([["a", "b"], ["a", "b"]]); // only price-level rules are asked about
+      expect(h.switchedOff).toEqual(["a"]);
+      expect((await h.state.get("t1"))?.ruleStatuses).toEqual({ [`b@${h.armOf("b")}`]: "ok", plain: "broken" });
+    });
+
+    it("a tick that died after the switch-off, before saving its baseline, does not switch a rule off again once it is turned on again", async () => {
+      h.current.world = world({ rules: [level("broken")] });
+      const save = h.state.save;
+      h.state.save = async () => {
+        h.state.save = save;
+        throw new Error("baseline not saved");
+      };
+      await expect(h.run()).rejects.toThrow("baseline not saved");
+      expect(brokenAlerts()).toHaveLength(1);
+      expect(h.book("r1").enabled).toBe(false); // switched off before the tick died
+
+      h.tick(60_000);
+      h.rearm("r1"); // the price has recovered, and the member turns it on again
+      h.current.world = world({ rules: [level("ok")] });
+      expect(await h.run()).toMatchObject({ status: "ok", alerts: 0 });
+      expect(h.switchedOff).toEqual(["r1"]); // not again
+      expect(h.book("r1").enabled).toBe(true);
+      h.tick(60_000);
+      await h.run();
+      expect(h.book("r1").enabled).toBe(true);
+    });
+
+    it("turned on again, a new crossing fires once and switches it off once", async () => {
+      h.current.world = world({ rules: [level("broken")] });
+      await h.run();
+      expect(brokenAlerts()).toHaveLength(1);
+      expect(h.book("r1").enabled).toBe(false);
+
+      h.tick(60_000);
+      h.rearm("r1");
+      h.current.world = world({ rules: [level("ok")] });
+      await h.run();
+      expect(h.switchedOff).toEqual(["r1"]);
+
+      h.tick(60_000);
+      h.current.world = world({ rules: [level("broken")] }); // crosses the level again
+      expect((await h.run()).alerts).toBe(1);
+      expect(brokenAlerts()).toHaveLength(2);
+      expect(h.switchedOff).toEqual(["r1", "r1"]);
+      expect(h.book("r1").enabled).toBe(false);
+
+      h.tick(60_000);
+      h.current.world = world({ rules: [] }); // off: not read
+      expect((await h.run()).alerts).toBe(0);
+      expect(brokenAlerts()).toHaveLength(2);
+      expect(h.switchedOff).toEqual(["r1", "r1"]);
+    });
+
+    it("a tick that died before saving its baseline can't hide a new crossing once the rule is turned on again: the arm is in the alert's key", async () => {
+      h.current.world = world({ rules: [level("broken")] });
+      const save = h.state.save;
+      h.state.save = async () => {
+        h.state.save = save;
+        throw new Error("baseline not saved");
+      };
+      await expect(h.run()).rejects.toThrow("baseline not saved");
+      expect(h.book("r1").enabled).toBe(false);
+
+      h.tick(60_000);
+      h.rearm("r1");
+      h.current.world = world({ rules: [level("broken")] }); // crossed again before any tick saved a baseline: same baseline time
+      expect((await h.run()).alerts).toBe(1);
+      expect(brokenAlerts().map((a) => a.dedupeKey)).toEqual([`t1:rule_broken:r1@${new Date(0).toISOString()}:first`, `t1:rule_broken:r1@${h.armOf("r1")}:first`]);
+      expect(h.switchedOff).toEqual(["r1", "r1"]);
+      expect(h.book("r1").enabled).toBe(false);
+    });
+
+    it("a status kept under the arm before is not the new arm's: turned on again, a broken reading is a new break", async () => {
+      // "broken" stored for the arm before: a tick whose switch-off lost the race with the member turning the rule on again.
+      await h.state.save({ treasuryId: "t1", paymentCursor: null, ruleStatuses: { [`r1@${h.armOf("r1")}`]: "broken" }, lastTickAt: new Date(NOW) });
+      h.tick(60_000);
+      h.rearm("r1");
+      h.current.world = world({ rules: [level("broken")] }); // still past the level under the new arm
+      expect((await h.run()).alerts).toBe(1);
+      expect(brokenAlerts()[0].dedupeKey).toBe(`t1:rule_broken:r1@${h.armOf("r1")}:${new Date(NOW).toISOString()}`);
+      expect(h.switchedOff).toEqual(["r1"]);
+      expect((await h.state.get("t1"))?.ruleStatuses).toEqual({});
+    });
+  });
+
+  it("leaves other rules on after they break, and says nothing of it", async () => {
+    h.current.world = world({ rules: [rule("broken")] });
+    await h.run();
+    expect(h.deps.switchOffFired).not.toHaveBeenCalled();
+    expect(h.alerts.rows[0].body).not.toContain("turned this rule off");
+    expect(h.alerts.rows[0].facts).not.toHaveProperty("turnedOff");
+  });
+
+  it("does not switch a price-level rule off while it holds, or when it comes back", async () => {
+    const level = (status: "ok" | "broken") => ({ ...rule(status), oneShot: { armedAt: h.armOf("r1") } });
+    h.current.world = world({ rules: [level("ok")] });
+    await h.run();
+    expect(h.switchedOff).toEqual([]);
+    expect(h.book("r1").enabled).toBe(true);
+  });
+
+  it("a price-level tick run again from the same stored state makes no second alert and has nothing left to switch off", async () => {
+    const level = { ...rule("broken"), oneShot: { armedAt: h.armOf("r1") } };
+    h.current.world = world({ rules: [level] });
+    const before = await h.state.get("t1");
+    await h.run();
+    await h.state.save({ treasuryId: "t1", paymentCursor: before?.paymentCursor ?? null, ruleStatuses: before?.ruleStatuses ?? {}, lastTickAt: before?.lastTickAt ?? null });
+    await h.run();
+    expect(h.alerts.rows.filter((a) => a.kind === "rule_broken")).toHaveLength(1);
+    expect(h.switchedOff).toEqual(["r1"]);
   });
 
   it("puts a Vote button under a rule alert with a drafted vote only when the app has a public address; the text link always stays", async () => {

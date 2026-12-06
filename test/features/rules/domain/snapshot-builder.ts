@@ -3,6 +3,7 @@ import type { RuleSnapshot, SnapshotCoin, SnapshotPayment } from "@/features/rul
 /** A coin with the fields a test cares about. */
 export const coin = (over: Partial<SnapshotCoin> & { symbol: string; sharePct: number }): SnapshotCoin => ({
   valueUsd: over.sharePct * 100,
+  priceUsd: null,
   stable: false,
   change24hPct: null,
   ...over,

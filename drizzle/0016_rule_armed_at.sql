@@ -1,0 +1,1 @@
+ALTER TABLE "rules" ADD COLUMN "armed_at" timestamp with time zone DEFAULT now() NOT NULL;

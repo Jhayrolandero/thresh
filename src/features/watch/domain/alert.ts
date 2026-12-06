@@ -84,7 +84,17 @@ export type RuleFacts = {
   now: string;
   detail: string;
   vote: VoteFact | null;
+  /** A price-level rule that fired: it was switched off after this alert (our choice, to confirm). */
+  turnedOff?: true;
+  /**
+   * A price-level rule's arm when it was read (rules.armed_at as ISO with milliseconds, as in its status key): the rule
+   * counts as fired only by a rule_broken alert of the arm it is on now, never one of an earlier or later arm.
+   */
+  armedAt?: string;
 };
+
+/** Said under the alert of a rule that fired and was switched off: written here, never by the model. */
+export const TURNED_OFF_NOTE = "Thresh turned this rule off after it fired, so it does not alert again with every price tick. Turn it on again in the Rules tab to re-arm it.";
 export type AlertFacts = PaymentFacts | PriceFacts | RuleFacts;
 
 /** An alert before it is explained and stored. */

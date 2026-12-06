@@ -5,7 +5,7 @@ import { CHAT_COMPILE_RULE_DESCRIPTION, compileRuleInput } from "@/features/rule
 import { SOLANA_NETWORKS, type AccountInspection } from "@/features/treasury/domain/solana-account";
 
 import { DEVNET_HOLDINGS_LINE } from "../domain/onboarding-copy";
-import { RULE_CHANGES } from "../domain/proposed-action";
+import { MAX_CHOICE_RULES, RULE_CHANGES, RULE_CHOICE_ACTIONS } from "../domain/proposed-action";
 import { isRefusal, type OnboardingSession } from "./onboarding-session";
 
 const LAMPORTS_PER_SOL = 1_000_000_000;
@@ -249,7 +249,7 @@ function voteTools(session: OnboardingSession) {
   return {
     list_rules: tool({
       description:
-        "The rules of the watched treasury at an address the user wrote (its vault or its Squads multisig), each with id, status now (broken, close, ok, unknown, off) and its reading. Call it when the user asks about their rules or asks you to draft a vote (a fix) for a broken rule.",
+        "The rules of the watched treasury at an address the user wrote (its vault or its Squads multisig), each with id, status now (broken, close, ok, unknown, off) and its reading. Call it when the user asks about their rules or asks you to draft a vote (a fix) for a broken rule." + (session.proposing && session.canRuleStatus ? " In a group chat that may propose, call it only to change a rule or draft a vote; for a question about whether the rules hold, use rule_status." : ""),
       inputSchema: z.object({ address: addressInput }),
       execute: ({ address }) => safely(() => session.listRules(address)),
     }),
@@ -269,12 +269,29 @@ function changeRuleTools(session: OnboardingSession) {
   return {
     change_rule: tool({
       description:
-        "Proposes pausing, resuming or deleting one rule of the treasury. Call it only when a member asked for that, once per rule, with an id list_rules or rule_status returned in this turn (call list_rules first, unless rule_status just gave the ids; if it is unclear which rule they mean, ask instead of calling this)." + PROPOSE_ONLY,
+        "Proposes pausing, resuming or deleting one rule of the treasury. Call it only when a member asked for that, once per rule, with an id list_rules or rule_status returned in this turn (call list_rules first, unless rule_status just gave the ids; ids from earlier messages do not work). If more than one rule might be the one they mean, call choose_rule instead of guessing or asking." + PROPOSE_ONLY,
       inputSchema: z.object({
         ruleId: z.string().describe("A rule id from list_rules or rule_status in this turn."),
         change: z.enum(RULE_CHANGES).describe('"pause" turns a rule off, "resume" turns it back on, "delete" removes it.'),
       }),
       execute: ({ ruleId, change }) => safely(() => session.changeRule(ruleId, change)),
+    }),
+
+    no_change: tool({
+      description:
+        "Call it, once, after rule_status (it is not offered after list_rules), when the member did not ask for a vote or a change to a rule (they only asked a question about the rules): it records nothing, and you then answer in words from what you read. A question such as \"are our rules ok?\" or \"which rules are broken?\" asks for no change, even when earlier messages in the chat asked for a vote: call no_change. Never call it when they asked for a vote, a pause, a resume or a delete, or when they answered your question about which rule.",
+      inputSchema: z.object({}),
+      execute: () => ({ status: "no_change", note: "Nothing is recorded. Answer the question in words, using only what the rules tool returned this turn." }),
+    }),
+
+    choose_rule: tool({
+      description:
+        `Offers the group a choice of rules, as buttons, when more than one rule fits what a member asked for: a vote (action "vote": the broken rules that fit) or a pause, resume or delete. Call it once, with ids list_rules or rule_status returned in this turn and the action; never ask which rule in text and never write buttons yourself. For a vote the group also gets a button that drafts one vote for each rule, so never say you will draft one for each or for both: only that button does. Nothing changes until a tap and an admin's Save. If only one rule fits, call draft_vote or change_rule instead.` + PROPOSE_ONLY,
+      inputSchema: z.object({
+        action: z.enum(RULE_CHOICE_ACTIONS).describe('"vote" drafts a vote for a broken rule; "pause", "resume" and "delete" change a rule.'),
+        ruleIds: z.array(z.string()).min(1).max(MAX_CHOICE_RULES).describe("The ids of the rules that fit, from list_rules or rule_status in this turn."),
+      }),
+      execute: ({ action, ruleIds }) => safely(() => session.chooseRule(ruleIds, action)),
     }),
   };
 }

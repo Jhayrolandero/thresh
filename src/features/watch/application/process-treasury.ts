@@ -22,8 +22,9 @@ import {
 } from "../domain/alert";
 import { detectPaymentsOut } from "../domain/detect-payments";
 import { detectPriceMoves, type HeldCoin } from "../domain/detect-price-moves";
-import { detectRuleChanges, ruleAlertDraft, type RuleReading } from "../domain/detect-rule-changes";
+import { detectRuleChanges, forgetRules, ruleAlertDraft, type RuleReading } from "../domain/detect-rule-changes";
 import { SOURCE_PRICE_NEWS } from "../domain/alert";
+import { withTurnedOffNote } from "../domain/explain";
 import { alertsTabUrl, telegramText } from "../domain/telegram-message";
 
 /** Everything one tick reads about a treasury, in the shapes the detectors take. */
@@ -50,6 +51,12 @@ export type ProcessDeps = {
   /** Drafts (or finds) the vote for a broken rule. Never throws: a refusal says why. */
   vote(treasury: WatchedTreasury, ruleId: string): Promise<VoteResult>;
   explain(draft: AlertDraft): Promise<string>;
+  /**
+   * Switches off, among these price-level rules, each one that is on and has fired under the arm it is on now (a stored
+   * rule_broken alert whose facts.armedAt is its armed_at), deciding and writing in one step, so a rule turned on again
+   * meanwhile stays on. Returns the ids it switched off. Idempotent: a tick run again calls it again.
+   */
+  switchOffFired(treasury: WatchedTreasury, ruleIds: readonly string[]): Promise<string[]>;
   telegram: TelegramPoster;
   /** The link to a drafted vote, from the stored draft's id; null when it can't be found. */
   voteUrl(squadDraftId: string): Promise<string | null>;
@@ -159,13 +166,22 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
       drafts.push(change.kind === "rule_broken" ? withVote(draft, await deps.vote(treasury, change.reading.id)) : draft);
     }
 
-    const explained = await Promise.all(drafts.map(async (d) => ({ ...d, body: await deps.explain(d) })));
+    const explained = await Promise.all(drafts.map(async (d) => ({ ...d, body: withTurnedOffNote(await deps.explain(d), d.facts) })));
     ctx.assertLive();
 
     const chatId = await deps.telegram.groupOf(treasury.id);
     const initial = (kind: AlertDraft["kind"]): TelegramStatus => (!isPostedToTelegram(kind) ? "not_posted" : chatId === null ? "not_linked" : "pending");
     const stored = await deps.alerts.insertNew(treasury.id, explained.map((a): AlertToStore => ({ ...a, telegramStatus: initial(a.kind) })));
     result.alerts = stored.length;
+
+    // A price-level rule fires once per arm (saved, or turned on). It counts as fired when a rule_broken alert of its current
+    // arm is stored (the alert's facts carry the arm it was read under), and then it is switched off: every tick, for each one
+    // that is on, whatever it reads now, so a switch-off that failed is retried, and a rule turned on again is not (its new arm
+    // has no alert yet; checked in the same statement that switches it off). Off, the rule leaves the statuses. This runs
+    // after the alert is stored, never before.
+    const oneShot = world.rules.filter((r) => r.oneShot).map((r) => r.id);
+    ctx.assertLive();
+    const statuses = oneShot.length > 0 ? forgetRules(next, await deps.switchOffFired(treasury, oneShot)) : next;
 
     if (chatId !== null) {
       const due = await deps.alerts.awaitingPost(treasury.id, nowMs - NEW_WINDOW_MS);
@@ -179,7 +195,7 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
     }
 
     ctx.assertLive();
-    await deps.state.save({ treasuryId: treasury.id, paymentCursor: cursor, ruleStatuses: next, lastTickAt: new Date(nowMs) });
+    await deps.state.save({ treasuryId: treasury.id, paymentCursor: cursor, ruleStatuses: statuses, lastTickAt: new Date(nowMs) });
     return result;
   }
 

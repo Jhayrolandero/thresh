@@ -1,4 +1,8 @@
-import { interpretCompile, resolveAction, type CompileResult, type CompileRuleInput } from "@/features/rules/application/compile-rule";
+import { hasLevelTerm, interpretCompile, resolveAction, type CompileContext, type CompileResult, type CompileRuleInput } from "@/features/rules/application/compile-rule";
+import { snapshotHoldings } from "@/features/rules/application/rule-snapshot";
+import { needsHistory } from "@/features/rules/domain/check";
+import { coinPricesFrom, type CoinPrices } from "@/features/rules/domain/price-level";
+import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
 import type { TokenResolver } from "@/features/rules/application/resolve-swap-token";
 import { CoinGeckoRateLimitError } from "@/features/treasury/data/coingecko/errors";
 import { SolanaRpcRateLimitError } from "@/features/treasury/data/solana/errors";
@@ -32,7 +36,8 @@ import type { ChatSquad, SquadsOutcome } from "../domain/member-squads";
 import type { OnboardStep, OnboardToolName } from "../domain/onboarding";
 import { DEVNET_HOLDINGS_LINE, DEVNET_TRANSFERS_LINE, THRESH_WALLET_LINE } from "../domain/onboarding-copy";
 import { summarizeTransfers } from "../domain/transfer-summary";
-import { MAX_PROPOSED_ACTIONS, type ProposedAction, type RuleChange } from "../domain/proposed-action";
+import { CHANGE_REFUSALS } from "../domain/change-refusals";
+import { MAX_CHOICE_RULES, MAX_PROPOSED_ACTIONS, changeAction, type ProposedAction, type RuleChange, type RuleChoice, type RuleChoiceAction } from "../domain/proposed-action";
 import {
   STEP_LABELS,
   type FailureReason,
@@ -83,6 +88,8 @@ export type OnboardingDeps = {
   rename?: RenameChatDep;
   /** Without it the chat has no vote tools. */
   votes?: VoteChatDeps;
+  /** The refusal for a vote on this network when this server has no proposer key for it, else null. Checked before a group's vote is proposed or offered. */
+  voteRefusal?: (network: SolanaNetwork) => string | null;
   /** CoinGecko balances for a mainnet wallet. Only called for mainnet. The signal cancels the request. */
   getHoldings: (address: string, signal: AbortSignal) => Promise<HoldingsSummary>;
   /** Resolves the token a rule's swap action names (CoinGecko); without it such a rule is refused with the reason. */
@@ -100,6 +107,12 @@ export type OnboardingDeps = {
    * It only reads: in a proposing group each idea becomes an add-rule proposal, otherwise they are text only.
    */
   suggestRules?: (target: TreasuryTarget) => Promise<OnboardRules>;
+  /**
+   * The treasury as the watch tick reads it now, from the builder that guards Save and turning a rule on. The side chat
+   * on a treasury's page compiles a price-level rule against it, so a rule Save would refuse is refused here instead of
+   * shown as a card. Without it that chat takes the direction of "reaches $X" from holdingsSnapshot and leaves the refusal to Save.
+   */
+  ruleSnapshot?: (target: TreasuryTarget, options: { needsHistory: boolean }) => Promise<RuleSnapshot>;
   now?: () => number;
 } & TreasuryReadDeps;
 
@@ -229,6 +242,10 @@ export function createOnboardingSession(
   const votes: ChatVote[] = [];
   /** Changes proposed this turn (group chat), in the order the model sent them. */
   const actions: ProposedAction[] = [];
+  /** Which tool read the rules this turn: list_rules is the change flow's, so once it ran, the member's ask is not left unanswered (see mayLeaveUnchanged). */
+  let rulesReadBy: "list_rules" | "rule_status" | null = null;
+  /** The rules offered as buttons this turn (group chat): more than one fit what the member asked for. */
+  let offered: RuleChoice | undefined;
   /** Calls to a tool that asks for a change (group chat), whether or not a proposal came of it: the caller still gates them on admin. */
   let changeAttempts = 0;
   const attemptChange = () => {
@@ -241,11 +258,11 @@ export function createOnboardingSession(
 
   /** Records a proposal unless the cap is reached or the same one is already recorded. */
   function propose(action: ProposedAction): { ok: true } | Refusal {
-    if (actions.length >= MAX_PROPOSED_ACTIONS) return { refused: `At most ${MAX_PROPOSED_ACTIONS} changes per message.` };
+    if (actions.length >= MAX_PROPOSED_ACTIONS) return { refused: CHANGE_REFUSALS.tooManyChanges };
     const same = actions.some((a) => JSON.stringify(a) === JSON.stringify(action));
-    if (same) return { refused: "That change is already proposed in this message." };
-    if (action.kind === "rename" && actions.some((a) => a.kind === "rename")) return { refused: "One rename per message." };
-    if (action.kind === "draft_vote" && actions.some((a) => a.kind === "draft_vote")) return { refused: "One vote per message." };
+    if (same) return { refused: CHANGE_REFUSALS.alreadyProposed };
+    if (action.kind === "rename" && actions.some((a) => a.kind === "rename")) return { refused: CHANGE_REFUSALS.oneRenamePerMessage };
+    if (action.kind === "draft_vote" && actions.some((a) => a.kind === "draft_vote")) return { refused: CHANGE_REFUSALS.oneVotePerMessage };
     actions.push(action);
     return { ok: true };
   }
@@ -416,6 +433,34 @@ export function createOnboardingSession(
   }
 
   /**
+   * What a rule with a price level is compiled against (nothing is read for any other rule). The side chat on a treasury's
+   * page: the full rule snapshot from the builder that guards Save, so the direction of "reaches $X" and the refusal of a
+   * rule that is already broken are decided as Save decides them (a failed read is null: refused, as Save refuses it). A
+   * group chat: only its treasury's coin prices, for the direction; its proposals are held to the full snapshot before the
+   * group sees them (ask-thresh). No treasury in scope: nothing, and the rule card is checked on the holdings later.
+   */
+  async function levelContext(input: CompileRuleInput): Promise<Pick<CompileContext, "snapshot" | "prices">> {
+    if (!hasLevelTerm(input)) return {};
+    const terms = input.terms ?? [];
+    const page = proposing || options.scope ? undefined : focus;
+    if (page && deps.ruleSnapshot) {
+      const target = { address: page.address, network: page.network };
+      return { snapshot: await deps.ruleSnapshot(target, { needsHistory: needsHistory({ terms }) }).catch(() => null) };
+    }
+    return { prices: await levelPrices(proposing ?? options.scope ?? focus) };
+  }
+
+  /** The coin prices of a treasury, to pick the direction of "reaches $X". undefined: no treasury (or no reader); null: the read failed. */
+  async function levelPrices(target: TreasuryTarget | undefined): Promise<CoinPrices | null | undefined> {
+    if (!target || !deps.holdingsSnapshot) return undefined;
+    try {
+      return coinPricesFrom(snapshotHoldings(await deps.holdingsSnapshot(target, signal), target.network));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * A rule the member wrote in this message, compiled by the model and
    * checked here (schema, numbers from the message). No row: the rule shows
    * as a card under the answer. Coins are checked against the holdings later.
@@ -431,7 +476,7 @@ export function createOnboardingSession(
         { id: `compile_rule:${compileCalls++}`, tool: "compile_rule", target: describeRuleTarget(input.text), by: "agent" },
         async () => {
           const swapTo = await resolveAction(input, deps.resolveToken);
-          return interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, chooseNumbers: true, heldCoins: null, swapTo });
+          return interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, chooseNumbers: true, heldCoins: null, swapTo, ...(await levelContext(input)) });
         },
         (compiled) => describeCompile(compiled.status),
       );
@@ -466,6 +511,7 @@ export function createOnboardingSession(
             ? listed.filter((r) => r.treasury.network === focus.network)
             : listed;
         for (const rule of own) listedRules.set(rule.id, rule);
+        rulesReadBy = "list_rules";
         return own;
       },
       describeRules,
@@ -482,9 +528,9 @@ export function createOnboardingSession(
   async function draftVote(ruleId: string) {
     attemptChange();
     const rule = listedRules.get(ruleId);
-    if (!deps.votes || !rule) return { refused: "Only a rule id list_rules returned in this turn can get a vote." };
+    if (!deps.votes || !rule) return { refused: CHANGE_REFUSALS.voteNeedsListedRule };
     if (proposing) return proposeVote(rule);
-    if (votes.length > 0) return { refused: "One vote per message." };
+    if (votes.length > 0) return { refused: CHANGE_REFUSALS.oneVotePerMessage };
     let outcome: DraftOutcome;
     const votesDep = deps.votes;
     try {
@@ -543,7 +589,9 @@ export function createOnboardingSession(
 
   /** Group chat: a vote is only proposed (the rule must be broken now); an admin's Save drafts it. */
   function proposeVote(rule: ChatRule) {
-    if (rule.status !== "broken") return { refused: "That rule isn't broken now, so there is nothing to draft a vote for." };
+    const noKey = deps.voteRefusal?.(rule.treasury.network);
+    if (noKey) return { refused: noKey };
+    if (rule.status !== "broken") return { refused: CHANGE_REFUSALS.notBroken };
     const recorded = propose({ kind: "draft_vote", ruleId: rule.id, ruleText: rule.text, network: rule.treasury.network });
     return isRefusal(recorded) ? recorded : { status: "proposed", note: PROPOSED_NOTE };
   }
@@ -552,13 +600,38 @@ export function createOnboardingSession(
   async function changeRule(ruleId: string, change: RuleChange) {
     attemptChange();
     const rule = listedRules.get(ruleId);
-    if (!proposing || !rule) return { refused: "Only a rule id list_rules returned in this turn can be changed." };
-    const action: ProposedAction =
-      change === "delete"
-        ? { kind: "delete_rule", ruleId: rule.id, ruleText: rule.text }
-        : { kind: "set_rule_enabled", ruleId: rule.id, ruleText: rule.text, enabled: change === "resume" };
-    const recorded = propose(action);
+    if (!proposing || !rule) return { refused: CHANGE_REFUSALS.changeNeedsListedRule };
+    const recorded = propose(changeAction(change, rule));
     return isRefusal(recorded) ? recorded : { status: "proposed", note: PROPOSED_NOTE };
+  }
+
+  /**
+   * Group chat: more than one rule fits what the member asked for (a vote, or a pause, resume or delete). The
+   * group is shown one button per rule instead of the model asking in text; each tap makes the same proposal
+   * the model would have recorded for that rule. The candidates are rules list_rules or rule_status returned
+   * this turn; a vote is only offered for broken ones. One left: that is just the proposal, recorded now.
+   */
+  async function chooseRule(ruleIds: readonly string[], action: RuleChoiceAction) {
+    attemptChange();
+    if (!proposing || !deps.votes) return { refused: CHANGE_REFUSALS.choiceUnavailable };
+    if (offered) return { refused: CHANGE_REFUSALS.oneChoicePerMessage };
+    const ids = [...new Set(ruleIds)];
+    const listed = ids.flatMap((id) => listedRules.get(id) ?? []);
+    if (listed.length !== ids.length) return { refused: CHANGE_REFUSALS.choiceNeedsListedRules };
+    const fits = action === "vote" ? listed.filter((r) => r.status === "broken") : listed;
+    if (action === "vote") {
+      const noKey = fits.map((r) => deps.voteRefusal?.(r.treasury.network)).find((refusal) => refusal);
+      if (noKey) return { refused: noKey };
+    }
+    if (fits.length === 0) return { refused: CHANGE_REFUSALS.noneBroken };
+    if (fits.length > MAX_CHOICE_RULES) return { refused: CHANGE_REFUSALS.tooManyToChoose };
+    if (fits.length === 1) return action === "vote" ? proposeVote(fits[0]) : changeRule(fits[0].id, action);
+    offered = { action, network: fits[0].treasury.network, rules: fits.map((r) => ({ id: r.id, text: r.text, reading: r.now })) };
+    return {
+      status: "offered",
+      rules: offered.rules.length,
+      note: `The group now sees a button for each rule${action === "vote" ? " and one that drafts them all" : ""}: nothing has changed yet. Write at most one short line, and do not say you will draft, pause, resume or delete anything for each or for both: only a tap does.`,
+    };
   }
 
   /**
@@ -722,11 +795,12 @@ export function createOnboardingSession(
     // A proposing group may go on to draft a vote or change a rule in the same message ("what's broken? draft fixes"):
     // the ids are handed out and kept, as list_rules does. Elsewhere this stays a read that opens nothing.
     if (proposing) for (const rule of listed) listedRules.set(rule.id, rule);
+    rulesReadBy ??= "rule_status";
     return {
       rules: listed.map((r) => ({ ...(proposing ? { id: r.id } : {}), text: r.text, status: r.status, now: r.now, network: r.treasury.network })),
       broken: listed.filter((r) => r.status === "broken").length,
       note: proposing
-        ? "Status is as of this call. Say which rules hold and which are broken, using only these. If the member asked for fixes, call draft_vote once for the broken rule they mean (ids are in this result); it only records a proposal."
+        ? "Status is as of this call. Say which rules hold and which are broken, using only these. If the member asked for fixes, call draft_vote once for the broken rule they mean (ids are in this result); if several broken rules fit and they did not say which, call choose_rule with action \"vote\" and their ids instead. Both only record a proposal or offer buttons."
         : "Status is as of this call. Say which rules hold and which are broken, using only these.",
     };
   }
@@ -825,9 +899,19 @@ export function createOnboardingSession(
     listRules,
     draftVote,
     changeRule,
+    chooseRule,
     rename,
     /** Treasuries renamed this turn: the page refreshes its sidebar and header. */
     renamed: (): ChatRename[] => [...renamed],
+    /**
+     * Whether the model may end a proposing group's turn without proposing anything after reading the rules: only
+     * when they were read by rule_status (the read-only tool), or when it is the only way to read them. After
+     * list_rules (the change flow's tool) the member's ask must end in a proposal or the buttons: a model left
+     * that way out used it for "pause the single coin rule" (live check, 2026-12-06).
+     */
+    mayLeaveUnchanged: () => rulesReadBy !== "list_rules" || deps.rules === undefined,
+    /** Whether a rule id is one list_rules or rule_status returned this turn (the only ids a trace may keep). */
+    isListedRule: (id: string): boolean => listedRules.has(id),
     /** True once list_rules returned rules this turn: draft_vote has ids to work with. */
     hasListedRules: () => listedRules.size > 0,
     /** The rename tool exists only when the server wired it, or in a group chat (where it only proposes). */
@@ -848,6 +932,8 @@ export function createOnboardingSession(
     proposing: proposing !== undefined,
     /** Changes proposed this turn, for an admin to confirm. */
     actions: (): ProposedAction[] => [...actions],
+    /** The rules offered as buttons this turn, when more than one fit. */
+    ruleChoice: (): RuleChoice | undefined => offered,
     /** True when the model called a tool that asks for a change, even one that was refused. */
     changeRequested: () => changeAttempts > 0,
     /** Votes drafted (or found open) this turn. */

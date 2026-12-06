@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createActionFinisher, createCallbackHandler, type SaveJob } from "@/features/telegram/application/handle-callback";
-import { UNCONFIRMED_TEXT, failedText } from "@/features/telegram/domain/pending-action";
+import { UNCONFIRMED_TEXT, failedText, proposalText } from "@/features/telegram/domain/pending-action";
 import { ACTION_TTL_MS, callbackData } from "@/features/telegram/domain/pending-action";
 import { telegramActions } from "@/features/treasury/data/db/schema";
 
@@ -64,7 +64,7 @@ describe("a tapped Save handed to a workflow run (real repositories, fake Telegr
     await finisher.finishById(dispatched[0].actionId, dispatched[0].callback);
     expect(execute).toHaveBeenCalledOnce();
     expect((await database.telegram.getAction(action.id))?.status).toBe("saved");
-    expect(api.edits.map((e) => e.text)).toEqual(['Saved by @maya\nAdded: "keep at least 30% in stablecoins"']);
+    expect(api.edits.map((e) => e.text)).toEqual([`${proposalText(stableRuleAction())}\n\nSaved by @maya\nAdded: "keep at least 30% in stablecoins"`]);
   });
 
   it("a run that cannot be started marks the action failed and says so on its message", async () => {
@@ -72,7 +72,7 @@ describe("a tapped Save handed to a workflow run (real repositories, fake Telegr
     const action = await pending();
     await handler()(tap(callbackData(action.id, "save")));
     expect((await database.telegram.getAction(action.id))?.status).toBe("failed");
-    expect(api.edits).toEqual([{ chatId: CHAT, messageId: 900, text: failedText("something went wrong. Nothing was changed.") }]);
+    expect(api.edits).toEqual([{ chatId: CHAT, messageId: 900, text: `${proposalText(stableRuleAction())}\n\n${failedText("something went wrong. Nothing was changed.")}` }]);
   });
 
   it("a run that died mid-way: the action still running is marked failed and its message says the outcome is unconfirmed", async () => {
@@ -82,7 +82,7 @@ describe("a tapped Save handed to a workflow run (real repositories, fake Telegr
     await finisher.unconfirmed(action.id, dispatched[0].callback);
     await finisher.unconfirmed(action.id, dispatched[0].callback);
     expect((await database.telegram.getAction(action.id))?.status).toBe("failed");
-    expect(api.edits).toEqual([{ chatId: CHAT, messageId: 900, text: UNCONFIRMED_TEXT }]);
+    expect(api.edits).toEqual([{ chatId: CHAT, messageId: 900, text: `${proposalText(stableRuleAction())}\n\n${UNCONFIRMED_TEXT}` }]);
   });
 
   it("an action the run had already finished is left alone by the unconfirmed step", async () => {
@@ -92,7 +92,7 @@ describe("a tapped Save handed to a workflow run (real repositories, fake Telegr
     await finisher.finishById(action.id, dispatched[0].callback);
     await finisher.unconfirmed(action.id, dispatched[0].callback);
     expect((await database.telegram.getAction(action.id))?.status).toBe("saved");
-    expect(api.edits.map((e) => e.text)).not.toContain(UNCONFIRMED_TEXT);
+    expect(api.edits.map((e) => e.text).join("\n")).not.toContain(UNCONFIRMED_TEXT);
   });
 });
 

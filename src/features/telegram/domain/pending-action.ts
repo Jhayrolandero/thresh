@@ -62,6 +62,22 @@ export function proposalText(action: ProposedAction): string {
 /** Under every proposal, so the group knows who may tap and for how long. */
 export const PROPOSAL_FOOTER = "A group admin can tap Save or Cancel. This expires in 10 minutes.";
 
+/** Telegram refuses a message longer than this (sendMessage / editMessageText "text"). */
+export const MAX_MESSAGE_CHARS = 4096;
+
+/**
+ * A proposal's message once it has an outcome (saved, cancelled, failed, expired): the proposal itself, so the
+ * group keeps what was proposed, then the outcome on its own line. The proposal is cut short with an
+ * ellipsis when the whole would pass Telegram's limit; the outcome line always stays.
+ */
+export function withOutcome(action: ProposedAction, heading: string | null, outcome: string): string {
+  const head = heading ? `${heading}\n` : "";
+  const room = MAX_MESSAGE_CHARS - head.length - outcome.length - 2;
+  const proposal = proposalText(action);
+  if (room < 2) return `${head}${outcome}`.slice(0, MAX_MESSAGE_CHARS);
+  return `${head}${proposal.length <= room ? proposal : `${proposal.slice(0, room - 1).trimEnd()}…`}\n\n${outcome}`;
+}
+
 export const savedText = (by: string, detail: string): string => `Saved by ${by}\n${detail}`;
 export const cancelledText = (by: string): string => `Cancelled by ${by}`;
 export const EXPIRED_TEXT = "Expired. Nothing was changed. Ask again if you still want it.";

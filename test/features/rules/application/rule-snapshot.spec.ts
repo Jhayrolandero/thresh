@@ -4,7 +4,7 @@ import { ruleSnapshotFrom, snapshotHoldings, snapshotPayments } from "@/features
 import type { HoldingsSnapshot } from "@/features/treasury/application/holdings-source";
 import type { TreasurySources } from "@/features/treasury/application/treasury-sources";
 import { DEVNET_UNAVAILABLE } from "@/features/treasury/application/dashboard-tiles";
-import { STABLECOIN_MINTS } from "@/features/treasury/domain/coin-mints";
+import { NATIVE_SOL_ADDRESS, STABLECOIN_MINTS, WRAPPED_SOL_MINT } from "@/features/treasury/domain/coin-mints";
 import type { Holding } from "@/features/treasury/domain/holding";
 import type { Transfer } from "@/features/treasury/domain/transfer";
 
@@ -32,10 +32,10 @@ const HOLDINGS: HoldingsSnapshot = {
   holdingCount: 4,
   truncated: false,
   holdings: [
-    holding({ tokenAddress: "sol", symbol: "SOL", valueUsd: 600, priceChange24hPct: -4 }),
+    holding({ tokenAddress: "sol", symbol: "SOL", valueUsd: 600, priceUsd: 57.3, priceChange24hPct: -4 }),
     holding({ tokenAddress: USDC, symbol: "USDC", valueUsd: 300, priceChange24hPct: 0 }),
     // Same ticker, another mint: one coin; the larger one's change speaks for both.
-    holding({ tokenAddress: "fake-usdc", symbol: "usdc", valueUsd: 100, priceChange24hPct: 9 }),
+    holding({ tokenAddress: "fake-usdc", symbol: "usdc", valueUsd: 100, priceUsd: 0.5, priceChange24hPct: 9 }),
     // Unpriced: left out, never counted as 0.
     holding({ tokenAddress: "dust", symbol: "DUST", valueUsd: null }),
   ],
@@ -45,14 +45,53 @@ describe("snapshotHoldings", () => {
   it("one entry per ticker, largest first, with shares and the stablecoin share", () => {
     const s = snapshotHoldings(HOLDINGS, "mainnet");
     expect(s.coins).toEqual([
-      { symbol: "SOL", valueUsd: 600, sharePct: 60, stable: false, change24hPct: -4 },
+      { symbol: "SOL", valueUsd: 600, priceUsd: 57.3, sharePct: 60, stable: false, change24hPct: -4 },
       // Not every USDC mint is a known stablecoin, so the merged coin is not flagged as one…
-      { symbol: "USDC", valueUsd: 400, sharePct: 40, stable: false, change24hPct: 0 },
+      { symbol: "USDC", valueUsd: 400, priceUsd: null, tickerShared: true, sharePct: 40, stable: false, change24hPct: 0 },
     ]);
     // …but the real USDC still counts toward stablecoins (from the mints, before grouping).
     expect(s.stableValueUsd).toBe(300);
     expect(s.stableSharePct).toBe(30);
     expect(s.totalValueUsd).toBe(1000);
+  });
+
+  it("carries each coin's unit price from the same read as its value; a ticker two tokens share has none (never one picked by size)", () => {
+    const prices = snapshotHoldings(HOLDINGS, "mainnet").coins.map((c) => [c.symbol, c.priceUsd, c.tickerShared]);
+    expect(prices).toEqual([["SOL", 57.3, undefined], ["USDC", null, true]]);
+    // Whichever position is larger, the price stays unknown.
+    const flipped = { ...HOLDINGS, holdings: HOLDINGS.holdings.map((h) => (h.tokenAddress === "fake-usdc" ? { ...h, valueUsd: 900 } : h)) };
+    expect(snapshotHoldings(flipped, "mainnet").coins.find((c) => c.symbol === "USDC")).toMatchObject({ priceUsd: null, tickerShared: true });
+  });
+
+  it("a ticker is shared by every mint with a balance, priced or not: a lookalike that gains or loses a price never moves the one watched", () => {
+    const sol = holding({ tokenAddress: "sol", symbol: "SOL", valueUsd: 600, priceUsd: 57.3 });
+    const lookalike = (over: Partial<Holding>) => holding({ tokenAddress: "fake-sol", symbol: "SOL", balance: 1_000, ...over });
+    const coinOf = (holdings: Holding[]) => snapshotHoldings({ totalValueUsd: 600, holdingCount: holdings.length, truncated: false, holdings }, "mainnet").coins.find((c) => c.symbol === "SOL");
+    expect(coinOf([sol])).toMatchObject({ priceUsd: 57.3 });
+    expect(coinOf([sol])?.tickerShared).toBeUndefined();
+    // The lookalike has no price today (filtered from the coins), and still makes the ticker shared.
+    expect(coinOf([sol, lookalike({ valueUsd: null, priceUsd: null })])).toMatchObject({ priceUsd: null, tickerShared: true, valueUsd: 600 });
+    // With a price tomorrow, still shared (not swapped to the lookalike's price, whichever is larger).
+    expect(coinOf([sol, lookalike({ valueUsd: 9_000, priceUsd: 9 })])).toMatchObject({ priceUsd: null, tickerShared: true });
+    // A mint with no balance left is not a token held.
+    expect(coinOf([sol, lookalike({ balance: 0, valueUsd: null })])).toMatchObject({ priceUsd: 57.3 });
+  });
+
+  it("native SOL and wrapped SOL are one asset: a vault holding both reads one price and is no clash; a third mint called SOL still is", () => {
+    const native = holding({ tokenAddress: NATIVE_SOL_ADDRESS, symbol: "SOL", valueUsd: 400, priceUsd: 57.3, balance: 7 });
+    const wrapped = holding({ tokenAddress: WRAPPED_SOL_MINT, symbol: "SOL", valueUsd: 200, priceUsd: 57.3, balance: 3.5 });
+    const third = holding({ tokenAddress: "fake-sol", symbol: "SOL", valueUsd: null, priceUsd: null, balance: 1_000 });
+    const sol = (holdings: Holding[]) => snapshotHoldings({ totalValueUsd: 600, holdingCount: holdings.length, truncated: false, holdings }, "mainnet").coins.find((c) => c.symbol === "SOL");
+    expect(sol([native, wrapped])).toMatchObject({ valueUsd: 600, priceUsd: 57.3 });
+    expect(sol([native, wrapped])?.tickerShared).toBeUndefined();
+    // Wrapped SOL priced and native unpriced (or the reverse) still one asset.
+    expect(sol([native, { ...wrapped, valueUsd: null, priceUsd: null }])).toMatchObject({ priceUsd: 57.3 });
+    expect(sol([native, wrapped, third])).toMatchObject({ priceUsd: null, tickerShared: true });
+    expect(sol([wrapped, third])).toMatchObject({ priceUsd: null, tickerShared: true });
+  });
+
+  it("a devnet coin has no price a level can read (its balance is only valued at the mainnet price)", () => {
+    expect(snapshotHoldings(HOLDINGS, "devnet").coins.map((c) => c.priceUsd)).toEqual([null, null]);
   });
 
   it("a known stablecoin mint counts toward the stablecoin share", () => {

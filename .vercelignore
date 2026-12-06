@@ -1,0 +1,5 @@
+# Never upload local secrets with `vercel deploy`: env vars come from the Vercel project settings.
+.env
+.env.*
+!.env.example
+.keys/

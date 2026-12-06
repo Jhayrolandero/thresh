@@ -6,9 +6,9 @@ export type TelegramApi = {
   /** A message with Save and Cancel buttons (their callback data); the sent message's id. */
   sendWithButtons(chatId: number, text: string, options: { replyToMessageId?: number; save: string; cancel: string }): Promise<number>;
   /** A message with one button per choice (label and callback data); the sent message's id. */
-  sendChoices(chatId: number, text: string, options: { replyToMessageId?: number; choices: { label: string; data: string }[] }): Promise<number>;
+  sendChoices(chatId: number, text: string, options: { replyToMessageId?: number; choices: { label: string; data: string; row?: number }[] }): Promise<number>;
   /** Replaces the buttons of a message sent with sendChoices (a new page of them), keeping its text. */
-  editChoices(chatId: number, messageId: number, text: string, choices: { label: string; data: string }[]): Promise<void>;
+  editChoices(chatId: number, messageId: number, text: string, choices: { label: string; data: string; row?: number }[]): Promise<void>;
   /** Replaces a bot message's text; its buttons become these link buttons (none: they go away). */
   editMessage(chatId: number, messageId: number, text: string, buttons?: readonly UrlButton[]): Promise<void>;
   /** Ends the button's spinner; the text shows to the person who tapped (as a pop-up with alert). */

@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, sql } from "drizzle-orm";
 
-import { rules } from "@/features/treasury/data/db/schema";
+import { alerts, rules } from "@/features/treasury/data/db/schema";
 import type { TreasuryDb } from "@/features/treasury/data/db/treasury-repository";
 
 import type { Rule, RuleDraft } from "../domain/rule";
@@ -32,14 +32,52 @@ export class RuleRepository {
       .returning();
   }
 
-  /** Turns a rule on or off. Null when the treasury has no such rule. */
+  /** Turns a rule on or off. Turning on arms it again (armed_at = now, in the same UPDATE), so alerts made before no longer count as its firing. Null when the treasury has no such rule. */
   async setEnabled(treasuryId: string, id: string, enabled: boolean): Promise<Rule | null> {
     const [row] = await this.db
       .update(rules)
-      .set({ enabled })
+      .set(enabled ? { enabled, armedAt: sql`now()` } : { enabled })
       .where(and(eq(rules.id, id), eq(rules.treasuryId, treasuryId)))
       .returning();
     return row ?? null;
+  }
+
+  /**
+   * Switches off, among the given rules of the treasury, each one that is on and has fired under the arm it is on now;
+   * returns the ids it switched off. One UPDATE whose WHERE holds the whole condition, so the row is checked as it is when
+   * it is written: a rule turned on again (a new armed_at) after the caller chose these ids, or after the tick read it, is
+   * left on. Neon's HTTP driver has no interactive transactions, so a read here and a write after it could undo that.
+   */
+  async switchOffFired(treasuryId: string, ids: readonly string[]): Promise<string[]> {
+    if (ids.length === 0) return [];
+    const done = await this.db
+      .update(rules)
+      .set({ enabled: false })
+      .where(and(eq(rules.treasuryId, treasuryId), inArray(rules.id, [...ids]), eq(rules.enabled, true), this.firedUnderArm()))
+      .returning({ id: rules.id });
+    return done.map((r) => r.id);
+  }
+
+  /**
+   * A rule has fired under the arm it is on: a stored rule_broken alert for it whose facts.armedAt is the row's armed_at,
+   * to the millisecond (the tick writes rules.armed_at as JS reads it, toISOString; Postgres keeps microseconds, and both
+   * sides drop them). Matched by identity, not by time, so an alert of an earlier arm never counts, nor one written for the
+   * arm before after the rule was turned on again. Alerts with no armedAt (from before this field) never count.
+   */
+  private firedUnderArm() {
+    return exists(
+      this.db
+        .select({ one: sql`1` })
+        .from(alerts)
+        .where(
+          and(
+            eq(alerts.treasuryId, rules.treasuryId),
+            eq(alerts.kind, "rule_broken"),
+            sql`${alerts.facts}->>'ruleId' = ${rules.id}::text`,
+            sql`${alerts.facts}->>'armedAt' = to_char(date_trunc('milliseconds', ${rules.armedAt}) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+          ),
+        ),
+    );
   }
 
   /** Deletes a rule. Returns whether one was removed. */

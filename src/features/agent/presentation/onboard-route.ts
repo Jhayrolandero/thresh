@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { CompileResult } from "@/features/rules/application/compile-rule";
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
 import { createTokenResolver } from "@/features/rules/application/resolve-swap-token";
-import { suggestNewRules, suggestRules } from "@/features/rules/application/server-rules";
+import { suggestNewRules, suggestRules, treasurySnapshot } from "@/features/rules/application/server-rules";
 import { readServerHoldingsSnapshot } from "@/features/treasury/application/server-holdings-snapshot";
 import { loadTokenPools } from "@/features/treasury/application/get-dashboard";
 import { getAlertHistory } from "@/features/watch/application/server-alerts";
@@ -13,7 +13,7 @@ import { renameServerTreasuriesAt } from "@/features/treasury/application/server
 import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/server-client";
 import { readServerHoldings } from "@/features/treasury/data/coingecko/server-holdings";
 import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rpc";
-import { draftVoteForRule, listRulesAt, listVoteStatus } from "@/features/vote-drafts/application/server-vote-drafts";
+import { draftVoteForRule, listRulesAt, listVoteStatus, voteRefusalFor } from "@/features/vote-drafts/application/server-vote-drafts";
 import { checkEditRightsFor, resolveWatchOwner, sessionFromRequest } from "@/features/auth/application/server-auth";
 import { EditRefusedError, rowsAt } from "@/features/auth/domain/edit-rights";
 import { squadsVaultIndex } from "@/features/treasury/data/solana/squads";
@@ -172,6 +172,7 @@ export function createServerOnboardingDeps(wallet: string | null = null): Onboar
         return outcome;
       },
     },
+    voteRefusal: voteRefusalFor,
     resolveToken: createTokenResolver(coingecko),
     coingecko,
     // The same rule evaluation the dashboard shows; read-only.
@@ -182,6 +183,8 @@ export function createServerOnboardingDeps(wallet: string | null = null): Onboar
     alertHistory: getAlertHistory,
     voteStatus: listVoteStatus,
     suggestRules: suggestNewRules,
+    // A price-level rule compiled in the side chat on a treasury's page is held to the snapshot Save holds it to.
+    ruleSnapshot: treasurySnapshot,
     wallet,
     squads: {
       // Rate limits are waited out by the search itself (it knows the public RPC's pace), not by the client.

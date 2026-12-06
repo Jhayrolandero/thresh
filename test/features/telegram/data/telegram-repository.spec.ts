@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import * as schema from "@/features/treasury/data/db/schema";
-import { linkCodes, telegramActions, telegramLinks, treasuries } from "@/features/treasury/data/db/schema";
+import { linkCodes, telegramActions, telegramChoices, telegramLinks, treasuries } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
 import { LinkCodeTakenError, TelegramRepository } from "@/features/telegram/data/telegram-repository";
 
@@ -213,6 +213,61 @@ describe("TelegramRepository (in-process Postgres, real migration files)", () =>
       expect(await repo.claimChoice(made.id, at(2))).toBeNull();
       const late = await ask();
       expect(await repo.claimChoice(late.id, at(10))).toBeNull();
+    });
+
+    describe("a \"Which rule?\" question (kind vote_rule or change_rule, in the same table)", () => {
+      const rules = [{ id: "r1", text: "Keep SOL under 40%" }, { id: "r2", text: "Keep 30% in stablecoins" }];
+      const ruleAsk = (choice: Parameters<typeof repo.createRuleChoice>[0]["choice"] = { action: "vote", network: "devnet", rules }) =>
+        repo.createRuleChoice({ chatId: SUPERGROUP, askedBy: 501, messageId: 42, text: "draft a vote", treasuryId: pyth, choice, expiresAt: at(10), now: at(0) });
+
+      it("keeps the rules, what was asked for and the treasury, and reads them back", async () => {
+        const vote = await ruleAsk();
+        expect(vote).toMatchObject({ kind: "vote_rule", chatId: SUPERGROUP, askedBy: 501, messageId: 42, treasuryId: pyth, network: "devnet", action: "vote", rules, status: "pending", expiresAt: at(10) });
+        expect(await repo.getChoice(vote.id)).toEqual(vote);
+        for (const action of ["pause", "resume", "delete"] as const) {
+          const change = await ruleAsk({ action, network: "mainnet", rules });
+          expect(await repo.getChoice(change.id)).toMatchObject({ kind: "change_rule", action, network: "mainnet", rules });
+        }
+      });
+
+      it("is claimed once like the treasury question, and swept with it", async () => {
+        const made = await ruleAsk();
+        const [first, second] = await Promise.all([repo.claimChoice(made.id, at(1)), repo.claimChoice(made.id, at(1))]);
+        expect([first, second].filter(Boolean)).toHaveLength(1);
+        expect(first ?? second).toMatchObject({ kind: "vote_rule", status: "picked" });
+        const old = await ruleAsk();
+        await ask({ now: at(11), expiresAt: at(21) });
+        expect(await repo.getChoice(old.id)).toBeNull();
+      });
+
+      it("a stored part that cannot be read reads as missing", async () => {
+        const made = await ruleAsk();
+        await db.update(telegramChoices).set({ ruleChoice: { rules: "nope" } }).where(eq(telegramChoices.id, made.id));
+        expect(await repo.getChoice(made.id)).toBeNull();
+      });
+
+      it("with a request key it is stored once: a retried step gets the same question back, picker message included", async () => {
+        const first = await repo.createRuleChoice({ chatId: SUPERGROUP, askedBy: 501, messageId: 42, text: "draft a vote", treasuryId: pyth, choice: { action: "vote", network: "devnet", rules }, expiresAt: at(10), now: at(0), requestKey: "step_01:picker" });
+        expect(first.pickerMessageId).toBeNull();
+        await repo.setChoiceMessage(first.id, 901);
+        const again = await repo.createRuleChoice({ chatId: SUPERGROUP, askedBy: 501, messageId: 42, text: "draft a vote", treasuryId: pyth, choice: { action: "vote", network: "devnet", rules }, expiresAt: at(10), now: at(0), requestKey: "step_01:picker" });
+        expect(again).toMatchObject({ id: first.id, pickerMessageId: 901 });
+        const other = await repo.createRuleChoice({ chatId: SUPERGROUP, askedBy: 501, messageId: 42, text: "draft a vote", treasuryId: pyth, choice: { action: "vote", network: "devnet", rules }, expiresAt: at(10), now: at(0), requestKey: "step_02:picker" });
+        expect(other.id).not.toBe(first.id);
+        expect(await db.select().from(telegramChoices).where(eq(telegramChoices.requestKey, "step_01:picker"))).toHaveLength(1);
+      });
+
+      it("a treasury question is keyed the same way; without a key every call is a new question", async () => {
+        const first = await ask({ requestKey: "step_01:picker" });
+        expect((await ask({ requestKey: "step_01:picker" })).id).toBe(first.id);
+        expect((await ask()).id).not.toBe((await ask()).id);
+      });
+
+      it("a treasury question has no rule part and keeps reading as one", async () => {
+        const made = await ask();
+        expect(made.kind).toBe("treasury");
+        expect(await repo.getChoice(made.id)).toEqual(made);
+      });
     });
 
     it("sweeps the chat's expired questions when a new one is made, and no other chat's", async () => {

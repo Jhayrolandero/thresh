@@ -1,5 +1,5 @@
-import { formatPct, formatUsd } from "./format";
-import type { RuleSnapshot, SnapshotCoin, SnapshotPayment } from "./snapshot";
+import { formatPct, formatPrice, formatUsd } from "./format";
+import { sharedTickerReason, type RuleSnapshot, type SnapshotCoin, type SnapshotPayment } from "./snapshot";
 
 /**
  * The harness's capability set: every signal a rule can be checked on, in one
@@ -34,6 +34,12 @@ export type SignalSpec = {
   unit: "pct" | "usd";
   /** Changes are shown with a sign (+4.1%, −2.3%). */
   signed: boolean;
+  /**
+   * A price level: one coin's USD price against a level the member names. Such a rule is shown with cents, names
+   * one coin (never "any"), is refused when the price is already past the level, and fires once: after its
+   * alert the rule is switched off (our choice, to confirm), so cent-level jitter around the level cannot repeat it.
+   */
+  priceLevel?: true;
   coin: "required" | "none";
   window: "required" | "none";
   /** The data source behind it, as shown to members. */
@@ -140,6 +146,23 @@ const SIGNAL_SPECS = {
     phrase: () => "the treasury's total value",
     read: (s) => (s.holdings.status === "ok" ? { value: s.holdings.data.totalValueUsd } : { unknown: s.holdings.reason }),
   },
+  coin_price_usd: {
+    family: "Price",
+    description: "One coin's price per unit, in USD (a level such as $57). coin: a ticker (not \"any\").",
+    unit: "usd",
+    signed: false,
+    priceLevel: true,
+    coin: "required",
+    window: "none",
+    source: BALANCES,
+    phrase: ({ coin }) => `${coinName(coin)}'s price`,
+    read: (s, args, bound) => {
+      if (args.coin === ANY_COIN) return { unknown: "A price level needs one coin, not every coin." };
+      const shared = s.holdings.status === "ok" && s.holdings.data.coins.some((c) => c.symbol === (args.coin ?? "").toUpperCase() && c.tickerShared);
+      if (shared) return { unknown: sharedTickerReason(coinName(args.coin)) };
+      return coinReading(s, args, bound, (c) => c.priceUsd, `${coinName(args.coin)} has no USD price to check (devnet coins have none).`);
+    },
+  },
   coin_change: {
     family: "Price",
     description: 'A coin\'s price change over the window, in percent (a 15% drop is -15). coin: a ticker, or "any" for every coin. window: "24h" or "7d".',
@@ -228,13 +251,14 @@ export type PaymentField = keyof typeof PAYMENT_OUT.fields;
 export const PAYMENT_FIELD_NAMES = Object.keys(PAYMENT_OUT.fields) as [PaymentField, ...PaymentField[]];
 
 /** A reading as shown in the "Now" column: "SOL 55%", "−2.3%", "$12,400". */
-export function formatReading(spec: Pick<SignalSpec, "unit" | "signed">, value: number): string {
-  return spec.unit === "usd" ? formatUsd(value) : formatPct(value, { sign: spec.signed });
+export function formatReading(spec: Pick<SignalSpec, "unit" | "signed" | "priceLevel">, value: number): string {
+  if (spec.unit === "usd") return spec.priceLevel ? formatPrice(value) : formatUsd(value);
+  return formatPct(value, { sign: spec.signed });
 }
 
-/** What the model is told about the signals: generated, so it always matches the registry. */
-export function describeSignals(): string {
-  const metrics = SIGNAL_NAMES.map((name) => {
+/** What the model is told about the signals: generated, so it always matches the registry. levels: false leaves out price levels (starter ideas are never one). */
+export function describeSignals({ levels = true }: { levels?: boolean } = {}): string {
+  const metrics = SIGNAL_NAMES.filter((name) => levels || !SIGNALS[name].priceLevel).map((name) => {
     const spec = SIGNALS[name];
     const args = [spec.coin === "required" ? "coin" : null, spec.window === "required" ? "window" : null].filter(Boolean);
     return `- ${name}${args.length ? ` (${args.join(", ")})` : ""}: ${spec.description}`;

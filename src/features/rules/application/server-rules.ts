@@ -15,6 +15,7 @@ import { RuleRepository } from "../data/rule-repository";
 import { sameCheck } from "../domain/rule";
 import type { RuleSnapshot } from "../domain/snapshot";
 import { compileRule, type CompileResult } from "./compile-rule";
+import type { GuardDeps } from "./manage-rules";
 import { createTokenResolver } from "./resolve-swap-token";
 import type { OnboardRules } from "./onboarding-rules";
 import { suggestRuleCards } from "./suggest-rule-cards";
@@ -86,7 +87,7 @@ export async function suggestRules(target: Target, proposals: readonly CompileRe
         ownChecks,
         model: () => getModel("fast"),
         compile: (text, abortSignal) =>
-          compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), resolveToken, abortSignal }),
+          compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), snapshot, resolveToken, abortSignal }),
       }),
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -116,10 +117,27 @@ export async function suggestNewRules(target: Target): Promise<OnboardRules> {
   return { ...found, cards: found.cards.filter((c) => c.check === null || !existing.some((r) => sameCheck(r.check, c.check))) };
 }
 
-/** Compiles a rule typed on the Rules tab, with the coins the treasury holds as context. */
+/**
+ * Compiles a rule typed on the Rules tab, with the coins the treasury holds as context. A price-level rule whose terms
+ * need the 7-day history is judged on the snapshot read with it, as Save reads it (guard and compile share treasurySnapshot).
+ */
 export async function compileRuleFor(target: Target, text: string): Promise<CompileResult> {
-  const snapshot = await ruleSnapshotFrom(getCachedSources(target.address, target.network), { needsHistory: false });
-  return compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), resolveToken: createTokenResolver(createServerCoinGeckoClient()) });
+  const snapshot = await treasurySnapshot(target, { needsHistory: false });
+  return compileRule({
+    text,
+    model: getModel("fast"),
+    heldCoins: heldCoinsOf(snapshot),
+    snapshot,
+    readHistory: () => treasurySnapshot(target, { needsHistory: true }),
+    resolveToken: createTokenResolver(createServerCoinGeckoClient()),
+  });
 }
+
+/** The treasury as the watch tick reads it now, on the dashboard's own sources: what a price-level rule is held to. */
+export const treasurySnapshot = (target: Target, options: { needsHistory: boolean }): Promise<RuleSnapshot> =>
+  ruleSnapshotFrom(getCachedSources(target.address, target.network), options);
+
+/** What saving or turning on a rule needs: the repositories, and the snapshot a price-level rule is held to. */
+export const ruleGuardDeps = (): GuardDeps => ({ ...repositories(), snapshot: treasurySnapshot });
 
 export { repositories as ruleRepositories };

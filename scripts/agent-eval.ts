@@ -536,7 +536,7 @@ async function runCompileCases(): Promise<number> {
   for (const c of COMPILE_CASES) {
     let verdict: string;
     try {
-      const result = await compileRule({ text: c.text, model: getModel("fast"), heldCoins: COMPILE_HELD, resolveToken });
+      const result = await compileRule({ text: c.text, model: getModel("fast"), heldCoins: COMPILE_HELD, snapshot: null, resolveToken });
       verdict = c.expect(result) ? "pass" : `FAIL: got ${describeResult(result)}${result.status === "compiled" && result.note ? " (note)" : ""}`;
     } catch (error) {
       verdict = `FAIL: ${(error as { name?: string }).name ?? "Error"}`;
@@ -719,7 +719,11 @@ async function groupTurn(c: GroupCase): Promise<GroupSeen & { reply: string }> {
         throw new Error("not used");
       },
       listByChat: async () => followed.map((t) => ({ treasuryId: t.id, chatId: GROUP_CHAT, chatTitle: "Eval group", linkedAt: new Date() })),
-      createChoice: async (input) => ({ id: "44444444-4444-4444-8444-444444444444", ...input, replyTo: input.replyTo, treasuryIds: [...input.treasuryIds], status: "pending" as const }),
+      createChoice: async (input) => ({ kind: "treasury" as const, id: "44444444-4444-4444-8444-444444444444", ...input, replyTo: input.replyTo, treasuryIds: [...input.treasuryIds], pickerMessageId: null, status: "pending" as const }),
+      createRuleChoice: async () => {
+        throw new Error("not used");
+      },
+      setChoiceMessage: async () => {},
       createAction: async (input) => {
         seen.stored.push(input.action);
         seen.storedFor.push(input.treasuryId);

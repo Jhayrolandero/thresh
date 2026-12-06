@@ -6,6 +6,9 @@ import { CHAT_EMPTY_LINE } from "@/features/agent/domain/onboarding-copy";
 import { createAskThresh, type GroupAnswer, type GroupQuestion } from "@/features/telegram/application/ask-thresh";
 import { COINGECKO_ATTRIBUTION } from "@/features/treasury/domain/attribution";
 
+import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
+
+import { coin, snapshot } from "../../rules/domain/snapshot-builder";
 import { WALLET, stableRuleAction } from "./fakes";
 
 const TREASURY = { id: "11111111-1111-4111-8111-111111111111", label: "Studio treasury", address: WALLET, network: "mainnet" as const };
@@ -90,6 +93,20 @@ describe("createAskThresh", () => {
     const rule = stableRuleAction();
     const rename = { kind: "rename" as const, label: "Ops Squad" };
 
+    it("a choice of rules goes on as plain data, counts as a change request, and its text is not the answer", async () => {
+      const ruleChoice = { action: "vote" as const, network: "mainnet" as const, rules: [{ id: "a", text: "Keep SOL under 40%" }, { id: "b", text: "Keep any single coin under 25%" }] };
+      const { ask } = asker({ reply: "I'll draft one for both.", ruleChoice, changeRequested: true });
+      expect(await ask(QUESTION)).toEqual({ text: "I'll draft one for both.", actions: [], notes: [], changeRequested: true, ruleChoice, treasuryId: TREASURY.id });
+    });
+
+    it("keeps the agent's tool trace on the answer (for the workflow step's output), with or without proposals", async () => {
+      const trace = [{ step: 0, offered: ["list_rules"] }, { step: 0, tool: "list_rules", status: "ok" as const }, { step: 1, offered: ["choose_rule"] }];
+      const { ask } = asker({ reply: "Two rules are broken.", trace });
+      expect(await ask(QUESTION)).toEqual({ text: "Two rules are broken.", actions: [], notes: [], changeRequested: false, treasuryId: TREASURY.id, trace });
+      const withProposal = asker({ reply: "Here.", actions: [stableRuleAction()], trace });
+      expect((await withProposal.ask(QUESTION)).trace).toEqual(trace);
+    });
+
     it("passes the agent's proposals on, with the model's words kept apart", async () => {
       const { ask } = asker({ reply: "Here's the rule.", actions: [rule, rename] });
       expect(await ask(QUESTION)).toEqual({ text: "Here's the rule.", actions: [rule, rename], notes: [], changeRequested: true, treasuryId: TREASURY.id });
@@ -109,6 +126,39 @@ describe("createAskThresh", () => {
       const runFn = vi.fn(async () => ({ result: null, agent: "answered" as const, steps: [], ruleProposals: [], reply: "Here's the rule.", actions: [bonk] }));
       const ask = createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => new Set(["SOL", "USDC"]) }) as (question: GroupQuestion) => Promise<GroupAnswer>;
       expect(await ask(QUESTION)).toEqual({ text: "Not added: \"keep BONK under 10%\". This treasury doesn't hold BONK, so there is nothing to check.", actions: [], notes: [], changeRequested: true, treasuryId: TREASURY.id });
+    });
+
+    describe("a proposed price level", () => {
+      const level = (op: "<" | ">") => ({ ...rule, text: "if SOL reaches $57", check: { version: 1, mode: "all", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op, threshold: 57 }] } as never });
+      const mixed = { ...rule, text: "SOL under $57 or at most 40% of it", check: { version: 1, mode: "any", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }, { type: "metric", signal: "coin_share", coin: "SOL", op: "<=", threshold: 40 }] } as never };
+      const treasury = (price: number, sharePct = 20) => snapshot({ coins: [coin({ symbol: "SOL", sharePct, priceUsd: price }), coin({ symbol: "USDC", sharePct: 100 - sharePct, stable: true, priceUsd: 1 })] });
+      const askWith = (action: typeof rule, read?: () => Promise<RuleSnapshot>) => {
+        const runFn = vi.fn(async () => ({ result: null, agent: "answered" as const, steps: [], ruleProposals: [], reply: "ok", actions: [action] }));
+        return createAskThresh({ run: runFn, runInput: { deps: {} as never, model: (() => ({})) as never }, heldCoins: async () => new Set(["SOL", "USDC"]), ...(read ? { snapshot: read } : {}) }) as (question: GroupQuestion) => Promise<GroupAnswer>;
+      };
+
+      it("is kept while the price is still short of the level", async () => {
+        expect((await askWith(level("<"), async () => treasury(55))(QUESTION)).actions).toHaveLength(1);
+      });
+
+      it("is dropped when the price is already past it, with the reason", async () => {
+        const answer = await askWith(level("<"), async () => treasury(57.3))(QUESTION);
+        expect(answer.actions).toEqual([]);
+        expect(answer.text).toBe('Not added: "if SOL reaches $57". SOL is already $57.30, above $57: this rule would break at once, so there is nothing to wait for.');
+      });
+
+      it("a price-level OR share rule is judged on the whole check: dropped only when both fail", async () => {
+        expect((await askWith(mixed, async () => treasury(60, 100))(QUESTION)).actions).toEqual([]);
+        expect((await askWith(mixed, async () => treasury(60, 20))(QUESTION)).actions).toHaveLength(1);
+      });
+
+      it("is dropped when the treasury can't be read or no snapshot source is wired", async () => {
+        for (const ask of [askWith(level("<"), async () => Promise.reject(new Error("down"))), askWith(level("<"))]) {
+          const answer = await ask(QUESTION);
+          expect(answer.actions).toEqual([]);
+          expect(answer.text).toContain("can't read SOL's current price");
+        }
+      });
     });
 
     it("keeps a rule when the holdings can't be read, as the web does", async () => {

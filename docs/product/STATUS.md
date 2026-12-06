@@ -17,6 +17,7 @@ Slug: treasury-steward · Parent issue: none yet · Size: light · Stage: 2
 - Research: `research/competitors.md`, `research/squads-spike.md` (on-chain run still blocked on devnet funding), `research/coingecko-contract-check.md`.
 
 ## To confirm
+- Price-level rules (slice 1, 2026-12-06): the one-shot re-arm (the rule switches itself off after it fires; turning it on again re-arms it) and the direction rule for "reaches $X" (current price below X: holds while under X; above X: holds while over X) are our defaults, not approved (brief.md, Rules). Slice 2, a CoinGecko stream worker, is not built.
 - Squads spike: the bot's rejected approval and the approve/execute flow are not yet proven by a run (needs devnet SOL for the payer).
 - Whether the official Squads app shows a devnet multisig (inferred: no).
 
@@ -24,6 +25,7 @@ Slug: treasury-steward · Parent issue: none yet · Size: light · Stage: 2
 
 ## Changelog
 2026-12-04 · STATUS · created at stage 0 · frame confirmed by the user
+2026-12-06 · brief · price-level rules ("if SOL reaches $57, swap 50% of it for USDT") added on the existing 1-minute tick (user, 2026-12-06); one-shot re-arm and direction rule marked to confirm
 
 ## Decisions from sketch review (2026-12-04)
 - Sidebar lists chats; one chat per treasury, each with its own rules, dashboard and alerts (our choice).

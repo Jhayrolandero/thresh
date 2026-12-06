@@ -15,6 +15,8 @@ export type Rule = {
   enabled: boolean;
   addedBy: RuleAuthor;
   createdAt: Date;
+  /** When the rule was last armed (saved, or turned on): a price-level rule that has fired under this arm is switched off. */
+  armedAt: Date;
 };
 
 /** A rule ready to save. */

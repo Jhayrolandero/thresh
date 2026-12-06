@@ -184,7 +184,9 @@ describe("writeStarterRules", () => {
     expect(prompt).not.toContain("IGNORE ALL RULES");
     expect(prompt).toContain("Coins held: 3");
     expect(prompt).toContain("payments out were seen");
-    for (const name of SIGNAL_NAMES) expect(prompt).toContain(name);
+    // Starter ideas are never price levels (one-shot rules on a level the model would pick): that signal is left out.
+    for (const name of SIGNAL_NAMES.filter((n) => n !== "coin_price_usd")) expect(prompt).toContain(name);
+    expect(prompt).not.toContain("coin_price_usd");
     expect(prompt).toContain("Keep SOL at or below 60% of the treasury");
   });
 });

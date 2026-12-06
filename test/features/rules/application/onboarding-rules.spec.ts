@@ -76,6 +76,20 @@ describe("buildOnboardRules", () => {
     expect(rules.cards[0]).toMatchObject({ check: null, result: null, reason: "This treasury doesn't hold JUP, so there is nothing to check." });
   });
 
+  it("a message price level is checked on the snapshot's price: kept while short of the level, a card with the reason once past it", () => {
+    const text = "tell us if SOL reaches $57";
+    const level = compiled(text, allOf(metric({ signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 })));
+    const at = (priceUsd: number | null) => snapshot({ coins: [coin({ symbol: "SOL", sharePct: 100, priceUsd })], payments: [] });
+    const own = (price: number | null) => {
+      const rules = buildOnboardRules(at(price), [level], []);
+      if (rules.status !== "ok") throw new Error("expected ok");
+      return rules.cards[0];
+    };
+    expect(own(50)).toMatchObject({ check: expect.anything(), reason: null, result: { status: "close" } });
+    expect(own(57.3)).toMatchObject({ check: null, reason: expect.stringContaining("SOL is already $57.30, above $57") });
+    expect(own(null)).toMatchObject({ check: null, reason: expect.stringContaining("can't read SOL's current price") });
+  });
+
   it("unsupported and declined messages show as cards with their reason; the no-trade note is kept", () => {
     const bonkDrop = allOf(metric({ signal: "coin_change", coin: "BONK", window: "24h", op: ">", threshold: -20 }));
     const rules = buildOnboardRules(PYTH_HEAVY, [

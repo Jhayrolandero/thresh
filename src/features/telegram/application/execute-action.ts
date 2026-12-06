@@ -1,11 +1,14 @@
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 import { recordInBackground, type RecordActivity } from "@/features/ops/application/record-activity";
 import { MAX_DETAIL, type ActivityInput } from "@/features/ops/domain/activity";
-import { addRule, deleteRule, RuleInputError, setRuleEnabled, type ManageDeps, type TreasuryTarget } from "@/features/rules/application/manage-rules";
+import { addRule, deleteRule, RuleInputError, setRuleEnabled, type GuardDeps, type TreasuryTarget } from "@/features/rules/application/manage-rules";
+import { formatPct } from "@/features/rules/domain/format";
 import { LabelInputError, renameTreasury } from "@/features/treasury/application/rename-treasury";
 import type { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
+import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors";
-import { MAINNET_VOTE_WARNING, draftLink, type DraftOutcome } from "@/features/vote-drafts/domain/vote-draft";
+import { formatSol } from "@/features/vote-drafts/domain/draft-size";
+import { MAINNET_VOTE_WARNING, STALE_QUOTE_LINE, draftLink, type DraftOutcome, type VoteDraft } from "@/features/vote-drafts/domain/vote-draft";
 
 import { voteButtons, type UrlButton, type VoteLinkConfig } from "../domain/vote-buttons";
 
@@ -18,7 +21,7 @@ export class ActionFailedError extends Error {
 }
 
 export type ExecuteDeps = {
-  manage: ManageDeps;
+  manage: GuardDeps;
   treasuries: Pick<TreasuryRepository, "setLabel">;
   /** The vote-drafts feature's own entry point: it re-checks that the rule is broken now. */
   draftVote: (target: TreasuryTarget, ruleId: string) => Promise<DraftOutcome>;
@@ -75,13 +78,32 @@ async function run(deps: ExecuteDeps, target: TreasuryTarget, action: ProposedAc
   }
 }
 
-/** "Vote drafted" or "A vote for this rule is already open", with its link, and the Vote / Open in Squads buttons. */
+/**
+ * "Vote drafted" or "A vote for this rule is already open", what the vote does (in full), its link, and the
+ * Vote / Open in Squads buttons. Each line is only there when the draft carries its data.
+ */
 function voteReply(outcome: DraftOutcome, target: TreasuryTarget, links: VoteLinkConfig | undefined): ActionReply {
   if (outcome.status === "refused") throw new ActionFailedError(outcome.reason);
   const { draft } = outcome;
   const link = draftLink(draft.signature, draft.proposalPda, draft.network);
   const lead = outcome.status === "already_open" ? "A vote for this rule is already open" : "Vote drafted";
-  const line = [`${lead} (proposal ${draft.transactionIndex}, ${draft.proposal?.approvals ?? "?"} of ${draft.threshold} votes): ${link}`, ...(target.network === "mainnet" ? [MAINNET_VOTE_WARNING] : [])].join("\n");
+  const heading = `${lead} (proposal ${draft.transactionIndex}, ${draft.proposal?.approvals ?? "?"} of ${draft.threshold} votes)`;
+  const line = [heading, ...voteWhatLines(draft), link, ...(target.network === "mainnet" ? [MAINNET_VOTE_WARNING] : [])].join("\n");
   const buttons = links && draft.draftId ? voteButtons(links, { draftId: draft.draftId, address: target.address, network: target.network }) : [];
   return { line, buttons };
+}
+
+/** What the vote does, as plain lines: the swap and the rule's reading, or the stand-in transfer, or the memo. */
+function voteWhatLines(draft: VoteDraft): string[] {
+  if (draft.swap) {
+    const lines = [`Swap ${draft.swap.sell} → ${draft.swap.receive} (at least ${draft.swap.minimumReceive})`];
+    if (draft.swap.projected) lines.push(`Rule reads ${formatPct(draft.swap.projected.quoted)} at the quoted output, ${formatPct(draft.swap.projected.minimum)} at the minimum.`);
+    lines.push(`${STALE_QUOTE_LINE[0].toUpperCase()}${STALE_QUOTE_LINE.slice(1)}.`);
+    return lines;
+  }
+  const lines: string[] = [];
+  if (draft.transfer) lines.push(`Stand-in transfer: ${formatSol(draft.transfer.lamports)} to ${shortenAddress(draft.transfer.destination)}`);
+  if (draft.action === "memo") lines.push("Memo only: no funds move");
+  if (!draft.transfer && draft.memo) lines.push(draft.memo);
+  return lines;
 }

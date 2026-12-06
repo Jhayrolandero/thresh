@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ProposedAction } from "@/features/agent/domain/proposed-action";
 import { parseCheck } from "@/features/rules/domain/check";
 import { describeCheck } from "@/features/rules/domain/describe";
-import { callbackData, parseCallbackData, proposalText } from "@/features/telegram/domain/pending-action";
+import { MAX_MESSAGE_CHARS, callbackData, cancelledText, parseCallbackData, proposalText, withOutcome } from "@/features/telegram/domain/pending-action";
 import { MAINNET_VOTE_WARNING } from "@/features/vote-drafts/domain/vote-draft";
 
 const ID = "3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f";
@@ -48,5 +48,30 @@ describe("proposalText", () => {
     expect(text(vote("devnet"))).toContain("Members still approve it in Squads");
     expect(text(vote("devnet"))).not.toContain(MAINNET_VOTE_WARNING);
     expect(text(vote("mainnet"))).toContain(MAINNET_VOTE_WARNING);
+  });
+});
+
+describe("withOutcome (the proposal stays, the outcome goes under it)", () => {
+  const rename: ProposedAction = { kind: "rename", label: "Ops Squad" };
+
+  it("keeps the proposal's text and puts the outcome on its own line", () => {
+    expect(withOutcome(rename, null, cancelledText("@maya"))).toBe('Rename the treasury to "Ops Squad"?\n\nCancelled by @maya');
+  });
+
+  it("keeps the treasury heading first", () => {
+    expect(withOutcome(rename, "[Studio]", "Cancelled by @maya")).toBe('[Studio]\nRename the treasury to "Ops Squad"?\n\nCancelled by @maya');
+  });
+
+  it("cuts the proposal with an ellipsis, never the outcome, to stay within Telegram's limit", () => {
+    const long: ProposedAction = { kind: "add_rule", text: "x".repeat(5000), check: { version: 1, mode: "all", terms: [] }, preview: "p", note: null };
+    const text = withOutcome(long, "[Studio]", "Saved by @maya\nAdded: a rule");
+    expect(text.length).toBeLessThanOrEqual(MAX_MESSAGE_CHARS);
+    expect(text.startsWith("[Studio]\nAdd this rule?")).toBe(true);
+    expect(text).toContain("…\n\nSaved by @maya\nAdded: a rule");
+    expect(text.endsWith("Added: a rule")).toBe(true);
+  });
+
+  it("an outcome too long to leave room for the proposal is itself cut to the limit", () => {
+    expect(withOutcome(rename, null, "y".repeat(5000))).toHaveLength(MAX_MESSAGE_CHARS);
   });
 });

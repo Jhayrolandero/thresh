@@ -4,9 +4,11 @@ import { defaultLabel } from "@/features/treasury/domain/treasury-label";
 import type { WatchableKind, WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import type { RuleRepository } from "../data/rule-repository";
-import { parseCheck } from "../domain/check";
+import { hasPriceLevel, needsHistory, parseCheck, type Check } from "../domain/check";
 import { ungroundedNumbers } from "../domain/grounding";
+import { priceLevelRefusal, reEnableRefusal } from "../domain/price-level";
 import { sameCheck, type Rule, type RuleAuthor, type RuleDraft } from "../domain/rule";
+import type { RuleSnapshot } from "../domain/snapshot";
 
 /** A rule that cannot be saved as sent: its message is safe to show. */
 export class RuleInputError extends Error {
@@ -20,6 +22,25 @@ export type ManageDeps = {
   treasuries: Pick<TreasuryRepository, "get" | "watch">;
   rules: Pick<RuleRepository, "listByTreasury" | "add" | "setEnabled" | "remove">;
 };
+
+/**
+ * What a price-level rule is held to when it is saved or turned on: the treasury as the watch tick reads it now (the
+ * dashboard's own sources). Only read for a check that holds a price level.
+ */
+export type GuardDeps = ManageDeps & { snapshot(target: TreasuryTarget, options: { needsHistory: boolean }): Promise<RuleSnapshot> };
+
+/** The treasury as it reads now for a price-level check; null when it can't be read (the guard then refuses). */
+const readNow = (deps: GuardDeps, target: TreasuryTarget, check: Check): Promise<RuleSnapshot | null> =>
+  deps.snapshot(target, { needsHistory: needsHistory(check) }).catch(() => null);
+
+/** A price-level rule that is already broken on the treasury now is not saved: it would fire at once (and the price must be readable). */
+async function refuseBrokenLevels(deps: GuardDeps, target: TreasuryTarget, drafts: RuleDraft[]): Promise<void> {
+  for (const draft of drafts) {
+    if (!hasPriceLevel(draft.check)) continue;
+    const refusal = priceLevelRefusal(draft.check, await readNow(deps, target, draft.check));
+    if (refusal) throw new RuleInputError(refusal);
+  }
+}
 
 export type TreasuryTarget = { address: string; network: SolanaNetwork };
 export type RuleInput = { text: string; check: unknown; addedBy: RuleAuthor };
@@ -55,10 +76,11 @@ function newOnly(drafts: RuleDraft[], existing: Rule[]): RuleDraft[] {
  * driver has no transactions, so this is an upsert then one multi-row insert.
  */
 export async function startWatching(
-  deps: ManageDeps,
+  deps: GuardDeps,
   input: TreasuryTarget & { kind: WatchableKind; multisigAddress: string | null; rules: RuleInput[] },
 ): Promise<{ treasury: WatchedTreasury; added: Rule[] }> {
   const drafts = input.rules.map(toDraft);
+  await refuseBrokenLevels(deps, input, drafts);
   const existing = await deps.treasuries.get(input.address, input.network);
   const treasury = await deps.treasuries.watch({
     address: input.address,
@@ -79,17 +101,30 @@ async function watchedOrThrow(deps: Pick<ManageDeps, "treasuries">, target: Trea
 }
 
 /** "+ Add a rule" on the Rules tab: a compiled rule the member confirmed. */
-export async function addRule(deps: ManageDeps, target: TreasuryTarget, input: RuleInput): Promise<Rule> {
+export async function addRule(deps: GuardDeps, target: TreasuryTarget, input: RuleInput): Promise<Rule> {
   const treasury = await watchedOrThrow(deps, target);
   const draft = toDraft(input);
+  await refuseBrokenLevels(deps, target, [draft]);
   const [added] = newOnly([draft], await deps.rules.listByTreasury(treasury.id));
   if (!added) throw new RuleInputError("This treasury already has that rule.");
   const [row] = await deps.rules.add(treasury.id, [added]);
   return row;
 }
 
-export async function setRuleEnabled(deps: ManageDeps, target: TreasuryTarget, id: string, enabled: boolean): Promise<Rule> {
+/**
+ * Turns a rule on or off. A price-level rule is not turned on while it would be broken at once (a fired one fires
+ * again on the next tick otherwise); the refusal says where the price is. Every path that turns a rule on comes through here.
+ */
+export async function setRuleEnabled(deps: GuardDeps, target: TreasuryTarget, id: string, enabled: boolean): Promise<Rule> {
   const treasury = await watchedOrThrow(deps, target);
+  if (enabled) {
+    const rule = (await deps.rules.listByTreasury(treasury.id)).find((r) => r.id === id);
+    const parsed = rule ? parseCheck(rule.check) : null;
+    if (parsed?.ok && hasPriceLevel(parsed.check)) {
+      const refusal = reEnableRefusal(parsed.check, await readNow(deps, target, parsed.check));
+      if (refusal) throw new RuleInputError(refusal);
+    }
+  }
   const row = await deps.rules.setEnabled(treasury.id, id, enabled);
   if (!row) throw new RuleInputError("That rule no longer exists.");
   return row;

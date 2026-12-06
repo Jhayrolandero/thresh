@@ -6,17 +6,20 @@ import type { TelegramRepository } from "../data/telegram-repository";
 import type { AnswerJob } from "../domain/answer-job";
 import type { ChatLimiter } from "../domain/chat-limiter";
 import type { ChatMemory } from "../domain/chat-memory";
+import type { RuleChoice } from "@/features/agent/domain/proposed-action";
+
 import { ADMIN_CHECK_FAILED_LINE, ANSWER_FAILED_LINE, CHOOSE_TREASURY_LINE, LOST_LINE, NOT_ADMIN_LINE, NOT_LINKED_LINE, UNLINKED_TAP_LINE, headed, treasuryHeading } from "../domain/copy";
-import { ACTION_TTL_MS, PROPOSAL_FOOTER, callbackData, proposalText } from "../domain/pending-action";
+import { ruleChoiceButtons, ruleChoiceText } from "../domain/rule-choice";
 import type { TelegramApi } from "../domain/telegram-api";
 import { CHOICE_TTL_MS, choicePage } from "../domain/treasury-choice";
 import { stepProgressText, type AnswerProgress } from "./answer-progress";
 import { isTreasuryChoice, type AskThresh, type GroupAnswer, type GroupTreasury } from "./ask-thresh";
 import { groupTreasuries } from "./group-treasuries";
+import { postProposal } from "./post-proposal";
 
 export type AnswerDeps = {
   api: TelegramApi;
-  telegram: Pick<TelegramRepository, "listByChat" | "createAction" | "setActionMessage" | "createChoice"> & Partial<Pick<TelegramRepository, "createActionOnce">>;
+  telegram: Pick<TelegramRepository, "listByChat" | "createAction" | "setActionMessage" | "createChoice" | "createRuleChoice" | "setChoiceMessage"> & Partial<Pick<TelegramRepository, "createActionOnce">>;
   treasuries: Pick<TreasuryRepository, "getById">;
   ask: AskThresh;
   /** The treasury whose alert was posted as a Telegram message, among the given ones; absent: a reply to an alert is read by its words only. */
@@ -114,13 +117,17 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
       await delivered(job);
       return null;
     }
-    if (answer.actions.length === 0) {
+    if (answer.actions.length === 0 && !answer.ruleChoice) {
       const shown = headed(heading, answer.text);
       await reply(job, shown);
       await delivered(job);
       return shown;
     }
-    return propose(job, treasury, sender.id, answer, heading, requestKey);
+    const proposals = await propose(job, treasury, sender.id, answer, heading, requestKey);
+    if (!answer.ruleChoice) return proposals;
+    // The buttons are the answer: the model's own words are not sent.
+    const offered = await offerRules(job, treasury, sender.id, answer.ruleChoice, heading, requestKey);
+    return proposals ? `${proposals}\n\n${offered}` : offered;
   }
 
   /**
@@ -131,18 +138,18 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
   async function propose(job: AnswerJob, treasury: WatchedTreasury, requestedBy: number, answer: GroupAnswer, heading: string | null, requestKey?: string): Promise<string> {
     const shown: string[] = [];
     for (const [index, action] of answer.actions.entries()) {
-      const input = { treasuryId: treasury.id, chatId: job.chatId, requestedBy, action, expiresAt: new Date(deps.now() + ACTION_TTL_MS) };
-      const pending = requestKey && deps.telegram.createActionOnce ? await deps.telegram.createActionOnce({ ...input, requestKey: `${requestKey}:${index}` }) : await deps.telegram.createAction(input);
-      const proposalMessage = headed(heading, `${proposalText(action)}\n\n${PROPOSAL_FOOTER}`);
-      shown.push(proposalMessage);
-      if (pending.messageId !== null) continue;
-      const sent = await deps.api.sendWithButtons(job.chatId, proposalMessage, {
-        replyToMessageId: job.messageId,
-        save: callbackData(pending.id, "save"),
-        cancel: callbackData(pending.id, "cancel"),
-      });
-      await delivered(job);
-      await deps.telegram.setActionMessage(pending.id, sent);
+      shown.push(
+        await postProposal(deps, {
+          treasuryId: treasury.id,
+          chatId: job.chatId,
+          requestedBy,
+          action,
+          replyToMessageId: job.messageId,
+          heading,
+          requestKey: requestKey ? `${requestKey}:${index}` : undefined,
+          onSent: () => delivered(job),
+        }),
+      );
     }
     if (answer.notes.length > 0) {
       const notes = headed(heading, answer.notes.join("\n"));
@@ -157,7 +164,7 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
    * Thresh could not tell which treasury: the question is kept, and one button per likely treasury (the most
    * likely first, a page of them with "More…" when there are many) continues it.
    */
-  async function choose(job: AnswerJob, scope: readonly WatchedTreasury[], ids: readonly string[]) {
+  async function choose(job: AnswerJob, scope: readonly WatchedTreasury[], ids: readonly string[], requestKey?: string) {
     const likely = ids.flatMap((id) => scope.find((t) => t.id === id) ?? []);
     const now = deps.now();
     const replied = job.repliedTo;
@@ -170,11 +177,43 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
       treasuryIds: likely.map((t) => t.id),
       expiresAt: new Date(now + CHOICE_TTL_MS),
       now: new Date(now),
+      requestKey: pickerKey(requestKey),
     });
-    await deps.api.sendChoices(job.chatId, CHOOSE_TREASURY_LINE, {
-      replyToMessageId: job.messageId,
-      choices: choicePage(choice.id, likely.map(toGroupTreasury), 0),
+    await sendPicker(job, choice, CHOOSE_TREASURY_LINE, choicePage(choice.id, likely.map(toGroupTreasury), 0));
+  }
+
+  /** A workflow step's id names its one picker: a retried step finds the question it made, never makes a second. */
+  const pickerKey = (requestKey: string | undefined) => (requestKey ? `${requestKey}:picker` : undefined);
+
+  /** Sends the buttons once per stored question: a retry that finds the message id set sends nothing. */
+  async function sendPicker(job: AnswerJob, choice: { id: string; pickerMessageId: number | null }, text: string, choices: { label: string; data: string; row?: number }[]) {
+    if (choice.pickerMessageId !== null) return;
+    const sent = await deps.api.sendChoices(job.chatId, text, { replyToMessageId: job.messageId, choices });
+    await deps.telegram.setChoiceMessage(choice.id, sent);
+  }
+
+  /**
+   * More than one rule fits what the admin asked for: the choice is kept (our own rule ids and words), and
+   * one button per rule (plus "Both" / "All N" for a vote) continues it. Anyone may tap; Save stays an admin's.
+   * Returns the question as the group saw it.
+   */
+  async function offerRules(job: AnswerJob, treasury: WatchedTreasury, askedBy: number, offer: RuleChoice, heading: string | null, requestKey?: string): Promise<string> {
+    const now = deps.now();
+    const choice = await deps.telegram.createRuleChoice({
+      chatId: job.chatId,
+      askedBy,
+      messageId: job.messageId,
+      text: job.text,
+      treasuryId: treasury.id,
+      choice: offer,
+      expiresAt: new Date(now + CHOICE_TTL_MS),
+      now: new Date(now),
+      requestKey: pickerKey(requestKey),
     });
+    const question = headed(heading, ruleChoiceText(offer.action, offer.rules));
+    await sendPicker(job, choice, question, ruleChoiceButtons(choice.id, offer.action, offer.rules));
+    await delivered(job);
+    return question;
   }
 
   /**
@@ -193,7 +232,7 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
     const { group, scope } = await scopeOf(job);
     if (thought.kind === "choose") {
       await progress?.dismiss(target);
-      await choose(job, scope, thought.ids);
+      await choose(job, scope, thought.ids, options.requestKey);
       return delivered(job);
     }
     const outcome = thought.answer;
