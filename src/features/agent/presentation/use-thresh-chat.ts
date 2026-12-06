@@ -19,6 +19,8 @@ export type ThreshChatOptions = {
   body?: Record<string, unknown>;
   /** Turns already on screen (a saved thread). */
   initialTurns?: ChatTurnState[];
+  /** Awaited before each send (the side chat makes sure the visitor has a guest cookie). Must not throw. */
+  beforeSend?: () => Promise<void>;
 };
 
 /**
@@ -27,14 +29,16 @@ export type ThreshChatOptions = {
  * (readUIMessageStream): step rows as tools run, the answer as it is written,
  * then the outcome. A turn that is still running blocks the next send.
  */
-export function useThreshChat({ api = ONBOARD_API_PATH, body, initialTurns = [] }: ThreshChatOptions = {}) {
+export function useThreshChat({ api = ONBOARD_API_PATH, body, initialTurns = [], beforeSend }: ThreshChatOptions = {}) {
   const router = useRouter();
   const [turns, setTurns] = useState<ChatTurnState[]>(initialTurns);
   const controller = useRef<AbortController | null>(null);
   const counter = useRef(0);
   const bodyRef = useRef(body);
+  const beforeSendRef = useRef(beforeSend);
   useEffect(() => {
     bodyRef.current = body;
+    beforeSendRef.current = beforeSend;
   });
 
   useEffect(() => () => controller.current?.abort(), []);
@@ -54,6 +58,8 @@ export function useThreshChat({ api = ONBOARD_API_PATH, body, initialTurns = [] 
     setTurns([...base, { id, text, ...(network ? { network } : {}), ...(mentions.length > 0 ? { mentions } : {}), steps: [], streamed: "", outcome: null, rules: null, phase: "running", startedAt: Date.now(), finishedAt: null }]);
 
     try {
+      await beforeSendRef.current?.();
+      if (current.signal.aborted) return;
       const transport = new DefaultChatTransport<OnboardUIMessage>({ api });
       const stream = await transport.sendMessages({
         trigger: "submit-message",

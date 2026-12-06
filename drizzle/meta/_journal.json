@@ -134,6 +134,13 @@
       "when": 1796530264433,
       "tag": "0018_telegram_choice_request_key",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796544371738,
+      "tag": "0019_guest_sessions",
+      "breakpoints": true
     }
   ]
 }

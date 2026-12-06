@@ -324,8 +324,8 @@ export function emphasizeNumbers(text: string): { text: string; bold: boolean }[
   return parts;
 }
 
-/** The panel's line while nobody is logged in: the chat works, nothing is saved. */
-export const SIDE_CHAT_LOGIN_LINE = "Log in to keep this chat";
+/** The panel's line while nobody is logged in: the chat is saved for this browser (a guest), and moves to the wallet at login. */
+export const SIDE_CHAT_LOGIN_LINE = "Log in to keep your chats on every device";
 
 /** The panel's line when a logged-in turn could not be saved: Thresh still answers. */
 export const SAVE_FAILED_LINE = "Couldn't save this chat. Thresh still answers, but this turn won't be kept.";
@@ -361,7 +361,8 @@ export type SavedMessage = {
   createdAt: Date;
 };
 
-export type SavedThread = { id: string; wallet: string; address: string; network: SolanaNetwork; createdAt: Date; updatedAt: Date };
+/** A saved thread. `wallet` is null for a guest's thread; the guest's id (a bearer secret) is never part of it. */
+export type SavedThread = { id: string; wallet: string | null; address: string; network: SolanaNetwork; createdAt: Date; updatedAt: Date };
 
 /** One exchange as the panel shows it: plain data, safe to send to the browser. */
 export type SavedTurn = {

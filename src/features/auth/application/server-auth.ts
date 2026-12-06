@@ -13,9 +13,11 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import { readSessionSecret } from "../data/auth-env";
+import { guestCookieHeader, guestCookieOptions, guestCookieSecure, newGuestId, openGuest, sealGuest } from "../data/guest-token";
 import { openSession } from "../data/session-token";
 import { EDIT_CHECK_FAILED_LINE, EDIT_REFUSED_LINE, type EditableTreasury } from "../domain/edit-rights";
 import { SESSION_COOKIE, type Session } from "../domain/login";
+import { GUEST_COOKIE, guestOwner, walletOwner, type Owner } from "../domain/owner";
 import { checkEditAccess, type EditAccess } from "./edit-access";
 import { createEditRights, type EditOptions } from "./edit-rights";
 import { watchOwner, type WatchOwner } from "./watch-owner";
@@ -27,17 +29,70 @@ export async function readServerSession(): Promise<Session | null> {
   return openSession((await cookies()).get(SESSION_COOKIE)?.value, secret, Date.now());
 }
 
+/** A cookie's value from a route handler's request (its Cookie header), or null. */
+export function requestCookie(request: Request, name: string): string | null {
+  const value = (request.headers.get("cookie") ?? "")
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${name}=`))
+    ?.slice(name.length + 1);
+  return value ? decodeURIComponent(value) : null;
+}
+
 /** The session from a route handler's request (its Cookie header), or null. */
 export function sessionFromRequest(request: Request): Session | null {
   const secret = readSessionSecret();
   if (!secret) return null;
-  const header = request.headers.get("cookie") ?? "";
-  const value = header
-    .split(";")
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(`${SESSION_COOKIE}=`))
-    ?.slice(SESSION_COOKIE.length + 1);
-  return openSession(value ? decodeURIComponent(value) : null, secret, Date.now());
+  return openSession(requestCookie(request, SESSION_COOKIE), secret, Date.now());
+}
+
+/** The guest id in a request's cookie (route handlers), or null (no cookie, a forged one, or no secret to check it with). */
+export function guestIdFromRequest(request: Request): string | null {
+  const secret = readSessionSecret();
+  return secret ? openGuest(requestCookie(request, GUEST_COOKIE), secret) : null;
+}
+
+/**
+ * Who this request is, without making anyone: the logged-in wallet, else the guest of the guest cookie, else null (a guest
+ * who has not watched or chatted yet has no cookie). Never sets a cookie.
+ */
+export function ownerFromRequest(request: Request): Owner | null {
+  const session = sessionFromRequest(request);
+  if (session) return walletOwner(session.wallet);
+  const guest = guestIdFromRequest(request);
+  return guest ? guestOwner(guest) : null;
+}
+
+/** A new guest and the Set-Cookie header that makes it theirs (route handlers); null when there is no secret to sign it with. */
+export function mintGuest(): { owner: Owner; setCookie: string } | null {
+  const secret = readSessionSecret();
+  if (!secret) return null;
+  const id = newGuestId();
+  return { owner: guestOwner(id), setCookie: guestCookieHeader(GUEST_COOKIE, sealGuest(id, secret), guestCookieSecure()) };
+}
+
+/** Who this request is, from the server components' and actions' cookies: the wallet, else the guest, else null. Sets nothing. */
+export async function readServerOwner(): Promise<Owner | null> {
+  const session = await readServerSession();
+  if (session) return walletOwner(session.wallet);
+  const secret = readSessionSecret();
+  const guest = secret ? openGuest((await cookies()).get(GUEST_COOKIE)?.value, secret) : null;
+  return guest ? guestOwner(guest) : null;
+}
+
+/**
+ * For a server action that makes something the visitor owns (Start watching): the wallet, else the guest, and a guest who
+ * has none yet is made now and given the cookie. Null when there is no secret to sign a guest cookie with: the caller then
+ * saves without an owner, as before.
+ */
+export async function ensureServerOwner(): Promise<Owner | null> {
+  const existing = await readServerOwner();
+  if (existing) return existing;
+  const secret = readSessionSecret();
+  if (!secret) return null;
+  const id = newGuestId();
+  (await cookies()).set(GUEST_COOKIE, sealGuest(id, secret), guestCookieOptions(guestCookieSecure()));
+  return guestOwner(id);
 }
 
 /** One per server instance, so the 5-minute membership and trace caches are shared by every request it serves. */

@@ -1,10 +1,11 @@
 import { Suspense, type ReactNode } from "react";
 import { connection } from "next/server";
 
-import { canEditWatched, readServerSession } from "@/features/auth/application/server-auth";
+import { canEditWatched, readServerOwner } from "@/features/auth/application/server-auth";
 
 import { watchHref } from "@/features/agent/domain/onboarding";
-import { brokenRuleCount, listWatchedTreasuries } from "@/features/rules/application/server-rules";
+import { brokenRuleCount, listSidebarTreasuries } from "@/features/rules/application/server-rules";
+import type { SidebarExample, SidebarTreasuries } from "@/features/treasury/application/sidebar-treasuries";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import { initialsOf } from "./initials";
@@ -26,15 +27,16 @@ export function SidebarHeading({ children, className, actions }: { children: Rea
 }
 
 /**
- * The sidebar's treasuries, from the database, newest first. Logged in: "Your treasuries" first
- * (watched treasuries whose Squad lists the wallet as a member, on chain, or the wallet itself),
- * then the rest. Each broken-rule badge streams in on its own.
+ * The sidebar's treasuries, per visitor (user decision, 2026-12-06): "Your treasuries" are the ones this wallet or this guest
+ * watched, plus (logged in) the ones whose Squad lists the wallet as a member; "Examples" are the public treasuries (Jito,
+ * Pyth). Nobody else's treasuries are listed. Each broken-rule badge streams in on its own.
  */
 export async function WatchedTreasuries({ actions }: { actions?: ReactNode }) {
   await connection();
-  let watched: WatchedTreasury[];
+  const owner = await readServerOwner();
+  let found: SidebarTreasuries;
   try {
-    watched = await listWatchedTreasuries();
+    found = await listSidebarTreasuries(owner, (wallet, treasury) => canEditWatched(wallet, treasury));
   } catch {
     return (
       <>
@@ -43,36 +45,48 @@ export async function WatchedTreasuries({ actions }: { actions?: ReactNode }) {
       </>
     );
   }
-  if (watched.length === 0) {
-    return (
-      <>
-        <SidebarHeading actions={actions}>Treasuries</SidebarHeading>
-        <p className={NOTE}>Nothing watched yet. Paste an address to start.</p>
-      </>
-    );
-  }
-  const session = await readServerSession();
-  const wallet = session?.wallet ?? null;
-  const mine = wallet ? await Promise.all(watched.map((t) => canEditWatched(wallet, t))) : watched.map(() => false);
-  const yours = watched.filter((_, i) => mine[i]);
-  const rest = watched.filter((_, i) => !mine[i]);
+  const { yours, examples } = found;
   return (
     <>
-      {yours.length > 0 && (
+      {yours.length > 0 ? (
         <>
           <SidebarHeading actions={actions}>Your treasuries</SidebarHeading>
           <TreasuryList label="Your treasuries" treasuries={yours} />
         </>
-      )}
-      {rest.length > 0 && (
+      ) : (
         <>
-          <SidebarHeading className={yours.length > 0 ? "pt-6" : undefined} actions={yours.length > 0 ? undefined : actions}>
-            Treasuries
-          </SidebarHeading>
-          <TreasuryList label="Watched treasuries" treasuries={rest} />
+          <SidebarHeading actions={actions}>Your treasuries</SidebarHeading>
+          <p className={NOTE}>Nothing watched yet. Paste an address to start.</p>
+        </>
+      )}
+      {examples.length > 0 && (
+        <>
+          <SidebarHeading className="pt-6">Examples</SidebarHeading>
+          <ExampleList examples={examples} />
         </>
       )}
     </>
+  );
+}
+
+function ExampleList({ examples }: { examples: SidebarExample[] }) {
+  return (
+    <ul className="flex flex-col gap-0.5" aria-label="Example treasuries">
+      {examples.map((e) => {
+        const name = e.treasury?.label ?? e.name;
+        return (
+          <li key={e.address}>
+            <SidebarTreasuryLink href={watchHref({ address: e.address, network: "mainnet" })} address={e.address} network="mainnet" label={name} initials={e.initials}>
+              {e.treasury && (
+                <Suspense fallback={null}>
+                  <BrokenBadge treasury={e.treasury} />
+                </Suspense>
+              )}
+            </SidebarTreasuryLink>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

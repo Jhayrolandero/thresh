@@ -7,6 +7,10 @@ import type { TreasurySources } from "@/features/treasury/application/treasury-s
 import { createServerCoinGeckoClient } from "@/features/treasury/data/coingecko/server-client";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
+import { WatcherRepository } from "@/features/treasury/data/db/watcher-repository";
+import { sidebarTreasuries, type SidebarDeps, type SidebarTreasuries } from "@/features/treasury/application/sidebar-treasuries";
+import { PUBLIC_TREASURIES } from "@/features/treasury/domain/public-treasuries";
+import type { Owner } from "@/features/auth/domain/owner";
 import { backfillKnownLabels } from "@/features/treasury/application/rename-treasury";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
@@ -48,11 +52,39 @@ export function getServerTreasuryRules(target: Target, sources?: TreasurySources
   return getTreasuryRules({ ...repositories(), snapshot }, target);
 }
 
-/** Every watched treasury, newest first. Known public treasuries still on the default label get their name here (idempotent). */
-export async function listWatchedTreasuries(): Promise<WatchedTreasury[]> {
+/**
+ * What the sidebar lists for this visitor (see sidebarTreasuries): their own treasuries, then the public examples.
+ * Known public treasuries still on the default label get their name here (idempotent).
+ */
+export async function listSidebarTreasuries(owner: Owner | null, isMember: SidebarDeps["isMember"]): Promise<SidebarTreasuries> {
   const { treasuries } = repositories();
-  const rows = await treasuries.list();
-  return backfillKnownLabels({ treasuries }, rows).catch(() => rows);
+  const watchers = new WatcherRepository(createServerDb());
+  const found = await sidebarTreasuries(
+    {
+      watchedBy: (who) => watchers.listTreasuries(who),
+      all: () => treasuries.list(),
+      exampleRows: (examples) =>
+        treasuries.listByAddresses(
+          examples.map((e) => e.address),
+          "mainnet",
+        ),
+      isMember,
+      examples: PUBLIC_TREASURIES,
+    },
+    owner,
+  );
+  const named = new Map(
+    (await backfillKnownLabels({ treasuries }, [...found.yours, ...found.examples.flatMap((e) => (e.treasury ? [e.treasury] : []))]).catch(() => [])).map((row) => [row.id, row]),
+  );
+  return {
+    yours: found.yours.map((row) => named.get(row.id) ?? row),
+    examples: found.examples.map((e) => ({ ...e, treasury: e.treasury ? (named.get(e.treasury.id) ?? e.treasury) : null })),
+  };
+}
+
+/** The visitor (a wallet, or a guest) watches the treasury: it is listed in their sidebar. Watching again changes nothing. */
+export function recordWatcher(treasuryId: string, owner: Owner): Promise<void> {
+  return new WatcherRepository(createServerDb()).add(treasuryId, owner);
 }
 
 /** The address's saved label on each network it is watched on. */

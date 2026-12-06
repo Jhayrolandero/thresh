@@ -4,6 +4,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ChevronDownIcon, HistoryIcon, Maximize2Icon, Minimize2Icon, PlusIcon, TrendingUpIcon, ShieldCheckIcon, TriangleAlertIcon, ListChecksIcon, XIcon, type LucideIcon } from "lucide-react";
 
+import { ensureGuest } from "@/features/auth/presentation/ensure-guest";
 import { useWalletLogin } from "@/features/auth/presentation/wallet-login-provider";
 import { parseNetwork } from "@/features/treasury/domain/network";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
@@ -33,6 +34,7 @@ import {
 import { AgentAvatar } from "./agent-avatar";
 import { queuePhase, turnFromSaved } from "./chat-turn";
 import { createReadGate } from "./read-gate";
+import { followSession, keepsConversation } from "./session-follow";
 import { isNearBottom } from "./scroll-follow";
 import { PAGE_ICONS, SideChatComposer } from "./side-chat-composer";
 import { QueuedNoteChip } from "./side-chat-parts";
@@ -57,7 +59,8 @@ const PROMPT_ICONS: Record<PromptIcon, LucideIcon> = { "trend-up": TrendingUpIco
  * The side chat with Thresh (HFSideChat boards): a drawer over the page from the right, the page dimmed behind it; the header's
  * "Ask the agent" button opens it, on every treasury page (Dashboard, Rules, Alerts). The treasury and its network come from
  * the page, the page from the route. Closing only hides it, so a running turn is not cut off and the conversation is there when it opens again.
- * `wallet` is the server's reading of the session: it is what makes the saved chats load again when somebody logs in or out.
+ * `wallet` is the server's reading of the session: it is what makes the saved chats load again when somebody logs in or out
+ * (a guest who logs in while an answer streams keeps that conversation; see followSession).
  */
 export function SideChat({ address, wallet }: { address: string; wallet: string | null }) {
   return (
@@ -118,35 +121,75 @@ function SideChatDrawer({ address, wallet }: { address: string; wallet: string |
   );
 }
 
-/** Loads the wallet's chats for this treasury and keeps which conversation is open; the conversation itself is keyed by its id. */
+/** What the drawer has read for this treasury and network: the visitor's chats, the open conversation, and whose they are. */
+type DrawerChats = {
+  /** The treasury and network they were read for. */
+  place: string;
+  /** The wallet they were read for (null: a guest); see followSession. */
+  readFor: string | null;
+  /** The wallet a turn was carried to across a login (followSession "carry"), null when none was. */
+  carriedTo: string | null;
+  threads: ThreadSummary[];
+  conversation: Conversation;
+  saveFailed: boolean;
+};
+
+/**
+ * Loads the visitor's chats for this treasury and keeps which conversation is open; the conversation itself is keyed by its id.
+ * A change of treasury or network, a logout or a wallet switch reads everything again (the conversation is unmounted); a guest
+ * who logs in while a turn streams keeps the conversation and its request, and the chats are read for the wallet once the turn ends.
+ */
 function DrawerBody({ address, network, page, wallet, open }: { address: string; network: SolanaNetwork; page: ChatPage; wallet: string | null; open: boolean }) {
-  const key = `${address}:${network}:${wallet ?? ""}`;
-  const [loaded, setLoaded] = useState<{ key: string; threads: ThreadSummary[]; conversation: Conversation; saveFailed: boolean } | null>(null);
+  const place = `${address}:${network}`;
+  const [loaded, setLoaded] = useState<DrawerChats | null>(null);
+  /** Whether a turn of the open conversation is streaming (the conversation reports it): a login then keeps it on screen. */
+  const [running, setRunning] = useState(false);
   const context = useChatContext(address, network, open);
   /**
    * The read that may still change the selection (opening a thread, refreshing the list). Each is made for the selection of
    * its moment: starting a new chat, sending a message, opening another thread, or a change of treasury, network or
-   * wallet aborts it, and a result that arrives anyway is dropped (never over a new conversation, its draft or its running turn).
+   * session aborts it, and a result that arrives anyway is dropped (never over a new conversation, its draft or its running turn).
    */
   const [reads] = useState(createReadGate);
 
+  const here = loaded?.place === place ? loaded : null;
+  const follow = here ? followSession({ readFor: here.readFor, wallet, running, carriedTo: here.carriedTo }) : "reload";
+  // Decided in render, not in an effect: the first render after the login already has the new wallet, and must not unmount the turn.
+  if (here && follow === "carry" && here.carriedTo !== wallet) setLoaded({ ...here, carriedTo: wallet });
+  const openId = here?.conversation.id ?? null;
+
   useEffect(() => {
+    if (follow === "same") return;
+    // The session changed: a read made for the previous one no longer applies.
+    reads.cancel();
+    if (follow === "carry") return;
     const controller = new AbortController();
-    readChats(address, network, undefined, controller.signal)
-      .catch((): Loaded => ({ loggedIn: wallet !== null, threadId: null, threads: [], turns: [], saveFailed: wallet !== null }))
-      .then((view) => {
-        if (!controller.signal.aborted) setLoaded({ key, threads: view.threads, conversation: conversationOf(view), saveFailed: view.saveFailed === true });
-      });
+    const live = () => !controller.signal.aborted;
+    const failed = (): Loaded => ({ loggedIn: wallet !== null, threadId: null, threads: [], turns: [], saveFailed: true });
+    const keep = follow === "settle" ? openId : null;
+    void (async () => {
+      if (keep !== null) {
+        // The carried turn has ended: the open conversation is the wallet's now, so it stays (same key, not remounted).
+        const view = await readChats(address, network, keep, controller.signal).catch(failed);
+        if (!live()) return;
+        if (view.saveFailed || keepsConversation(view, keep)) {
+          setLoaded((previous) => (previous && previous.place === place ? { ...previous, readFor: wallet, carriedTo: null, threads: view.saveFailed ? previous.threads : view.threads, saveFailed: view.saveFailed === true } : previous));
+          return;
+        }
+      }
+      const view = await readChats(address, network, undefined, controller.signal).catch(failed);
+      if (live()) setLoaded({ place, readFor: wallet, carriedTo: null, threads: view.threads, conversation: conversationOf(view), saveFailed: view.saveFailed === true });
+    })();
     return () => {
       controller.abort();
       reads.cancel();
     };
-  }, [key, address, network, wallet, reads]);
+  }, [follow, place, address, network, wallet, openId, reads]);
 
-  const current = loaded?.key === key ? loaded : null;
-  /** Applies a change to this selection's state only: a result for another treasury, network or wallet changes nothing. */
-  const updateWith = (change: (previous: NonNullable<typeof loaded>) => Partial<NonNullable<typeof loaded>>) => setLoaded((previous) => (previous && previous.key === key ? { ...previous, ...change(previous) } : previous));
-  const update = (change: Partial<NonNullable<typeof loaded>>) => updateWith(() => change);
+  const current = here && follow !== "reload" ? here : null;
+  /** Applies a change to this treasury's chats only: a result for another treasury or network changes nothing (a change of session cancels its reads). */
+  const updateWith = (change: (previous: DrawerChats) => Partial<DrawerChats>) => setLoaded((previous) => (previous && previous.place === place ? { ...previous, ...change(previous) } : previous));
+  const update = (change: Partial<DrawerChats>) => updateWith(() => change);
 
   if (!current) {
     return (
@@ -184,17 +227,13 @@ function DrawerBody({ address, network, page, wallet, open }: { address: string;
     );
   };
   /**
-   * "+": logged in, the new chat is created on the server now (it shows in the history as "New chat"), or the empty one the wallet
+   * "+": the new chat is created on the server now (it shows in the history as "New chat"), or the empty one the visitor
    * already has is opened; `preferId` is the open conversation's own id when it is empty, so it becomes that chat and nothing is
-   * replaced. Logged out nothing can be saved, so the new chat is only local. If the server cannot be reached the chat is local until its first message.
+   * replaced. A guest who has not chatted yet has no cookie, so the server only hands the id back: the chat is saved with its first message.
+   * If the server cannot be reached the chat is local until its first message.
    */
   const startNew = (preferId?: string) => {
     const id = preferId ?? crypto.randomUUID();
-    if (wallet === null) {
-      reads.cancel();
-      update({ conversation: { id, turns: [] } });
-      return;
-    }
     const controller = reads.begin();
     createChat(address, network, id, controller.signal).then(
       (threadId) => {
@@ -230,6 +269,7 @@ function DrawerBody({ address, network, page, wallet, open }: { address: string;
         update({ threads: current.threads.some((t) => t.id === id) ? current.threads.map((t) => (t.id === id && t.title === NEW_CHAT_TITLE ? titled : t)) : [titled, ...current.threads] });
       }}
       onSettled={refresh}
+      onRunning={setRunning}
     />
   );
 }
@@ -260,7 +300,7 @@ async function readChats(address: string, network: SolanaNetwork, thread: string
   return (await response.json()) as Loaded;
 }
 
-/** "Log in to keep this chat": the chat works logged out, nothing is saved. */
+/** "Log in to keep your chats on every device": a guest's chats are saved in this browser, and move to the wallet at login. */
 function LoginLine() {
   const login = useWalletLogin();
   return (
@@ -286,6 +326,7 @@ function SideChatConversation({
   onOpenThread,
   onSent,
   onSettled,
+  onRunning,
 }: {
   conversation: Conversation;
   address: string;
@@ -300,11 +341,14 @@ function SideChatConversation({
   onOpenThread: (id: string) => void;
   onSent: (threadId: string, text: string) => void;
   onSettled: () => void;
+  /** Told whether a turn is streaming (false once it ends or this conversation closes): a login keeps a streaming conversation. */
+  onRunning: (running: boolean) => void;
 }) {
   const state = useSideChatState();
   const [pageOn, setPageOn] = useState(true);
   const chat = useThreshChat({
     api: SIDE_CHAT_API_PATH,
+    beforeSend: ensureGuest,
     body: { treasury: { address, network }, page: pageOn ? page : null, threadId: conversation.id },
     initialTurns: conversation.turns.map(turnFromSaved),
   });
@@ -352,8 +396,13 @@ function SideChatConversation({
     settledRef.current = onSettled;
   });
   useEffect(() => {
-    if (wallet !== null && (phase === "done" || phase === "error") && chat.turns.length > savedCount) settledRef.current();
-  }, [phase, wallet, chat.turns.length, savedCount]);
+    if ((phase === "done" || phase === "error") && chat.turns.length > savedCount) settledRef.current();
+  }, [phase, chat.turns.length, savedCount]);
+
+  useEffect(() => {
+    onRunning(chat.running);
+  }, [onRunning, chat.running]);
+  useEffect(() => () => onRunning(false), [onRunning]);
 
   // Keeps the newest words in view while the answer streams in, but only for a reader who is at the bottom.
   useEffect(() => {
@@ -398,32 +447,18 @@ function SideChatConversation({
         <AgentAvatar size={30} className="rounded-[7px]" />
         <div className="flex min-w-0 flex-col gap-px">
           <span className="font-bold">{AGENT_NAME}</span>
-          {wallet !== null ? (
-            <button type="button" onClick={toggleListing} aria-expanded={listing} className="flex min-w-0 cursor-pointer items-center gap-1 self-start text-xs text-dim outline-none hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring">
-              <span className="truncate">{title}</span>
-              <ChevronDownIcon className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          ) : (
-            <span className="truncate text-xs text-dim">{title}</span>
-          )}
+          <button type="button" onClick={toggleListing} aria-expanded={listing} className="flex min-w-0 cursor-pointer items-center gap-1 self-start text-xs text-dim outline-none hover:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring">
+            <span className="truncate">{title}</span>
+            <ChevronDownIcon className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          </button>
         </div>
         <div className="ml-auto flex items-center gap-0.5">
-          {wallet !== null && (
-            <>
-              <button
-                type="button"
-                onClick={startNew}
-                aria-label="New chat"
-                title="New chat"
-                className={ICON_BUTTON}
-              >
-                <PlusIcon className="size-4" strokeWidth={1.75} />
-              </button>
-              <button type="button" onClick={toggleListing} aria-label="Chat history" title="Chat history" aria-pressed={listing} className={cn(ICON_BUTTON, listing && "bg-raise text-foreground")}>
-                <HistoryIcon className="size-4" strokeWidth={1.75} />
-              </button>
-            </>
-          )}
+          <button type="button" onClick={startNew} aria-label="New chat" title="New chat" className={ICON_BUTTON}>
+            <PlusIcon className="size-4" strokeWidth={1.75} />
+          </button>
+          <button type="button" onClick={toggleListing} aria-label="Chat history" title="Chat history" aria-pressed={listing} className={cn(ICON_BUTTON, listing && "bg-raise text-foreground")}>
+            <HistoryIcon className="size-4" strokeWidth={1.75} />
+          </button>
           <button type="button" onClick={() => state?.setWide(!state.wide)} aria-label={state?.wide ? "Make it narrower" : "Make it wider"} title={state?.wide ? "Narrower" : "Wider"} className={ICON_BUTTON}>
             {state?.wide ? <Minimize2Icon className="size-4" strokeWidth={1.75} /> : <Maximize2Icon className="size-4" strokeWidth={1.75} />}
           </button>

@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 
 import type { Allocation, OnboardRules, RuleCard } from "../application/onboarding-rules";
 import { formatPct } from "../domain/format";
+import { ensureGuest } from "@/features/auth/presentation/ensure-guest";
 import { startWatchingAction } from "./actions";
 import { BTN_PRIMARY } from "./buttons";
 
@@ -53,6 +54,7 @@ export function RulePicker({ rules, watch, actions }: { rules: Extract<OnboardRu
     startSaving(async () => {
       setError(null);
       const chosen = selectable.filter((c) => ticked.has(c.key)).map((c) => ({ text: c.text, check: c.check, addedBy: c.addedBy }));
+      await ensureGuest();
       const result = await startWatchingAction({ ...watch, rules: chosen });
       if (!result.ok) {
         setError(result.error);
