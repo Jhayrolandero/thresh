@@ -20,7 +20,7 @@ import {
   treasuryHeading,
 } from "../domain/copy";
 import { EXPIRED_TEXT, UNCONFIRMED_TEXT, cancelledText, failedText, parseCallbackData, savedText, withOutcome, type PendingAction } from "../domain/pending-action";
-import { actionFor, parsePickAllData, parsePickRuleData, type RuleChoiceRequest } from "../domain/rule-choice";
+import { actionFor, parsePickAllData, parsePickRuleData, ruleChoiceText, type RuleChoiceRequest } from "../domain/rule-choice";
 import { senderLabel, type IncomingCallback } from "../domain/telegram-message";
 import { choicePage, parseMoreData, parsePickData, type TreasuryChoiceRequest } from "../domain/treasury-choice";
 import { ActionFailedError, type ActionReply } from "./execute-action";
@@ -209,7 +209,8 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
   async function pickRules(pick: { choiceId: string; position: number | null }, callback: IncomingCallback) {
     const choice = await usableChoice(pick.choiceId, callback, "rule");
     if (!choice) return;
-    const chosen = pick.position === null ? (choice.action === "vote" ? choice.rules : []) : choice.rules.slice(pick.position, pick.position + 1);
+    const numbered = choice.rules.map((rule, index) => ({ number: index + 1, rule }));
+    const chosen = pick.position === null ? (choice.action === "vote" ? numbered : []) : numbered.slice(pick.position, pick.position + 1);
     if (chosen.length === 0) return void (await answer(callback.id, STALE_BUTTON_LINE, true));
     const links = await deps.telegram.listByChat(callback.chatId);
     if (!links.some((link) => link.treasuryId === choice.treasuryId)) return void (await answer(callback.id, UNLINKED_TAP_LINE, true));
@@ -218,9 +219,10 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
     if (!claimed) return void (await answer(callback.id, STALE_BUTTON_LINE, true));
     await answer(callback.id);
     const heading = await headingOf(callback.chatId, choice.treasuryId);
-    await edit(callback.chatId, callback.messageId, headed(heading, pickedRuleLine(choice.action, chosen.map((rule) => rule.text))));
+    const picks = chosen.map(({ number, rule }) => ({ number, text: rule.text }));
+    await edit(callback.chatId, callback.messageId, headed(heading, `${ruleChoiceText(choice.action, choice.rules)}\n\n${pickedRuleLine(choice.action, picks)}`));
     try {
-      for (const [index, rule] of chosen.entries()) {
+      for (const { number, rule } of chosen) {
         await postProposal(deps, {
           treasuryId: choice.treasuryId,
           chatId: choice.chatId,
@@ -228,7 +230,7 @@ export function createCallbackHandler(deps: CallbackHandlerDeps) {
           action: actionFor(choice.action, rule, choice.network),
           replyToMessageId: choice.messageId,
           heading,
-          requestKey: `choice:${choice.id}:${pick.position ?? index}`,
+          requestKey: `choice:${choice.id}:${pick.position ?? number - 1}`,
         });
       }
     } catch {

@@ -1,10 +1,14 @@
 import { changeAction, type ProposedAction, type RuleChoiceAction } from "@/features/agent/domain/proposed-action";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
+import { chooseChangeRuleLine, chooseVoteRuleLine } from "./copy";
 import type { ChoiceStatus } from "./treasury-choice";
 
-/** One candidate rule: our own id and words (list_rules / rule_status), never the model's. */
-export type ChoiceRule = { id: string; text: string };
+/** One candidate rule: our own id, words and reading (list_rules / rule_status), never the model's. The reading is the dashboard's "Now" value ("SOL 78%"), when known. */
+export type ChoiceRule = { id: string; text: string; reading?: string | null };
+
+/** A button on the picker: buttons with the same row share one row; without a row, each has its own. */
+export type ChoiceButton = { label: string; data: string; row?: number };
 
 /** A "Which rule?" question waiting for a tap, kept in the same table as the treasury question (see schema). */
 export type RuleChoiceRequest = {
@@ -28,9 +32,8 @@ export type RuleChoiceRequest = {
 /** A vote is its own kind; pause, resume and delete share the other. */
 export const choiceKindOf = (action: RuleChoiceAction): RuleChoiceRequest["kind"] => (action === "vote" ? "vote_rule" : "change_rule");
 
-/** Button text up to this long: Telegram shows about this much of a button in a group. */
-export const MAX_RULE_BUTTON = 30;
-const clip = (text: string, room: number): string => (text.length <= room ? text : `${text.slice(0, Math.max(1, room - 1)).trimEnd()}…`);
+/** Numbered buttons per row: more than this many rules wrap to rows of this size. */
+const BUTTONS_PER_ROW = 4;
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const PICK_RULE = new RegExp(`^rc:(${UUID}):(\\d{1,2})$`);
@@ -54,15 +57,22 @@ export function parsePickAllData(data: string): { choiceId: string } | null {
 export const allLabel = (count: number): string => (count === 2 ? "Both" : `All ${count}`);
 
 /**
- * One button per rule, then "Both" / "All N" for a vote. Labels are the start of the rule's words; rules that
- * would read the same once cut get their number in front, so the buttons stay apart.
+ * One numbered button per rule (the number is its place in the message), then "Both" / "All N" for a vote.
+ * Up to four rules share one row with that button; more wrap to rows of four, and Both / All N gets the row after them.
  */
-export function ruleChoiceButtons(choiceId: string, action: RuleChoiceAction, rules: readonly ChoiceRule[]): { label: string; data: string }[] {
-  const cut = rules.map((rule) => clip(rule.text, MAX_RULE_BUTTON));
-  const numbered = new Set(cut).size < cut.length;
-  const buttons = rules.map((_, i) => ({ label: numbered ? `${i + 1}. ${clip(rules[i].text, MAX_RULE_BUTTON - 3)}` : cut[i], data: pickRuleData(choiceId, i) }));
-  return action === "vote" && rules.length > 1 ? [...buttons, { label: allLabel(rules.length), data: pickAllData(choiceId) }] : buttons;
+export function ruleChoiceButtons(choiceId: string, action: RuleChoiceAction, rules: readonly ChoiceRule[]): ChoiceButton[] {
+  const wrap = rules.length > BUTTONS_PER_ROW;
+  const buttons = rules.map((_, i) => ({ label: `${i + 1}`, data: pickRuleData(choiceId, i), row: wrap ? Math.floor(i / BUTTONS_PER_ROW) : 0 }));
+  if (action !== "vote" || rules.length < 2) return buttons;
+  return [...buttons, { label: allLabel(rules.length), data: pickAllData(choiceId), row: wrap ? Math.ceil(rules.length / BUTTONS_PER_ROW) : 0 }];
 }
+
+/** One numbered line per rule, with its reading after a colon when it is known. */
+export const ruleListText = (rules: readonly ChoiceRule[]): string => rules.map((rule, i) => `${i + 1}. ${rule.text}${rule.reading ? `: ${rule.reading}` : ""}`).join("\n");
+
+/** What the question message says: the question, then the numbered rules. */
+export const ruleChoiceText = (action: RuleChoiceAction, rules: readonly ChoiceRule[]): string =>
+  `${action === "vote" ? chooseVoteRuleLine(rules.length) : chooseChangeRuleLine(action)}\n\n${ruleListText(rules)}`;
 
 /** The proposal for one rule, as if the member had named it. */
 export function actionFor(action: RuleChoiceAction, rule: ChoiceRule, network: SolanaNetwork): ProposedAction {

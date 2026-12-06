@@ -293,7 +293,7 @@ describe("a group chat that may propose changes", () => {
       ]);
       const run = await ask("draft a vote for the broken rules", deps, model);
 
-      expect(run.ruleChoice).toEqual({ action: "vote", network: "mainnet", rules: [{ id: BROKEN.id, text: BROKEN.text }, { id: BROKEN_TWO.id, text: BROKEN_TWO.text }] });
+      expect(run.ruleChoice).toEqual({ action: "vote", network: "mainnet", rules: [{ id: BROKEN.id, text: BROKEN.text, reading: BROKEN.now }, { id: BROKEN_TWO.id, text: BROKEN_TWO.text, reading: BROKEN_TWO.now }] });
       expect(run.actions).toEqual([]);
       expect(run.changeRequested).toBe(true);
       expect(draft).not.toHaveBeenCalled();

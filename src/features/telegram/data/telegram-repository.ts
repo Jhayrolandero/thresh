@@ -19,7 +19,7 @@ export type StoredChoice = TreasuryChoiceRequest | RuleChoiceRequest;
 const ruleChoiceSchema = z.object({
   network: z.enum(SOLANA_NETWORKS),
   change: z.enum(RULE_CHANGES).nullable(),
-  rules: z.array(z.object({ id: z.string(), text: z.string() })).min(1),
+  rules: z.array(z.object({ id: z.string(), text: z.string(), reading: z.string().nullable().optional() })).min(1),
 });
 
 export type RedeemedCode = { treasuryId: string; issuedByWallet: string | null };

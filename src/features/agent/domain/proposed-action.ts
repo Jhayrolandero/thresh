@@ -54,4 +54,4 @@ export const MAX_CHOICE_RULES = 6;
  * model asking in text. The rules are the ones list_rules or rule_status returned this turn (ids and words
  * are ours, never the model's); all are of one treasury, on `network`.
  */
-export type RuleChoice = { action: RuleChoiceAction; network: (typeof SOLANA_NETWORKS)[number]; rules: { id: string; text: string }[] };
+export type RuleChoice = { action: RuleChoiceAction; network: (typeof SOLANA_NETWORKS)[number]; rules: { id: string; text: string; reading?: string | null }[] };

@@ -52,14 +52,14 @@ export const REQUEST_GONE_LINE = "I can't find that question any more. Ask it ag
 export const pickedTreasuryLine = (treasuryLabel: string): string => `Asking about ${treasuryLabel}.`;
 
 /** The "Which rule?" question for a vote (copy: user, 2026-12-06). */
-export const chooseVoteRuleLine = (count: number): string => `${count} rules fit. Which one should the vote fix?`;
+export const chooseVoteRuleLine = (count: number): string => `${count} rules are broken. Which one should the vote fix?`;
 /** The "Which rule?" question for a pause, resume or delete. */
 export const chooseChangeRuleLine = (change: RuleChange): string => `Which rule should I ${change}?`;
 const RULE_LINE_VERBS: Record<RuleChange, string> = { pause: "Pausing", resume: "Resuming", delete: "Deleting" };
-/** What the "Which rule?" message becomes once a button is tapped (its buttons go): the rules are ours, cut short to fit. */
-export const pickedRuleLine = (action: RuleChoiceAction, ruleTexts: readonly string[]): string => {
-  const rules = ruleTexts.map((text) => (text.length <= 120 ? text : `${text.slice(0, 119)}…`)).join("; ");
-  return action === "vote" ? `Drafting ${ruleTexts.length === 1 ? "a vote" : "votes"} for: ${rules}` : `${RULE_LINE_VERBS[action]}: ${rules}`;
+/** What the "Which rule?" message adds once a button is tapped (its buttons go): the picked rules, numbered as in the list, cut short to fit. */
+export const pickedRuleLine = (action: RuleChoiceAction, picks: readonly { number: number; text: string }[]): string => {
+  const rules = picks.map(({ number, text }) => `${number}. ${text.length <= 120 ? text : `${text.slice(0, 119)}…`}`).join("; ");
+  return action === "vote" ? `Drafting ${picks.length === 1 ? "a vote" : "votes"} for: ${rules}` : `${RULE_LINE_VERBS[action]}: ${rules}`;
 };
 
 /**

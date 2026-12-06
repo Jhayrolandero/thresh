@@ -8,8 +8,8 @@ import type { ChatLimiter } from "../domain/chat-limiter";
 import type { ChatMemory } from "../domain/chat-memory";
 import type { RuleChoice } from "@/features/agent/domain/proposed-action";
 
-import { ADMIN_CHECK_FAILED_LINE, ANSWER_FAILED_LINE, CHOOSE_TREASURY_LINE, LOST_LINE, NOT_ADMIN_LINE, NOT_LINKED_LINE, UNLINKED_TAP_LINE, chooseChangeRuleLine, chooseVoteRuleLine, headed, treasuryHeading } from "../domain/copy";
-import { ruleChoiceButtons } from "../domain/rule-choice";
+import { ADMIN_CHECK_FAILED_LINE, ANSWER_FAILED_LINE, CHOOSE_TREASURY_LINE, LOST_LINE, NOT_ADMIN_LINE, NOT_LINKED_LINE, UNLINKED_TAP_LINE, headed, treasuryHeading } from "../domain/copy";
+import { ruleChoiceButtons, ruleChoiceText } from "../domain/rule-choice";
 import type { TelegramApi } from "../domain/telegram-api";
 import { CHOICE_TTL_MS, choicePage } from "../domain/treasury-choice";
 import { stepProgressText, type AnswerProgress } from "./answer-progress";
@@ -186,7 +186,7 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
   const pickerKey = (requestKey: string | undefined) => (requestKey ? `${requestKey}:picker` : undefined);
 
   /** Sends the buttons once per stored question: a retry that finds the message id set sends nothing. */
-  async function sendPicker(job: AnswerJob, choice: { id: string; pickerMessageId: number | null }, text: string, choices: { label: string; data: string }[]) {
+  async function sendPicker(job: AnswerJob, choice: { id: string; pickerMessageId: number | null }, text: string, choices: { label: string; data: string; row?: number }[]) {
     if (choice.pickerMessageId !== null) return;
     const sent = await deps.api.sendChoices(job.chatId, text, { replyToMessageId: job.messageId, choices });
     await deps.telegram.setChoiceMessage(choice.id, sent);
@@ -210,7 +210,7 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
       now: new Date(now),
       requestKey: pickerKey(requestKey),
     });
-    const question = headed(heading, offer.action === "vote" ? chooseVoteRuleLine(offer.rules.length) : chooseChangeRuleLine(offer.action));
+    const question = headed(heading, ruleChoiceText(offer.action, offer.rules));
     await sendPicker(job, choice, question, ruleChoiceButtons(choice.id, offer.action, offer.rules));
     await delivered(job);
     return question;

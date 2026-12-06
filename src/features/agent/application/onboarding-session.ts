@@ -614,7 +614,7 @@ export function createOnboardingSession(
     if (fits.length === 0) return { refused: "None of those rules is broken now, so there is nothing to draft a vote for." };
     if (fits.length > MAX_CHOICE_RULES) return { refused: `At most ${MAX_CHOICE_RULES} rules can be offered at once: ask the member which kind of rule they mean.` };
     if (fits.length === 1) return action === "vote" ? proposeVote(fits[0]) : changeRule(fits[0].id, action);
-    offered = { action, network: fits[0].treasury.network, rules: fits.map((r) => ({ id: r.id, text: r.text })) };
+    offered = { action, network: fits[0].treasury.network, rules: fits.map((r) => ({ id: r.id, text: r.text, reading: r.now })) };
     return {
       status: "offered",
       rules: offered.rules.length,

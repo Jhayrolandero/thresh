@@ -86,8 +86,8 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
   describe("posting it", () => {
     it("an ambiguous vote: one button per rule plus Both, the plain-text question, and none of the model's words", async () => {
       const picker = await asked(offer("vote"));
-      expect(picker).toMatchObject({ chatId: CHAT, text: "2 rules fit. Which one should the vote fix?", replyToMessageId: 42 });
-      expect(picker.choices.map((c) => c.label)).toEqual([SOL.text, "Keep any single coin under 25…", "Both"]);
+      expect(picker).toMatchObject({ chatId: CHAT, text: `2 rules are broken. Which one should the vote fix?\n\n1. ${SOL.text}\n2. ${COIN.text}`, replyToMessageId: 42 });
+      expect(picker.choices.map((c) => c.label)).toEqual(["1", "2", "Both"]);
       for (const c of picker.choices) expect(Buffer.byteLength(c.data)).toBeLessThanOrEqual(64);
       // The model's "I'll draft one vote for both" is not said, and nothing is proposed before a tap.
       expect(api.sent).toEqual([]);
@@ -96,7 +96,7 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
 
     it("three rules: the last button reads All 3", async () => {
       const picker = await asked(offer("vote", [SOL, COIN, STABLE]));
-      expect(picker.text).toBe("3 rules fit. Which one should the vote fix?");
+      expect(picker.text.startsWith("3 rules are broken. Which one should the vote fix?\n\n1. ")).toBe(true);
       expect(picker.choices.at(-1)?.label).toBe("All 3");
     });
 
@@ -104,7 +104,7 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
       for (const action of ["pause", "resume", "delete"] as const) {
         api.choices.length = 0;
         const picker = await asked(offer(action, [SOL, COIN, STABLE]));
-        expect(picker.text).toBe(`Which rule should I ${action}?`);
+        expect(picker.text).toBe(`Which rule should I ${action}?\n\n1. ${SOL.text}\n2. ${COIN.text}\n3. ${STABLE.text}`);
         expect(picker.choices.map((c) => c.data)).toEqual([0, 1, 2].map((i) => expect.stringMatching(new RegExp(`^rc:.{36}:${i}$`))));
         clock += 1000;
       }
@@ -120,7 +120,7 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
       const rename = { kind: "rename", label: "Ops Squad" } as const;
       const picker = await asked({ ...offer("pause"), actions: [rename] });
       expect(api.buttons.map((b) => b.text)).toEqual([`${proposalText(rename)}\n\n${PROPOSAL_FOOTER}`]);
-      expect(picker.text).toBe("Which rule should I pause?");
+      expect(picker.text).toBe(`Which rule should I pause?\n\n1. ${SOL.text}\n2. ${COIN.text}`);
     });
   });
 
@@ -130,7 +130,7 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
       await handleCallback(tap(picker.choices[1].data, MEMBER, { messageId: picker.messageId }));
       await settle();
 
-      expect(api.edits).toEqual([{ chatId: CHAT, messageId: picker.messageId, text: `Drafting a vote for: ${COIN.text}` }]);
+      expect(api.edits).toEqual([{ chatId: CHAT, messageId: picker.messageId, text: `2 rules are broken. Which one should the vote fix?\n\n1. ${SOL.text}\n2. ${COIN.text}\n\nDrafting a vote for: 2. ${COIN.text}` }]);
       const action = { kind: "draft_vote", ruleId: COIN.id, ruleText: COIN.text, network: "devnet" } as const;
       expect(proposals()).toEqual([`${proposalText(action)}\n\n${PROPOSAL_FOOTER}`]);
       expect(api.buttons[0]).toMatchObject({ chatId: CHAT, replyToMessageId: 42 });
@@ -147,7 +147,7 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
       await handleCallback(tap(pickAllData(picker.choices[0].data.split(":")[1]), OTHER_ADMIN, { messageId: picker.messageId }));
       await settle();
 
-      expect(api.edits).toEqual([{ chatId: CHAT, messageId: picker.messageId, text: `Drafting votes for: ${SOL.text}; ${COIN.text}` }]);
+      expect(api.edits).toEqual([{ chatId: CHAT, messageId: picker.messageId, text: `2 rules are broken. Which one should the vote fix?\n\n1. ${SOL.text}\n2. ${COIN.text}\n\nDrafting votes for: 1. ${SOL.text}; 2. ${COIN.text}` }]);
       expect(api.buttons).toHaveLength(2);
       const saved = await Promise.all(api.buttons.map((b) => database.telegram.getAction(parseCallbackData(b.save)?.id ?? "")));
       expect(saved.map((a) => a?.action)).toEqual([
@@ -169,7 +169,7 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
       const picker = await asked(offer("pause", [SOL, COIN]));
       await handleCallback(tap(picker.choices[0].data, MEMBER, { messageId: picker.messageId }));
       await settle();
-      expect(api.edits[0].text).toBe(`Pausing: ${SOL.text}`);
+      expect(api.edits[0].text).toBe(`Which rule should I pause?\n\n1. ${SOL.text}\n2. ${COIN.text}\n\nPausing: 1. ${SOL.text}`);
       expect(proposals()[0]).toBe(`${proposalText({ kind: "set_rule_enabled", ruleId: SOL.id, ruleText: SOL.text, enabled: false })}\n\n${PROPOSAL_FOOTER}`);
       expect((await database.rules.listByTreasury(treasuryId))[0].enabled).toBe(true);
     });
@@ -178,10 +178,10 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
       const second = (await database.treasuries.watch({ address: "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc", network: "devnet", kind: "wallet", label: "Ops" })).id;
       await database.telegram.link({ treasuryId: second, chatId: CHAT, chatTitle: "Studio team", now: new Date(T0 + 1000) });
       const picker = await asked(offer("vote"));
-      expect(picker.text).toBe("[Studio]\n2 rules fit. Which one should the vote fix?");
+      expect(picker.text).toBe(`[Studio]\n2 rules are broken. Which one should the vote fix?\n\n1. ${SOL.text}\n2. ${COIN.text}`);
       await handleCallback(tap(picker.choices[0].data, ADMIN, { messageId: picker.messageId }));
       await settle();
-      expect(api.edits[0].text).toBe(`[Studio]\nDrafting a vote for: ${SOL.text}`);
+      expect(api.edits[0].text).toBe(`[Studio]\n2 rules are broken. Which one should the vote fix?\n\n1. ${SOL.text}\n2. ${COIN.text}\n\nDrafting a vote for: 1. ${SOL.text}`);
       expect(api.buttons[0].text.startsWith("[Studio]\n")).toBe(true);
     });
   });

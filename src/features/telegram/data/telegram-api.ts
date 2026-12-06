@@ -42,15 +42,15 @@ export function createTelegramApi(api: Api): TelegramApi {
       const sent = await api.sendMessage(chatId, text, {
         reply_parameters: options.replyToMessageId ? { message_id: options.replyToMessageId, allow_sending_without_reply: true } : undefined,
         link_preview_options: { is_disabled: true },
-        // One button to a row: treasury names can be long.
-        reply_markup: { inline_keyboard: options.choices.map((choice) => [{ text: choice.label, callback_data: choice.data }]) },
+        // One button to a row unless a row number groups them: treasury names can be long.
+        reply_markup: { inline_keyboard: keyboardOf(options.choices) },
       });
       return sent.message_id;
     },
     async editChoices(chatId, messageId, text, choices) {
       await api.editMessageText(chatId, messageId, text, {
         link_preview_options: { is_disabled: true },
-        reply_markup: { inline_keyboard: choices.map((choice) => [{ text: choice.label, callback_data: choice.data }]) },
+        reply_markup: { inline_keyboard: keyboardOf(choices) },
       });
     },
     async editMessage(chatId, messageId, text, buttons) {
@@ -78,4 +78,17 @@ export function createTelegramApi(api: Api): TelegramApi {
       await api.deleteMessage(chatId, messageId);
     },
   };
+}
+
+/** Buttons with the same row number share one row, in order; a button without one has a row to itself. */
+function keyboardOf(choices: readonly { label: string; data: string; row?: number }[]): { text: string; callback_data: string }[][] {
+  const rows: { text: string; callback_data: string }[][] = [];
+  let last: number | undefined;
+  for (const choice of choices) {
+    const button = { text: choice.label, callback_data: choice.data };
+    if (choice.row !== undefined && choice.row === last) rows[rows.length - 1].push(button);
+    else rows.push([button]);
+    last = choice.row;
+  }
+  return rows;
 }
