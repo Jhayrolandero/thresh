@@ -23,18 +23,19 @@ const found: DraftWithTreasury = {
 
 const state = (over: Partial<VoteChainState> = {}): VoteChainState => ({
   multisig: { threshold: 2, transactionIndex: 12, staleTransactionIndex: 0, members: [{ key: proposer.publicKey.toBase58(), permissions: 1 }, { key: member.publicKey.toBase58(), permissions: 7 }] },
-  proposal: { status: "Active", approvedBy: [], rejectedBy: [] },
+  proposal: { status: "Active", approvedBy: [], rejectedBy: [], cancelledBy: [] },
   effect: { transfers: [{ lamports: 9_000_000, to: "AQLXbkYSS4epcwgmh7MLMjxN8C6bNsds7tLYZfwu5dQx" }], memo: "Thresh draft: Keep SOL under 40% broke: SOL 55%", otherInstructions: 0 },
   ...over,
 });
 
 /** A chain with real building and matching, a fixed blockhash, and sends recorded instead of made. */
-function harness(chainState = state()) {
+function harness(chainState = state(), draftRow: DraftWithTreasury = found, latest: { id: string } | null = { id: DRAFT_ID }) {
   const sent: VersionedTransaction[] = [];
   const instructions = async (input: VoteInput) => {
     const multisigPda = new PublicKey(input.multisig);
     const args = { multisigPda, transactionIndex: BigInt(input.transactionIndex), member: new PublicKey(input.member) };
-    return { instructions: [input.action === "reject" ? multisig.instructions.proposalReject(args) : multisig.instructions.proposalApprove(args)], lookupTables: [] };
+    const build = { approve: multisig.instructions.proposalApprove, reject: multisig.instructions.proposalReject, cancel: multisig.instructions.proposalCancelV2 };
+    return { instructions: [build[input.action as keyof typeof build](args)], lookupTables: [] };
   };
   const chain: VoteChain = {
     read: vi.fn(async () => chainState),
@@ -48,8 +49,9 @@ function harness(chainState = state()) {
     matches: matchesVote,
     decode: (base64) => VersionedTransaction.deserialize(Buffer.from(base64, "base64")),
   };
-  const deps: VoteDeps = { drafts: { getWithTreasury: async (id) => (id === DRAFT_ID ? found : null) }, chain: () => chain };
-  return { deps, chain, sent };
+  const latestSubmittedForRule = vi.fn(async () => latest);
+  const deps: VoteDeps = { drafts: { getWithTreasury: async (id) => (id === DRAFT_ID ? draftRow : null), latestSubmittedForRule }, chain: () => chain };
+  return { deps, chain, sent, latestSubmittedForRule };
 }
 
 /** What the wallet does in the browser: sign the prepared transaction with its own key. */
@@ -108,6 +110,18 @@ describe("prepareVote", () => {
     expect(h.chain.instructions).not.toHaveBeenCalled();
   });
 
+  it("cancel: builds and simulates the unsigned cancel of an Approved proposal; refused while it is Active", async () => {
+    const approved = state({ proposal: { status: "Approved", approvedBy: [member.publicKey.toBase58()], rejectedBy: [], cancelledBy: [] } });
+    const h = harness(approved);
+    const result = await prepareVote(h.deps, DRAFT_ID, member.publicKey.toBase58(), "cancel");
+    if (!result.ok) throw new Error(result.error);
+    expect(result.data).toMatchObject({ action: "cancel", feePayer: member.publicKey.toBase58(), summary: "Cancel proposal #12 of Squad 3dnr…LTzc on devnet", simulation: { ok: true } });
+    expect(h.chain.simulate).toHaveBeenCalledTimes(1);
+    const active = harness();
+    expect(await prepareVote(active.deps, DRAFT_ID, member.publicKey.toBase58(), "cancel")).toEqual({ ok: false, error: "Only an approved proposal can be cancelled (it is Active)." });
+    expect(active.chain.instructions).not.toHaveBeenCalled();
+  });
+
   it("shows a failed simulation with its last logs", async () => {
     const h = harness();
     vi.mocked(h.chain.simulate).mockResolvedValueOnce({ ok: false, error: '{"InstructionError":[0,{"Custom":6004}]}', logs: Array.from({ length: 12 }, (_, i) => `log ${i}`), unitsConsumed: 5000 });
@@ -149,6 +163,65 @@ describe("submitVote", () => {
     const prepared = await prepareVote(h.deps, DRAFT_ID, member.publicKey.toBase58(), "approve");
     if (!prepared.ok) throw new Error(prepared.error);
     expect(await submitVote(h.deps, DRAFT_ID, member.publicKey.toBase58(), "approve", signWith(member, prepared.data.transaction))).toEqual({ ok: false, error: "Solana refused the vote: AlreadyApproved." });
+  });
+});
+
+describe("cancel: signed by the member's wallet, sent only if it is the cancel built", () => {
+  const approved = () => state({ proposal: { status: "Approved", approvedBy: [member.publicKey.toBase58()], rejectedBy: [], cancelledBy: [] } });
+
+  it("sends the signed cancel and returns its Explorer link", async () => {
+    const h = harness(approved());
+    const prepared = await prepareVote(h.deps, DRAFT_ID, member.publicKey.toBase58(), "cancel");
+    if (!prepared.ok) throw new Error(prepared.error);
+    const result = await submitVote(h.deps, DRAFT_ID, member.publicKey.toBase58(), "cancel", signWith(member, prepared.data.transaction));
+    expect(result).toEqual({ ok: true, data: { signature: "votesig", explorerUrl: "https://explorer.solana.com/tx/votesig?cluster=devnet" } });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it("refuses a signed reject posted as a cancel, and a member who already cancelled", async () => {
+    const h = harness(approved());
+    const other = harness(state({ proposal: { status: "Approved", approvedBy: [], rejectedBy: [], cancelledBy: [] } }));
+    // A reject is built the same way the panel would, then posted under the cancel action.
+    const rejectTx = compileVote(member.publicKey.toBase58(), BLOCKHASH, await other.chain.instructions({ action: "reject", multisig: MULTISIG, transactionIndex: 12, member: member.publicKey.toBase58() }));
+    const posted = await submitVote(h.deps, DRAFT_ID, member.publicKey.toBase58(), "cancel", signWith(member, Buffer.from(rejectTx.serialize()).toString("base64")));
+    expect(posted).toMatchObject({ ok: false });
+    expect(h.sent).toHaveLength(0);
+    const again = harness(state({ proposal: { status: "Approved", approvedBy: [], rejectedBy: [], cancelledBy: [member.publicKey.toBase58()] } }));
+    expect(await prepareVote(again.deps, DRAFT_ID, member.publicKey.toBase58(), "cancel")).toEqual({ ok: false, error: "You already cancelled this proposal." });
+  });
+
+  it("loadVote rights: cancel on an Approved proposal, with the others closed", async () => {
+    const view = await loadVote(harness(approved()).deps, DRAFT_ID, member.publicKey.toBase58());
+    expect(view?.rights).toMatchObject({ approve: { allowed: false, reason: "You already approved." }, reject: { allowed: false }, execute: { allowed: true }, cancel: { allowed: true } });
+  });
+});
+
+describe("loadVote: Draft a new vote", () => {
+  const RULE_ID = "11111111-1111-4111-8111-111111111111";
+  const forRule: DraftWithTreasury = { ...found, draft: { ...found.draft, ruleId: RULE_ID } };
+  const withStatus = (status: "Cancelled" | "Rejected" | "Approved" | "Active" | "Executed") => state({ proposal: { status, approvedBy: [], rejectedBy: [], cancelledBy: [] } });
+  const view = (chainState: VoteChainState, row = forRule, latest: { id: string } | null = { id: DRAFT_ID }) => loadVote(harness(chainState, row, latest).deps, DRAFT_ID, member.publicKey.toBase58());
+
+  it("offered when the rule's latest proposal was cancelled or rejected, with the rule id for the draft", async () => {
+    for (const status of ["Cancelled", "Rejected"] as const) expect(await view(withStatus(status)), status).toMatchObject({ redraft: true, ruleId: RULE_ID });
+  });
+
+  it("not offered while the proposal can still run or already ran", async () => {
+    for (const status of ["Active", "Approved", "Executed"] as const) expect(await view(withStatus(status)), status).toMatchObject({ redraft: false });
+  });
+
+  it("not offered when a newer vote was drafted for the rule, or for a draft with no rule", async () => {
+    expect(await view(withStatus("Cancelled"), forRule, { id: "newer-draft" })).toMatchObject({ redraft: false });
+    expect(await view(withStatus("Cancelled"), forRule, null)).toMatchObject({ redraft: false });
+    const noRule = harness(withStatus("Cancelled"));
+    expect(await loadVote(noRule.deps, DRAFT_ID, member.publicKey.toBase58())).toMatchObject({ redraft: false, ruleId: null });
+    expect(noRule.latestSubmittedForRule).not.toHaveBeenCalled();
+  });
+
+  it("a failed look-up of newer drafts hides the button but still reads the vote", async () => {
+    const h = harness(withStatus("Cancelled"), forRule);
+    h.latestSubmittedForRule.mockRejectedValueOnce(new Error("db down"));
+    expect(await loadVote(h.deps, DRAFT_ID, member.publicKey.toBase58())).toMatchObject({ redraft: false, draftId: DRAFT_ID });
   });
 });
 

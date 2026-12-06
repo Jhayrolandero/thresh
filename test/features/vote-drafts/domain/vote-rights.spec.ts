@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { describeEffect, voteRights, type VoteContext } from "@/features/vote-drafts/domain/vote-rights";
+import { cancelProgressLine, describeEffect, groupReasons, voteRights, type VoteContext } from "@/features/vote-drafts/domain/vote-rights";
 
 const VOTER = "EyCaVTrqM7H93RazvTFj8CKyWMQcar2MpM4DNNkzsS1q";
 const OTHER = "HqoEs6JbYH3sceAjozpvKWdotR1PkGQ8poVWRN8FbMW7";
@@ -18,13 +18,13 @@ const ctx = (over: Partial<VoteContext> = {}): VoteContext => ({
   threshold: 2,
   transactionIndex: 12,
   staleTransactionIndex: 0,
-  proposal: { status: "Active", approvedBy: [], rejectedBy: [] },
+  proposal: { status: "Active", approvedBy: [], rejectedBy: [], cancelledBy: [] },
   ...over,
 });
 
 describe("voteRights", () => {
   it("a member with Vote and Execute may approve or reject an Active vote; execute waits for the threshold", () => {
-    const rights = voteRights(ctx({ proposal: { status: "Active", approvedBy: [OTHER], rejectedBy: [] } }));
+    const rights = voteRights(ctx({ proposal: { status: "Active", approvedBy: [OTHER], rejectedBy: [], cancelledBy: [] } }));
     expect(rights.approve).toEqual({ allowed: true });
     expect(rights.reject).toEqual({ allowed: true });
     expect(rights.execute).toEqual({ allowed: false, reason: "It can be executed once 2 members approve (1 so far)." });
@@ -42,14 +42,14 @@ describe("voteRights", () => {
   });
 
   it("Thresh's own propose-only key can neither vote nor execute", () => {
-    const rights = voteRights(ctx({ wallet: PROPOSER, proposal: { status: "Approved", approvedBy: [VOTER, OTHER], rejectedBy: [] } }));
+    const rights = voteRights(ctx({ wallet: PROPOSER, proposal: { status: "Approved", approvedBy: [VOTER, OTHER], rejectedBy: [], cancelledBy: [] } }));
     expect(rights.approve).toMatchObject({ allowed: false, reason: expect.stringContaining("without Vote permission") });
     expect(rights.reject).toMatchObject({ allowed: false, reason: expect.stringContaining("without Vote permission") });
     expect(rights.execute).toMatchObject({ allowed: false, reason: expect.stringContaining("without Execute permission") });
   });
 
   it("Vote without Execute: may vote, not execute; Execute without Vote: may execute an Approved vote, not vote", () => {
-    const approved = { status: "Approved" as const, approvedBy: [VOTER, OTHER], rejectedBy: [] };
+    const approved = { status: "Approved" as const, approvedBy: [VOTER, OTHER], rejectedBy: [], cancelledBy: [] };
     expect(voteRights(ctx({ wallet: OTHER, proposal: approved })).execute).toMatchObject({ allowed: false, reason: expect.stringContaining("without Execute permission") });
     const executor = voteRights(ctx({ wallet: EXECUTOR, proposal: approved }));
     expect(executor.execute).toEqual({ allowed: true });
@@ -57,15 +57,30 @@ describe("voteRights", () => {
   });
 
   it("each vote counts once: no second approval or rejection by the same wallet", () => {
-    expect(voteRights(ctx({ proposal: { status: "Active", approvedBy: [VOTER], rejectedBy: [] } })).approve).toEqual({ allowed: false, reason: "This wallet already approved this vote." });
-    expect(voteRights(ctx({ proposal: { status: "Active", approvedBy: [], rejectedBy: [VOTER] } })).reject).toEqual({ allowed: false, reason: "This wallet already rejected this vote." });
+    expect(voteRights(ctx({ proposal: { status: "Active", approvedBy: [VOTER], rejectedBy: [], cancelledBy: [] } })).approve).toEqual({ allowed: false, reason: "You already approved." });
+    expect(voteRights(ctx({ proposal: { status: "Active", approvedBy: [], rejectedBy: [VOTER], cancelledBy: [] } })).reject).toEqual({ allowed: false, reason: "You already rejected." });
+  });
+
+  it("at 2 of 2, a member who approved can neither approve nor reject again", () => {
+    const approved = { status: "Approved" as const, approvedBy: [VOTER, OTHER], rejectedBy: [], cancelledBy: [] };
+    const rights = voteRights(ctx({ proposal: approved }));
+    expect(rights.approve).toEqual({ allowed: false, reason: "You already approved." });
+    expect(rights.reject).toEqual({ allowed: false, reason: "Voting is closed: the proposal is Approved." });
+  });
+
+  it("approve and reject are refused whenever the proposal isn't Active", () => {
+    for (const status of ["Draft", "Rejected", "Approved", "Executing", "Executed", "Cancelled"] as const) {
+      const rights = voteRights(ctx({ proposal: { status, approvedBy: [], rejectedBy: [], cancelledBy: [] } }));
+      expect(rights.approve, status).toEqual({ allowed: false, reason: `Voting is closed: the proposal is ${status}.` });
+      expect(rights.reject, status).toEqual({ allowed: false, reason: `Voting is closed: the proposal is ${status}.` });
+    }
   });
 
   it("voting is closed once the proposal is not Active, and on a stale vote", () => {
-    const executed = voteRights(ctx({ proposal: { status: "Executed", approvedBy: [VOTER, OTHER], rejectedBy: [] } }));
+    const executed = voteRights(ctx({ proposal: { status: "Executed", approvedBy: [OTHER], rejectedBy: [], cancelledBy: [] } }));
     expect(executed.approve).toEqual({ allowed: false, reason: "Voting is closed: the proposal is Executed." });
     expect(executed.execute).toEqual({ allowed: false, reason: "This vote was already executed." });
-    expect(voteRights(ctx({ proposal: { status: "Rejected", approvedBy: [], rejectedBy: [VOTER, OTHER] } })).execute).toMatchObject({ allowed: false, reason: expect.stringContaining("Rejected") });
+    expect(voteRights(ctx({ proposal: { status: "Rejected", approvedBy: [], rejectedBy: [VOTER, OTHER], cancelledBy: [] } })).execute).toMatchObject({ allowed: false, reason: expect.stringContaining("Rejected") });
     expect(voteRights(ctx({ staleTransactionIndex: 12 })).approve).toMatchObject({ allowed: false, reason: expect.stringContaining("settings changed") });
   });
 
@@ -84,5 +99,50 @@ describe("describeEffect", () => {
     expect(describeEffect({ transfers: [{ lamports: 9_000_000, to: OTHER }], memo: "Thresh draft: x broke: y", otherInstructions: 0 }, short)).toBe("Send 0.009 SOL out of the vault to HqoE…bMW7");
     expect(describeEffect({ transfers: [], memo: "Thresh draft: x broke: y. Suggested: sell SOL.", otherInstructions: 0 }, short)).toBe("Memo-only vote: executing it moves nothing");
     expect(describeEffect(null, short)).toBe("The vault transaction couldn't be read.");
+  });
+});
+
+describe("voteRights: cancel", () => {
+  const proposal = (status: "Active" | "Approved" | "Cancelled" | "Executed" | "Rejected", cancelledBy: string[] = []) => ({ status, approvedBy: [VOTER, OTHER], rejectedBy: [], cancelledBy });
+
+  it("a member with Vote permission may cancel an Approved proposal", () => {
+    expect(voteRights(ctx({ proposal: proposal("Approved") })).cancel).toEqual({ allowed: true });
+  });
+
+  it("only while Approved: each other status says why", () => {
+    expect(voteRights(ctx({ proposal: proposal("Active") })).cancel).toEqual({ allowed: false, reason: "Only an approved proposal can be cancelled (it is Active)." });
+    expect(voteRights(ctx({ proposal: proposal("Rejected") })).cancel).toMatchObject({ allowed: false, reason: expect.stringContaining("Rejected") });
+    expect(voteRights(ctx({ proposal: proposal("Cancelled", [VOTER, OTHER]) })).cancel).toEqual({ allowed: false, reason: "This proposal was already cancelled." });
+    expect(voteRights(ctx({ proposal: proposal("Executed") })).cancel).toMatchObject({ allowed: false, reason: expect.stringContaining("already executed") });
+  });
+
+  it("once per member, and not without Vote permission", () => {
+    expect(voteRights(ctx({ proposal: proposal("Approved", [VOTER]) })).cancel).toEqual({ allowed: false, reason: "You already cancelled this proposal." });
+    expect(voteRights(ctx({ wallet: EXECUTOR, proposal: proposal("Approved") })).cancel).toMatchObject({ allowed: false, reason: expect.stringContaining("without Vote permission") });
+    expect(voteRights(ctx({ wallet: PROPOSER, proposal: proposal("Approved") })).cancel).toMatchObject({ allowed: false, reason: expect.stringContaining("without Vote permission") });
+  });
+
+  it("a stale Approved proposal can still be cancelled (Squads allows it)", () => {
+    expect(voteRights(ctx({ staleTransactionIndex: 12, proposal: proposal("Approved") })).cancel).toEqual({ allowed: true });
+  });
+
+  it("another member's cancel doesn't stop this one; progress reads against the threshold", () => {
+    expect(voteRights(ctx({ proposal: proposal("Approved", [OTHER]) })).cancel).toEqual({ allowed: true });
+    expect(cancelProgressLine(proposal("Approved", [OTHER]), 2)).toBe("Cancelled by 1 of 2");
+    expect(cancelProgressLine(proposal("Cancelled", [VOTER, OTHER]), 2)).toBe("Cancelled by 2 of 2");
+    expect(cancelProgressLine(proposal("Approved"), 2)).toBeNull();
+    expect(cancelProgressLine(null, 2)).toBeNull();
+  });
+
+  it("groupReasons lists each reason once, with the actions it covers", () => {
+    const rights = voteRights(ctx({ proposal: proposal("Approved", [VOTER]) }));
+    expect(groupReasons(rights)).toEqual([
+      { actions: ["approve"], reason: "You already approved." },
+      { actions: ["reject"], reason: "Voting is closed: the proposal is Approved." },
+      { actions: ["cancel"], reason: "You already cancelled this proposal." },
+    ]);
+    const closed = voteRights(ctx({ wallet: OTHER, proposal: { status: "Executed", approvedBy: [VOTER], rejectedBy: [], cancelledBy: [] } }));
+    expect(groupReasons(closed).find((g) => g.actions.includes("approve"))).toEqual({ actions: ["approve", "reject"], reason: "Voting is closed: the proposal is Executed." });
+    expect(groupReasons(voteRights(ctx({ wallet: null })))).toEqual([{ actions: ["approve", "reject", "execute", "cancel"], reason: "Log in with a member wallet to vote." }]);
   });
 });
