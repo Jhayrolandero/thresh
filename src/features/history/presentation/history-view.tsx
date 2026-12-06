@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import type { HistoryPage } from "../application/get-history";
 import { HISTORY_FILTERS, matchesFilter, type HistoryFilter, type HistoryRow, type Tone } from "../domain/history-row";
 import { buildHistoryRows } from "../domain/history-rows";
+import { mergeVotes } from "../domain/merge-votes";
 import { loadOlderHistoryAction } from "./actions";
 
 export const TRANSFERS_FAILED_LINE = "Couldn't load transfers right now.";
@@ -43,7 +44,7 @@ export function HistoryView({ address, network, initial }: { address: string; ne
       if (!result.ok) return setLoadError(result.error);
       setLoadError(null);
       setLegs((current) => [...current, ...result.page.legs]);
-      setVotes((current) => [...current, ...result.page.votes]);
+      setVotes((current) => mergeVotes(current, result.page.votes));
       setNext({ cursor: result.page.nextCursor, windowStartMs: result.page.windowStartMs });
     });
   }

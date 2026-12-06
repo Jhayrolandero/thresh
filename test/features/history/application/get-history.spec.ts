@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { HISTORY_PAGE_SIZE, MAX_VOTES_READ, getHistoryPage, type HistoryDeps } from "@/features/history/application/get-history";
+import { HISTORY_PAGE_SIZE, MAX_BOUNDARY_PAGES, MAX_VOTES_READ, getHistoryPage, type HistoryDeps } from "@/features/history/application/get-history";
 import type { TransfersSource } from "@/features/history/data/helius-client";
+import { mergeVotes } from "@/features/history/domain/merge-votes";
+import { buildHistoryRows } from "@/features/history/domain/history-rows";
 import type { TransferLeg } from "@/features/history/domain/transfer-leg";
 import type { StoredDraft } from "@/features/vote-drafts/data/squad-draft-repository";
 
@@ -139,5 +141,114 @@ describe("getHistoryPage", () => {
     const { deps, calls } = setup({ treasuryId: null, drafts: [draft(1, 950)] });
     expect((await ok(deps)).votes).toEqual([]);
     expect(calls.drafts).not.toHaveBeenCalled();
+  });
+});
+
+/** A source that serves fixed pages by cursor (undefined is the first page) and records each call. */
+function pagedSource(pages: Record<string, { legs: TransferLeg[]; nextCursor: string | null }>) {
+  const asked: (string | undefined)[] = [];
+  const source: TransfersSource = {
+    getTransfers: async (_address, { cursor }) => {
+      asked.push(cursor);
+      return pages[cursor ?? "first"];
+    },
+  };
+  return { source, asked };
+}
+const SOL = "So11111111111111111111111111111111111111111";
+const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const legOf = (signature: string, blockTime: number, over: Partial<TransferLeg> = {}): TransferLeg => ({ ...leg(signature, blockTime), ...over });
+
+describe("a transaction split across a page boundary", () => {
+  const sell = legOf("swap", 900, { from: VAULT, to: "pool", mint: SOL, rawAmount: "5000000", decimals: 9 });
+  const buy = legOf("swap", 900, { from: "pool", to: VAULT, mint: USDC, rawAmount: "295000", decimals: 6 });
+
+  it("is finished from the next page before anything is shown: the swap's two legs, not a lone Deposit", async () => {
+    const { source, asked } = pagedSource({
+      first: { legs: [legOf("a", 1000), buy], nextCursor: "c1" },
+      c1: { legs: [sell, legOf("b", 800)], nextCursor: "c2" },
+      c2: { legs: [legOf("b", 800), legOf("z", 100)], nextCursor: null },
+    });
+    const page = await ok(setup({ transfers: source }).deps);
+    const rows = buildHistoryRows({ legs: page.legs, votes: [], treasury: { address: VAULT, network: "mainnet" } });
+
+    expect(page.legs.filter((l) => l.signature === "swap")).toHaveLength(2);
+    expect(rows.find((r) => r.id === "tx:swap")).toMatchObject({ title: "Swap", amount: "-0.005 SOL → +0.295 USDC" });
+    // "b" ends the page it was found on and continues in c2: it is finished too, and the page ends once nothing straddles.
+    expect(page.legs.map((l) => l.signature)).toEqual(["a", "swap", "swap", "b", "b", "z"]);
+    expect(page.nextCursor).toBeNull();
+    expect(asked).toEqual([undefined, "c1", "c2"]);
+  });
+
+  it("leaves the page and its cursor alone when the next page starts a new transaction (the look-ahead is dropped)", async () => {
+    const { source, asked } = pagedSource({
+      first: { legs: [legOf("a", 1000), legOf("b", 900)], nextCursor: "c1" },
+      c1: { legs: [legOf("c", 800)], nextCursor: "c2" },
+    });
+    const page = await ok(setup({ transfers: source }).deps);
+
+    expect(page.legs.map((l) => l.signature)).toEqual(["a", "b"]);
+    expect(page.nextCursor).toBe("c1");
+    expect(asked).toEqual([undefined, "c1"]);
+  });
+
+  it("keeps paging while the transaction runs on, and puts the votes' boundary at the oldest leg read", async () => {
+    const { source } = pagedSource({
+      first: { legs: [legOf("a", 1000), legOf("big", 900)], nextCursor: "c1" },
+      c1: { legs: [legOf("big", 900), legOf("big", 900)], nextCursor: "c2" },
+      c2: { legs: [legOf("big", 900), legOf("d", 700)], nextCursor: "c3" },
+      c3: { legs: [legOf("e", 600)], nextCursor: null },
+    });
+    const { deps } = setup({ transfers: source, drafts: [draft(1, 950), draft(2, 800), draft(3, 650)] });
+    const page = await ok(deps);
+
+    expect(page.legs.filter((l) => l.signature === "big")).toHaveLength(4);
+    expect(page.nextCursor).toBe("c3");
+    expect(page.windowStartMs).toBe(700_000);
+    expect(page.votes.map((v) => v.draftId)).toEqual(["d1", "d2"]);
+  });
+
+  it("shows no transfers, flagged failed, rather than a row with legs missing, when one transaction outruns MAX_BOUNDARY_PAGES", async () => {
+    const pages: Record<string, { legs: TransferLeg[]; nextCursor: string | null }> = { first: { legs: [legOf("huge", 900)], nextCursor: "c0" } };
+    for (let i = 0; i <= MAX_BOUNDARY_PAGES + 1; i++) pages[`c${i}`] = { legs: [legOf("huge", 900)], nextCursor: `c${i + 1}` };
+    const { deps } = setup({ transfers: pagedSource(pages).source, drafts: [draft(1, 950)] });
+    const page = await ok(deps);
+
+    expect(page).toMatchObject({ transfers: "failed", legs: [], nextCursor: null });
+    expect(page.votes).toHaveLength(1);
+  });
+});
+
+describe("the vote boundary across Load older", () => {
+  it("carries the boundary through a page with no shown transfers and sends no votes with it", async () => {
+    const empty = pagedSource({ c1: { legs: [], nextCursor: "c2" } });
+    const { deps } = setup({ transfers: empty.source, drafts: [draft(1, 800), draft(2, 500), draft(3, 100)] });
+    const page = await ok(deps, { ...input, cursor: "c1", beforeMs: 900_000 });
+
+    expect(page).toMatchObject({ legs: [], transfers: "ok", nextCursor: "c2", windowStartMs: 900_000, votes: [] });
+  });
+
+  it("carries 'no boundary yet' through an empty first page, so nothing is sent early and nothing is sent twice", async () => {
+    const empty = pagedSource({ first: { legs: [], nextCursor: "c1" } });
+    const { deps } = setup({ transfers: empty.source, drafts: [draft(1, 800)] });
+    expect(await ok(deps)).toMatchObject({ nextCursor: "c1", windowStartMs: null, votes: [] });
+  });
+
+  it("lists every vote once over a first page, an empty page and a last page, with the client's own merge as the second guard", async () => {
+    const drafts = [draft(1, 950), draft(2, 850), draft(3, 750), draft(4, 150)];
+    const { source } = pagedSource({
+      first: { legs: [legOf("a", 1000), legOf("b", 800)], nextCursor: "c1" },
+      c1: { legs: [], nextCursor: "c2" },
+      c2: { legs: [legOf("c", 700), legOf("d", 100)], nextCursor: null },
+    });
+    const { deps } = setup({ transfers: source, drafts });
+
+    const first = await ok(deps);
+    const second = await ok(deps, { ...input, cursor: first.nextCursor ?? undefined, beforeMs: first.windowStartMs ?? undefined });
+    const third = await ok(deps, { ...input, cursor: second.nextCursor ?? undefined, beforeMs: second.windowStartMs ?? undefined });
+
+    const sent = [...first.votes, ...second.votes, ...third.votes].map((v) => v.draftId);
+    expect(sent.sort()).toEqual(["d1", "d2", "d3", "d4"]);
+    expect(mergeVotes(mergeVotes(first.votes, second.votes), third.votes)).toHaveLength(4);
   });
 });
