@@ -95,6 +95,8 @@ describe("side chat save and load (in-process Postgres)", () => {
     await repository.adoptGuest("AAAAAAAAAAAAAAAAAAAAAA", "EtY4VmhXo66kgqJm9fRtEca1aPxGgiTpCjP2CY4ciz8F");
     expect(await chat.finish(GUEST, started, done("Answered across the login."))).toBe(true);
     expect((await chat.load(ALICE, VAULT)).turns).toMatchObject([{ text: "asked as a guest", answer: "Answered across the login.", state: "done" }]);
+    // The side chat's read after the turn asks for the open conversation by id: the wallet gets that same thread, so it stays open.
+    expect(await chat.load(ALICE, VAULT, T1)).toMatchObject({ loggedIn: true, threadId: T1, turns: [{ text: "asked as a guest", answer: "Answered across the login.", state: "done" }] });
     expect((await chat.load(GUEST, VAULT)).turns).toEqual([]);
     // The guest id does not open new turns in the wallet's thread.
     expect(await chat.start({ owner: GUEST, treasury: VAULT, threadId: T1, text: "again", browserHistory: [] })).toMatchObject({ saved: false });

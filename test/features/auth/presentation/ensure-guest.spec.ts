@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { ensureGuest, forgetGuest, type EnsureGuestDeps } from "@/features/auth/presentation/ensure-guest";
+import { ensureGuest, type EnsureGuestDeps } from "@/features/auth/presentation/ensure-guest";
 
 /** A browser and a server in one: a shared cookie jar, a server that makes a guest only for a request with none, and a lock tabs share. */
 function world() {
@@ -24,34 +24,61 @@ function world() {
       return run;
     },
   };
-  return { jar, fetch, locks, minted: () => minted };
+  /** A watch or chat message: the saving route makes a guest itself when the request carries none (the fallback). The id it saves under. */
+  const save = async (): Promise<string> => {
+    const carried = jar.guest;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (carried !== null) return carried;
+    minted += 1;
+    jar.guest = `guest-${minted}`;
+    return jar.guest;
+  };
+  return { jar, fetch, locks, save, minted: () => minted };
 }
 
-beforeEach(() => forgetGuest());
+/** One tab: before each save it asks for its guest (ensureGuest), as the watch button, the rule picker and the side chat do. */
+const tab = (w: ReturnType<typeof world>) => async () => {
+  await ensureGuest({ locks: w.locks, fetch: w.fetch });
+  return w.save();
+};
 
 describe("ensureGuest (two tabs that start together)", () => {
   it("without the lock, two tabs that both have no cookie make two guests: the first one's saves would be orphaned", async () => {
     const w = world();
-    await Promise.all([ensureGuest({ locks: null, fetch: w.fetch }), (forgetGuest(), ensureGuest({ locks: null, fetch: w.fetch }))]);
+    await Promise.all([ensureGuest({ locks: null, fetch: w.fetch }), ensureGuest({ locks: null, fetch: w.fetch })]);
     expect(w.minted()).toBe(2);
   });
 
   it("under the shared lock, the second tab finds the first tab's cookie: one guest", async () => {
     const w = world();
-    await Promise.all([ensureGuest({ locks: w.locks, fetch: w.fetch }), (forgetGuest(), ensureGuest({ locks: w.locks, fetch: w.fetch }))]);
+    await Promise.all([ensureGuest({ locks: w.locks, fetch: w.fetch }), ensureGuest({ locks: w.locks, fetch: w.fetch })]);
     expect(w.minted()).toBe(1);
     expect(w.jar.guest).toBe("guest-1");
   });
 
-  it("asks once per page, and again after somebody logs in or out", async () => {
+  it("two tabs that both had a guest, after a logout in another tab: their next saves converge on one new guest", async () => {
     const w = world();
-    await ensureGuest({ locks: w.locks, fetch: w.fetch });
-    w.jar.guest = null; // the cookie was cleared elsewhere, but this page already confirmed
-    await ensureGuest({ locks: w.locks, fetch: w.fetch });
-    expect(w.minted()).toBe(1);
-    forgetGuest(); // announceSessionChange
-    await ensureGuest({ locks: w.locks, fetch: w.fetch });
+    const [a, b] = [tab(w), tab(w)];
+    expect(await Promise.all([a(), b()])).toEqual(["guest-1", "guest-1"]);
+    w.jar.guest = null; // Log out in a third tab: the cookie is gone, and neither tab was told.
+    const [savedByA, savedByB] = await Promise.all([a(), b()]);
+    expect(savedByA).toBe("guest-2");
+    expect(savedByB).toBe("guest-2");
+    expect(w.jar.guest).toBe("guest-2");
     expect(w.minted()).toBe(2);
+  });
+
+  it("asks under the lock before every save, never from a belief remembered in the page", async () => {
+    const w = world();
+    let calls = 0;
+    const counting: EnsureGuestDeps["fetch"] = (url, init) => {
+      calls += 1;
+      return w.fetch(url, init);
+    };
+    await ensureGuest({ locks: w.locks, fetch: counting });
+    await ensureGuest({ locks: w.locks, fetch: counting });
+    expect(calls).toBe(2);
+    expect(w.minted()).toBe(1); // the second call carried the cookie: nobody new
   });
 
   it("a failed call is not an error (the saving route makes the guest itself) and is asked again next time", async () => {

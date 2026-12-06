@@ -10,7 +10,7 @@ export type GuestRouteDeps = {
 };
 
 /**
- * POST /api/guest: makes sure this browser has a guest cookie before it first watches or chats, and does nothing when it
+ * POST /api/guest: makes sure this browser has a guest cookie before each watch or chat message, and does nothing when it
  * already has an owner (a logged-in wallet, or a guest). The page calls it under a cross-tab lock (ensureGuest), so two tabs
  * that start at once end up with one guest, not two (the second finds the first's cookie). This site's own pages only, as JSON.
  * Never returns the id: the answer is empty.

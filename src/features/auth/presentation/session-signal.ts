@@ -2,8 +2,6 @@
 
 import { useSyncExternalStore } from "react";
 
-import { forgetGuest } from "./ensure-guest";
-
 /**
  * A count of login and logout changes in this page, so client parts that
  * read the session through server actions (the vote panel) can read it again
@@ -14,8 +12,6 @@ let version = 0;
 const listeners = new Set<() => void>();
 
 export function announceSessionChange(): void {
-  // Login clears the guest cookie and logout leaves a visitor with none: the next watch or chat asks again.
-  forgetGuest();
   version += 1;
   for (const listener of listeners) listener();
 }

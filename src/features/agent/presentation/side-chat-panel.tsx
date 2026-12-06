@@ -34,6 +34,7 @@ import {
 import { AgentAvatar } from "./agent-avatar";
 import { queuePhase, turnFromSaved } from "./chat-turn";
 import { createReadGate } from "./read-gate";
+import { followSession, keepsConversation } from "./session-follow";
 import { isNearBottom } from "./scroll-follow";
 import { PAGE_ICONS, SideChatComposer } from "./side-chat-composer";
 import { QueuedNoteChip } from "./side-chat-parts";
@@ -58,7 +59,8 @@ const PROMPT_ICONS: Record<PromptIcon, LucideIcon> = { "trend-up": TrendingUpIco
  * The side chat with Thresh (HFSideChat boards): a drawer over the page from the right, the page dimmed behind it; the header's
  * "Ask the agent" button opens it, on every treasury page (Dashboard, Rules, Alerts). The treasury and its network come from
  * the page, the page from the route. Closing only hides it, so a running turn is not cut off and the conversation is there when it opens again.
- * `wallet` is the server's reading of the session: it is what makes the saved chats load again when somebody logs in or out.
+ * `wallet` is the server's reading of the session: it is what makes the saved chats load again when somebody logs in or out
+ * (a guest who logs in while an answer streams keeps that conversation; see followSession).
  */
 export function SideChat({ address, wallet }: { address: string; wallet: string | null }) {
   return (
@@ -119,35 +121,75 @@ function SideChatDrawer({ address, wallet }: { address: string; wallet: string |
   );
 }
 
-/** Loads the wallet's chats for this treasury and keeps which conversation is open; the conversation itself is keyed by its id. */
+/** What the drawer has read for this treasury and network: the visitor's chats, the open conversation, and whose they are. */
+type DrawerChats = {
+  /** The treasury and network they were read for. */
+  place: string;
+  /** The wallet they were read for (null: a guest); see followSession. */
+  readFor: string | null;
+  /** A turn was carried across a login (followSession "carry"). */
+  carried: boolean;
+  threads: ThreadSummary[];
+  conversation: Conversation;
+  saveFailed: boolean;
+};
+
+/**
+ * Loads the visitor's chats for this treasury and keeps which conversation is open; the conversation itself is keyed by its id.
+ * A change of treasury or network, a logout or a wallet switch reads everything again (the conversation is unmounted); a guest
+ * who logs in while a turn streams keeps the conversation and its request, and the chats are read for the wallet once the turn ends.
+ */
 function DrawerBody({ address, network, page, wallet, open }: { address: string; network: SolanaNetwork; page: ChatPage; wallet: string | null; open: boolean }) {
-  const key = `${address}:${network}:${wallet ?? ""}`;
-  const [loaded, setLoaded] = useState<{ key: string; threads: ThreadSummary[]; conversation: Conversation; saveFailed: boolean } | null>(null);
+  const place = `${address}:${network}`;
+  const [loaded, setLoaded] = useState<DrawerChats | null>(null);
+  /** Whether a turn of the open conversation is streaming (the conversation reports it): a login then keeps it on screen. */
+  const [running, setRunning] = useState(false);
   const context = useChatContext(address, network, open);
   /**
    * The read that may still change the selection (opening a thread, refreshing the list). Each is made for the selection of
    * its moment: starting a new chat, sending a message, opening another thread, or a change of treasury, network or
-   * wallet aborts it, and a result that arrives anyway is dropped (never over a new conversation, its draft or its running turn).
+   * session aborts it, and a result that arrives anyway is dropped (never over a new conversation, its draft or its running turn).
    */
   const [reads] = useState(createReadGate);
 
+  const here = loaded?.place === place ? loaded : null;
+  const follow = here ? followSession({ readFor: here.readFor, wallet, running, carried: here.carried }) : "reload";
+  // Decided in render, not in an effect: the first render after the login already has the new wallet, and must not unmount the turn.
+  if (here && follow === "carry" && !here.carried) setLoaded({ ...here, carried: true });
+  const openId = here?.conversation.id ?? null;
+
   useEffect(() => {
+    if (follow === "same") return;
+    // The session changed: a read made for the previous one no longer applies.
+    reads.cancel();
+    if (follow === "carry") return;
     const controller = new AbortController();
-    readChats(address, network, undefined, controller.signal)
-      .catch((): Loaded => ({ loggedIn: wallet !== null, threadId: null, threads: [], turns: [], saveFailed: true }))
-      .then((view) => {
-        if (!controller.signal.aborted) setLoaded({ key, threads: view.threads, conversation: conversationOf(view), saveFailed: view.saveFailed === true });
-      });
+    const live = () => !controller.signal.aborted;
+    const failed = (): Loaded => ({ loggedIn: wallet !== null, threadId: null, threads: [], turns: [], saveFailed: true });
+    const keep = follow === "settle" ? openId : null;
+    void (async () => {
+      if (keep !== null) {
+        // The carried turn has ended: the open conversation is the wallet's now, so it stays (same key, not remounted).
+        const view = await readChats(address, network, keep, controller.signal).catch(failed);
+        if (!live()) return;
+        if (view.saveFailed || keepsConversation(view, keep)) {
+          setLoaded((previous) => (previous && previous.place === place ? { ...previous, readFor: wallet, carried: false, threads: view.saveFailed ? previous.threads : view.threads, saveFailed: view.saveFailed === true } : previous));
+          return;
+        }
+      }
+      const view = await readChats(address, network, undefined, controller.signal).catch(failed);
+      if (live()) setLoaded({ place, readFor: wallet, carried: false, threads: view.threads, conversation: conversationOf(view), saveFailed: view.saveFailed === true });
+    })();
     return () => {
       controller.abort();
       reads.cancel();
     };
-  }, [key, address, network, wallet, reads]);
+  }, [follow, place, address, network, wallet, openId, reads]);
 
-  const current = loaded?.key === key ? loaded : null;
-  /** Applies a change to this selection's state only: a result for another treasury, network or wallet changes nothing. */
-  const updateWith = (change: (previous: NonNullable<typeof loaded>) => Partial<NonNullable<typeof loaded>>) => setLoaded((previous) => (previous && previous.key === key ? { ...previous, ...change(previous) } : previous));
-  const update = (change: Partial<NonNullable<typeof loaded>>) => updateWith(() => change);
+  const current = here && follow !== "reload" ? here : null;
+  /** Applies a change to this treasury's chats only: a result for another treasury or network changes nothing (a change of session cancels its reads). */
+  const updateWith = (change: (previous: DrawerChats) => Partial<DrawerChats>) => setLoaded((previous) => (previous && previous.place === place ? { ...previous, ...change(previous) } : previous));
+  const update = (change: Partial<DrawerChats>) => updateWith(() => change);
 
   if (!current) {
     return (
@@ -227,6 +269,7 @@ function DrawerBody({ address, network, page, wallet, open }: { address: string;
         update({ threads: current.threads.some((t) => t.id === id) ? current.threads.map((t) => (t.id === id && t.title === NEW_CHAT_TITLE ? titled : t)) : [titled, ...current.threads] });
       }}
       onSettled={refresh}
+      onRunning={setRunning}
     />
   );
 }
@@ -283,6 +326,7 @@ function SideChatConversation({
   onOpenThread,
   onSent,
   onSettled,
+  onRunning,
 }: {
   conversation: Conversation;
   address: string;
@@ -297,6 +341,8 @@ function SideChatConversation({
   onOpenThread: (id: string) => void;
   onSent: (threadId: string, text: string) => void;
   onSettled: () => void;
+  /** Told whether a turn is streaming (false once it ends or this conversation closes): a login keeps a streaming conversation. */
+  onRunning: (running: boolean) => void;
 }) {
   const state = useSideChatState();
   const [pageOn, setPageOn] = useState(true);
@@ -352,6 +398,11 @@ function SideChatConversation({
   useEffect(() => {
     if ((phase === "done" || phase === "error") && chat.turns.length > savedCount) settledRef.current();
   }, [phase, chat.turns.length, savedCount]);
+
+  useEffect(() => {
+    onRunning(chat.running);
+  }, [onRunning, chat.running]);
+  useEffect(() => () => onRunning(false), [onRunning]);
 
   // Keeps the newest words in view while the answer streams in, but only for a reader who is at the bottom.
   useEffect(() => {
