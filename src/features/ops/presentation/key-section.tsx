@@ -22,6 +22,7 @@ export async function KeySection() {
       <TileGrid min={220}>
         <StatTile label="Plan" value={key.plan} />
         <StatTile label="Calls this month" value={countText(key.callsThisMonth)} sub={`of ${countText(key.monthlyCredit)}`} />
+        <StatTile label="Remaining" value={countText(key.remainingThisMonth)} sub="calls left this month" />
         <StatTile label="Rate limit" value={countText(key.ratePerMinute)} sub="per minute" />
       </TileGrid>
       <div className="flex items-center gap-2 text-[13px] text-muted-foreground">

@@ -16,6 +16,7 @@ import type { ActivityFilterId } from "../domain/activity";
 import { USERS_PAGE_SIZE } from "../domain/admin-query";
 import { solAmount } from "../domain/format";
 import { describeSetup } from "../domain/setup-vars";
+import type { HeliusUsage } from "../domain/helius-usage";
 import {
   alertCountsView,
   draftView,
@@ -34,6 +35,9 @@ import {
 } from "./admin-views";
 import { aiModelsView, type AiModelsView } from "./ai-models-view";
 import { opsRepository } from "./server-ops";
+import { createHeliusAdminClient } from "../data/helius-admin-client";
+import { readHeliusProjectId } from "../data/helius-admin-env";
+import { readHeliusKey } from "@/features/history/data/helius-env";
 
 /**
  * One loader per section of the admin page, each on its own so a failing one shows "Couldn't read this"
@@ -125,6 +129,13 @@ export async function loadProposers(): Promise<ProposerView[]> {
 }
 
 export const loadKeyInfo = (): Promise<KeyInfo> => createServerCoinGeckoClient().getKeyInfo();
+
+/** Null: HELIUS_PROJECT_ID is not set. Any other failure throws (the section shows it as unreadable). */
+export async function loadHeliusUsage(): Promise<HeliusUsage | null> {
+  const projectId = readHeliusProjectId();
+  if (!projectId) return null;
+  return createHeliusAdminClient({ apiKey: readHeliusKey(), projectId, fetch: (url, init) => fetch(url, init) }).getUsage();
+}
 
 export const loadSetup = () => describeSetup(process.env);
 

@@ -1,5 +1,5 @@
 /** The operator page's sections, in page order, grouped as the operator sidebar lists them. The ids are the anchors on the page. */
-export type AdminNavId = "users" | "activity" | "watch" | "alerts" | "telegram" | "drafts" | "ai-models" | "proposers" | "coingecko-key" | "setup";
+export type AdminNavId = "users" | "activity" | "watch" | "alerts" | "telegram" | "drafts" | "ai-models" | "proposers" | "coingecko-key" | "helius" | "setup";
 
 export const ADMIN_NAV_GROUPS: readonly { label: string; items: readonly { id: AdminNavId; label: string }[] }[] = [
   {
@@ -24,6 +24,7 @@ export const ADMIN_NAV_GROUPS: readonly { label: string; items: readonly { id: A
       { id: "ai-models", label: "AI models" },
       { id: "proposers", label: "Proposer wallets" },
       { id: "coingecko-key", label: "CoinGecko key" },
+      { id: "helius", label: "Helius" },
       { id: "setup", label: "Setup" },
     ],
   },

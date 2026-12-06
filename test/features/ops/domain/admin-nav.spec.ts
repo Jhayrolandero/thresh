@@ -25,9 +25,9 @@ describe("pickActiveId", () => {
 });
 
 describe("ADMIN_NAV_GROUPS", () => {
-  it("lists ten unique anchors in People, Running, Config order", () => {
+  it("lists eleven unique anchors in People, Running, Config order", () => {
     const ids = ADMIN_NAV_GROUPS.flatMap((g) => g.items.map((i) => i.id));
     expect(ADMIN_NAV_GROUPS.map((g) => g.label)).toEqual(["People", "Running", "Config"]);
-    expect(new Set(ids).size).toBe(10);
+    expect(new Set(ids).size).toBe(11);
   });
 });
