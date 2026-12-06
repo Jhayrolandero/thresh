@@ -39,6 +39,8 @@ export function CreatePanel({ suggestion, initial, rule, openCreate = false, cla
   const session = useSessionVersion();
   const [state, setState] = useState<CreatePanelState | null>(initial ?? null);
   const [error, setError] = useState<string | null>(null);
+  /** A send the wallet's safety check refused: its raw logs, shown under Details. */
+  const [failure, setFailure] = useState<{ error: string; logs: string[] } | null>(null);
   const [step, setStep] = useState<Step>({ kind: "idle" });
   const [pending, start] = useTransition();
   // The card has read its state at least once (that read resets the step, so the modal opens only after it).
@@ -92,6 +94,7 @@ export function CreatePanel({ suggestion, initial, rule, openCreate = false, cla
       if (!state?.view.wallet) return;
       const at = sessionVersion();
       setError(null);
+      setFailure(null);
       setStep({ kind: "signing", prepared });
       let signed: string;
       try {
@@ -106,6 +109,7 @@ export function CreatePanel({ suggestion, initial, rule, openCreate = false, cla
       if (sessionVersion() !== at) return;
       if (!result.ok) {
         setStep({ kind: "idle" });
+        if (result.logs) setFailure({ error: result.technical ?? result.error, logs: [...result.logs] });
         // A stale index or an expired review: build it again at once (never a transaction for a stale index).
         if (result.rebuild) return prepare(result.error);
         return setError(result.error);
@@ -168,6 +172,12 @@ export function CreatePanel({ suggestion, initial, rule, openCreate = false, cla
               </a>
             )}
           </span>
+          {failure && (
+            <span data-create-failure="" className="[overflow-wrap:anywhere]">
+              Last check failed: {failure.error}
+              {failure.logs.length > 0 && <pre className="mt-1 max-h-40 overflow-auto bg-background p-2 text-[11px] leading-normal whitespace-pre-wrap">{failure.logs.join("\n")}</pre>}
+            </span>
+          )}
         </Details>
       }
       below={

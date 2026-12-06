@@ -7,7 +7,7 @@ import { readSolanaRpcUrl } from "@/features/treasury/data/solana/solana-env";
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 import { SquadDraftRepository } from "../data/squad-draft-repository";
-import { confirmSignature, programLogs, simulate } from "../data/squads-chain";
+import { confirmSignature, programLogs, rawLogs, simulate } from "../data/squads-chain";
 import { compileVote, matchesVote, measuredVoteInstructions, readVoteState } from "../data/vote-chain";
 import { votePagePath } from "../domain/vote-draft";
 import type { VoteAction } from "../domain/vote-rights";
@@ -33,7 +33,7 @@ export function serverVoteChain(network: SolanaNetwork): VoteChain {
       try {
         signature = await connection.sendRawTransaction(tx.serialize(), { preflightCommitment: "confirmed" });
       } catch (error) {
-        throw new VoteSendError(`Solana refused the vote: ${programLogs(error)}. If you waited a while before signing, try again.`);
+        throw new VoteSendError(`Solana refused the vote: ${programLogs(error)}. If you waited a while before signing, try again.`, rawLogs(error));
       }
       try {
         await confirmSignature(connection, signature);

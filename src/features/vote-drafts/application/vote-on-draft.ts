@@ -5,7 +5,7 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 
 import type { DraftWithTreasury } from "../data/squad-draft-repository";
 import type { Simulation } from "../data/squads-chain";
-import type { BuiltVote, VoteChainState, VoteInput, VoteMatch } from "../data/vote-chain";
+import { SAFETY_CHECK_LINE, lighthouseRefused, lighthouseSendLog, type BuiltVote, type VoteChainState, type VoteInput, type VoteMatch } from "../data/vote-chain";
 import { swapFromMemo, type SwapWords } from "../domain/draft-memo";
 import { refundsOf, type DepositRefunds } from "../domain/vote-card";
 import { draftLink, explorerTxUrl, offersRedraft, squadsProposalUrl } from "../domain/vote-draft";
@@ -36,7 +36,11 @@ export type VoteDeps = {
 
 /** A send or confirm that failed; the message is safe to show (program errors, never the RPC URL). */
 export class VoteSendError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** The simulation log lines of a refused send (empty otherwise). */
+    readonly logs: readonly string[] = [],
+  ) {
     super(message);
     this.name = "VoteSendError";
   }
@@ -75,7 +79,8 @@ export type VoteView = {
   rights: VoteRights;
 };
 
-export type VoteResult<T> = { ok: true; data: T } | { ok: false; error: string };
+/** A refusal: `error` is the line to show; `technical` and `logs` (set when the wallet's safety check refused it) go under Details. */
+export type VoteResult<T> = { ok: true; data: T } | { ok: false; error: string; technical?: string; logs?: readonly string[] };
 
 /** The unsigned transaction to show and sign, with its simulation. */
 export type PreparedVote = {
@@ -217,6 +222,9 @@ export async function submitVote(deps: VoteDeps, draftId: string, wallet: string
     const signature = await chain.sendAndConfirm(signed);
     return { ok: true, data: { signature, explorerUrl: explorerTxUrl(signature, view.network) } };
   } catch (error) {
-    return { ok: false, error: error instanceof VoteSendError ? error.message : `Couldn't send the vote on ${view.network}. Try again in a moment.` };
+    if (!(error instanceof VoteSendError)) return { ok: false, error: `Couldn't send the vote on ${view.network}. Try again in a moment.` };
+    if (!lighthouseRefused(error.logs)) return { ok: false, error: error.message };
+    console.error(lighthouseSendLog(input.action, input.transactionIndex, signed, expected.lookupTables));
+    return { ok: false, error: SAFETY_CHECK_LINE, technical: error.message, logs: error.logs };
   }
 }
