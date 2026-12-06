@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import type { PreparedVote, SubmittedVote } from "../application/vote-on-draft";
 import { STALE_ROUTE_LINE } from "../domain/review-plan";
 import { cardButtons, cardStateOf, kickerOf, olderReadingNotice, readingFromMemo, refundsLine, swapTitle, TURN_ON_REFUNDS, votesSummary, whyLine as whyOf, type CardButtonId } from "../domain/vote-card";
-import { isOpen, isSuggestion, votePagePath } from "../domain/vote-draft";
+import { isOpen, isSuggestion, votePagePath, withCreateOpen } from "../domain/vote-draft";
 import { LOGGED_OUT_LINE, cancelProgressLine, type VoteAction } from "../domain/vote-rights";
 import { draftVoteAction } from "./actions";
 import { CardFrame, Details, Seats, amberNotice, detailLink, toneNotice } from "./card-frame";
@@ -133,7 +133,8 @@ export function VotePanel({
     });
 
   // The same server action as "Draft a vote" on the Rules tab and the chat's tool: it checks the logged-in wallet is a member
-  // of the Squad (refusing with the usual reason), re-checks that the rule is broken, and drafts a fresh Jupiter route.
+  // of the Squad (refusing with the usual reason), re-checks that the rule is broken, and suggests a fresh Jupiter route.
+  // Nothing goes on chain: the member lands on the suggestion with the Create proposal modal open, and creates it with their own wallet.
   const redraft = () =>
     start(async () => {
       if (!state?.vote.ruleId) return;
@@ -145,8 +146,9 @@ export function VotePanel({
       if (!result.ok) return setError(result.error);
       const outcome = result.data;
       if (outcome.status === "refused") return setError(outcome.reason);
-      // The new proposal (or Thresh's suggestion, Level 1) has its own page: open it (this panel is for the cancelled one).
-      if (isSuggestion(outcome)) router.push(outcome.suggestion.path);
+      // The suggestion has its own page (this panel is for the cancelled proposal): open it with the Create proposal modal.
+      // A proposal a member already created for the rule that is still open is shown instead, as it is.
+      if (isSuggestion(outcome)) router.push(withCreateOpen(outcome.suggestion.path));
       else if (outcome.draft.draftId) router.push(votePagePath(vault, network, outcome.draft.draftId));
       else router.refresh();
     });

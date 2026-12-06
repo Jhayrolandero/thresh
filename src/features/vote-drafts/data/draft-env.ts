@@ -3,14 +3,10 @@ import "server-only";
 import { PublicKey } from "@solana/web3.js";
 
 import { SOLANA_NETWORKS, type SolanaNetwork } from "@/features/treasury/domain/solana-account";
-import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 
 type Env = Record<string, string | undefined>;
 
-/** The spike's recipient on devnet: where a stand-in transfer goes when SQUADS_DRAFT_DESTINATION is empty. */
-export const DEFAULT_DRAFT_DESTINATION = "AQLXbkYSS4epcwgmh7MLMjxN8C6bNsds7tLYZfwu5dQx";
-
-/** Thresh's proposer key per network: devnet drafts the stand-in transfer, mainnet the swap inside the vault. */
+/** Thresh's own key per network. It creates no proposal (a member does); it is only Thresh's identity, so its wallet is known as Thresh's. */
 export const PROPOSER_SECRET_VARS: Record<SolanaNetwork, string> = {
   devnet: "THRESH_PROPOSER_SECRET",
   mainnet: "THRESH_MAINNET_PROPOSER_SECRET",
@@ -61,18 +57,4 @@ export function readProposerAddress(network: SolanaNetwork, env: Env = process.e
   } catch {
     return null;
   }
-}
-
-/** DEMO_SQUADS_MULTISIG: the devnet demo multisig the draft-check drafts on. */
-export function readDemoMultisig(env: Env = process.env): string | null {
-  const value = env.DEMO_SQUADS_MULTISIG?.trim();
-  return value && isSolanaAddress(value) ? value : null;
-}
-
-/** SQUADS_DRAFT_DESTINATION: where the stand-in transfer goes. */
-export function readDraftDestination(env: Env = process.env): string {
-  const value = env.SQUADS_DRAFT_DESTINATION?.trim();
-  if (!value) return DEFAULT_DRAFT_DESTINATION;
-  if (!isSolanaAddress(value)) throw new Error("SQUADS_DRAFT_DESTINATION is not a Solana address");
-  return value;
 }

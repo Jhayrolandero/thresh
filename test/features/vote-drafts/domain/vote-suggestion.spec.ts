@@ -12,24 +12,12 @@ import {
   pickFeePayer,
   suggestionLine,
   suggestionMessage,
-  suggestsInstead,
   toVoteSuggestion,
   type PreparedCreate,
 } from "@/features/vote-drafts/domain/vote-suggestion";
 import { MAINNET_VOTE_WARNING } from "@/features/vote-drafts/domain/vote-draft";
 
 const suggestion = { sell: "0.01 SOL", receive: "1.37 USDC", quotedAt: Date.parse("2026-12-06T10:00:00Z"), network: "mainnet" as const };
-
-describe("suggestsInstead (Level 1)", () => {
-  it("turns the four refusals into a suggestion on mainnet only; a key that can vote or execute stays refused", () => {
-    for (const code of ["not_member", "no_propose", "no_key", "low_balance"] as const) {
-      expect(suggestsInstead(code, "mainnet"), code).toBe(true);
-      expect(suggestsInstead(code, "devnet"), code).toBe(false);
-    }
-    expect(suggestsInstead("can_vote", "mainnet")).toBe(false);
-    expect(suggestsInstead("other", "mainnet")).toBe(false);
-  });
-});
 
 describe("createRight", () => {
   const members = [

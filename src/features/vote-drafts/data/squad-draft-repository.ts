@@ -15,8 +15,6 @@ type TreasuryOfDraft = { id: string; address: string; network: (typeof treasurie
 export type DraftWithTreasury = { draft: StoredDraft; treasury: TreasuryOfDraft };
 /** A suggestion with the watched treasury it belongs to (its page and the create flow read both). */
 export type SuggestionWithTreasury = { suggestion: StoredSuggestion; treasury: TreasuryOfDraft };
-/** A draft reserved before sending: the transaction index and proposal it will create. */
-export type DraftReservation = Pick<StoredDraft, "treasuryId" | "ruleId" | "multisig" | "transactionIndex" | "proposalPda">;
 /** A new suggestion for a rule (nothing on chain). */
 export type SuggestionInput = { treasuryId: string; ruleId: string; multisig: string; suggestion: SuggestionDetails };
 /**
@@ -45,23 +43,13 @@ const UNCLAIMED = { status: "suggested" as const, transactionIndex: null, propos
  */
 export type SettleCreate = (id: string, signature: string) => Promise<"applied" | "superseded">;
 
-/** What drafting needs from storage; the draft-check script uses an in-memory one. */
+/** What suggesting a vote needs from storage. */
 export type DraftStore = {
-  /**
-   * Reserves a draft as pending, before anything is sent. Null when the rule
-   * already has a pending draft (one in flight per rule, enforced by a unique
-   * partial index), so two requests can never both send.
-   */
-  reserve(draft: DraftReservation): Promise<StoredDraft | null>;
-  /** The rule's pending draft, if one is in flight (or its outcome was never recorded). */
+  /** The rule's pending row, if a member's create is in flight (or an old Thresh draft whose outcome was never recorded). */
   pendingForRule(treasuryId: string, ruleId: string): Promise<StoredDraft | null>;
   /** The newest draft for the rule known to be on chain. */
   latestSubmittedForRule(treasuryId: string, ruleId: string): Promise<StoredDraft | null>;
-  /** Records the signature as soon as the transaction is sent (still pending until confirmed). */
-  markSent(id: string, signature: string): Promise<void>;
-  /** The proposal is on chain. */
-  markSubmitted(id: string): Promise<void>;
-  /** It never landed: the rule is free again. */
+  /** An old Thresh draft that never landed: the rule is free again. */
   markFailed(id: string): Promise<void>;
   /** A member's create that never landed: the row is the rule's open suggestion again (see SettleCreate). */
   backToSuggested: SettleCreate;
@@ -91,15 +79,6 @@ const forRule = (treasuryId: string, ruleId: string) => and(eq(squadDrafts.treas
 
 export class SquadDraftRepository implements DraftStore, SuggestionStore {
   constructor(private readonly db: TreasuryDb) {}
-
-  async reserve(draft: DraftReservation): Promise<StoredDraft | null> {
-    const [row] = await this.db
-      .insert(squadDrafts)
-      .values({ ...draft, status: "pending" })
-      .onConflictDoNothing({ target: [squadDrafts.treasuryId, squadDrafts.ruleId], where: sql`${squadDrafts.status} = 'pending'` })
-      .returning();
-    return row ? asDraft(row) : null;
-  }
 
   async pendingForRule(treasuryId: string, ruleId: string): Promise<StoredDraft | null> {
     const [row] = await this.db.select().from(squadDrafts).where(and(forRule(treasuryId, ruleId), eq(squadDrafts.status, "pending"))).limit(1);
@@ -219,20 +198,12 @@ export class SquadDraftRepository implements DraftStore, SuggestionStore {
     return rows.length > 0 ? "applied" : "superseded";
   }
 
-  async markSent(id: string, signature: string): Promise<void> {
-    await this.db.update(squadDrafts).set({ signature }).where(eq(squadDrafts.id, id));
-  }
-
-  async markSubmitted(id: string): Promise<void> {
-    await this.db.update(squadDrafts).set({ status: "submitted", prepared: null }).where(eq(squadDrafts.id, id));
-  }
-
   async markFailed(id: string): Promise<void> {
     await this.db.update(squadDrafts).set({ status: "failed" }).where(eq(squadDrafts.id, id));
   }
 }
 
-/** Storage that lives for one process (the draft-check script, tests), with the same one-pending-per-rule and one-suggestion-per-rule rules. */
+/** Storage that lives for one process (tests), with the same one-pending-per-rule and one-suggestion-per-rule rules. */
 export function memoryDraftStore(): DraftStore & SuggestionStore & { rows: DraftRow[]; closeSuggestions(treasuryId: string, ruleIds: readonly string[]): Promise<number> } {
   const rows: DraftRow[] = [];
   const treasuryOf = (id: string): TreasuryOfDraft => ({ id, address: "", network: "mainnet", multisigAddress: null });
@@ -249,12 +220,6 @@ export function memoryDraftStore(): DraftStore & SuggestionStore & { rows: Draft
   };
   return {
     rows,
-    async reserve(draft) {
-      if (draft.ruleId && rows.some((r) => same(r, draft.treasuryId, draft.ruleId as string) && r.status === "pending")) return null;
-      const row: DraftRow = { id: crypto.randomUUID(), createdAt: new Date(), signature: null, status: "pending", suggestion: null, createdBy: null, prepared: null, ...draft };
-      rows.push(row);
-      return asDraft({ ...row });
-    },
     async pendingForRule(treasuryId, ruleId) {
       const row = rows.find((r) => same(r, treasuryId, ruleId) && r.status === "pending");
       return row ? asDraft({ ...row }) : null;
@@ -297,12 +262,6 @@ export function memoryDraftStore(): DraftStore & SuggestionStore & { rows: Draft
     },
     async markCreateSubmitted(id, signature) {
       return settleCreate(id, signature, { status: "submitted", prepared: null });
-    },
-    async markSent(id, signature) {
-      set(id, { signature });
-    },
-    async markSubmitted(id) {
-      set(id, { status: "submitted", prepared: null });
     },
     async markFailed(id) {
       set(id, { status: "failed" });

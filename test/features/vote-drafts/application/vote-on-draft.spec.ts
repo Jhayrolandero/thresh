@@ -208,14 +208,19 @@ describe("cancel: signed by the member's wallet, sent only if it is the cancel b
   });
 });
 
-describe("loadVote: Draft a new vote", () => {
+describe("loadVote: Make a fresh one", () => {
   const RULE_ID = "11111111-1111-4111-8111-111111111111";
-  const forRule: DraftWithTreasury = { ...found, draft: { ...found.draft, ruleId: RULE_ID } };
+  const forRule: DraftWithTreasury = { ...found, draft: { ...found.draft, ruleId: RULE_ID }, treasury: { ...found.treasury, network: "mainnet" } };
   const withStatus = (status: "Cancelled" | "Rejected" | "Approved" | "Active" | "Executed") => state({ proposal: { status, approvedBy: [], rejectedBy: [], cancelledBy: [] } });
   const view = (chainState: VoteChainState, row = forRule, latest: { id: string } | null = { id: DRAFT_ID }) => loadVote(harness(chainState, row, latest).deps, DRAFT_ID, member.publicKey.toBase58());
 
   it("offered when the rule's latest proposal was cancelled or rejected, with the rule id for the draft", async () => {
     for (const status of ["Cancelled", "Rejected"] as const) expect(await view(withStatus(status)), status).toMatchObject({ redraft: true, ruleId: RULE_ID });
+  });
+
+  it("not offered on devnet: drafting is mainnet only", async () => {
+    const onDevnet: DraftWithTreasury = { ...forRule, treasury: { ...forRule.treasury, network: "devnet" } };
+    for (const status of ["Cancelled", "Rejected"] as const) expect(await view(withStatus(status), onDevnet), status).toMatchObject({ redraft: false, ruleId: RULE_ID });
   });
 
   it("not offered while the proposal can still run or already ran", async () => {

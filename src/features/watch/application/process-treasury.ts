@@ -41,10 +41,10 @@ export type TreasuryWorld = {
 
 /**
  * The vote a broken rule got, or why it got none. squadDraftId is the stored draft the alert links to. "suggested":
- * Thresh couldn't create it on chain and suggests it (Level 1); squadDraftId is the suggestion, swap its line.
+ * Thresh suggests it (it never creates one on chain; a member does); squadDraftId is the suggestion, swap its line.
  */
 export type VoteResult =
-  | { status: "drafted" | "already_open"; squadDraftId: string | null }
+  | { status: "already_open"; squadDraftId: string | null }
   | { status: "suggested"; squadDraftId: string; swap: string; sell?: string; receive?: string }
   | { status: "none"; reason: string };
 

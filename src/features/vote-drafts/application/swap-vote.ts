@@ -1,5 +1,5 @@
 import { JupiterError, type JupiterQuote, type RouteLimits, type SwapQuoter } from "../data/jupiter-client";
-import { fitsExecution, fitsOneTransaction, type DraftPlan, type Simulation, type SquadsReader, type VaultAction } from "../data/squads-chain";
+import { fitsExecution, type DraftPlan, type Simulation, type SquadsReader, type VaultAction } from "../data/squads-chain";
 import type { BrokenRuleInput } from "../domain/broken-rule";
 import { memoOnlyMemo, swapMemo } from "../domain/draft-memo";
 import {
@@ -21,8 +21,7 @@ import type { SwapSummary } from "../domain/vote-draft";
 /**
  * Route size levers, in order (brief, 2026-12-04: "lower maxAccounts / direct
  * routes first"): Jupiter's best route, then at most 20 accounts, then direct
- * routes only. If none fits one transaction, the best route goes through a
- * Squads transaction buffer.
+ * routes only. A route that doesn't fit a member's one create transaction is skipped.
  */
 export const ROUTE_LADDER: readonly RouteLimits[] = [{}, { maxAccounts: 20 }, { maxAccounts: 20, onlyDirectRoutes: true }];
 
@@ -37,7 +36,7 @@ export type SwapVoteDeps = {
 /** One side of a planned swap, in raw units: what a suggestion stores. */
 export type TradeSide = { mint: string; symbol: string; decimals: number; amountRaw: bigint };
 
-/** A mainnet vote, ready to reserve and send. */
+/** A mainnet vote, planned for a member to create. */
 export type PlannedVote = {
   plan: Omit<DraftPlan, "transactionIndex">;
   swap: SwapSummary | null;
@@ -49,9 +48,8 @@ export type PlannedVote = {
 };
 
 /**
- * Limits on a route for a vote that someone other than Thresh creates (a member, Level 1): the create transaction
- * must pass `fits` (one transaction with room for the wallet's own instructions), and there is no transaction
- * buffer fallback. Absent: Thresh's own drafting (fitsOneTransaction, buffer allowed).
+ * Limits on a route for a vote a member creates: the create transaction must pass `fits` (one transaction with room
+ * for the wallet's own instructions), and there is no transaction buffer fallback.
  */
 export type RouteFit = { fits: (plan: DraftPlan) => boolean; buffer: false };
 
@@ -65,7 +63,7 @@ type Context = { multisig: string; vault: string; vaultIndex: number; rule: Brok
  * fix in words and the reason. Never throws for a quote problem: that is a
  * memo-only vote. A chain read that fails throws (no vote on a guess).
  */
-export async function planMainnetVote(deps: SwapVoteDeps, ctx: Context, fit?: RouteFit): Promise<PlannedVote> {
+export async function planMainnetVote(deps: SwapVoteDeps, ctx: Context, fit: RouteFit): Promise<PlannedVote> {
   const decision = planSwap(ctx.rule, ctx.holdings);
   if (decision.kind === "memo") return memoVote(ctx, decision.suggestion, "no swap fits this rule.");
   return planTargetSwap(deps, ctx, decision.target, fit);
@@ -76,7 +74,7 @@ export async function planMainnetVote(deps: SwapVoteDeps, ctx: Context, fit?: Ro
  * the route ladder; memo-only (with the reason) when none can be used. A member's create (Level 1) passes the
  * suggestion's own target, with no holdings (no re-sizing) and its RouteFit.
  */
-export async function planTargetSwap(deps: SwapVoteDeps, ctx: Context, target: SwapTarget, fit?: RouteFit): Promise<PlannedVote> {
+export async function planTargetSwap(deps: SwapVoteDeps, ctx: Context, target: SwapTarget, fit: RouteFit): Promise<PlannedVote> {
   const held = await deps.reader.tokenBalance(ctx.vault, target.sell.mint);
   const { amountRaw, capped } = capSale(target.amountRaw, held);
   if (amountRaw <= BigInt(0)) {
@@ -84,7 +82,6 @@ export async function planTargetSwap(deps: SwapVoteDeps, ctx: Context, target: S
     return memoVote(ctx, `${target.suggestion} No swap attached: ${why}`, why);
   }
 
-  let bufferCandidate: PlannedVote | null = null;
   let firstRefusal: string | null = null;
   const cap = (wanted: bigint) => capSale(wanted, held);
   for (const limits of ROUTE_LADDER) {
@@ -99,13 +96,8 @@ export async function planTargetSwap(deps: SwapVoteDeps, ctx: Context, target: S
       firstRefusal ??= "the route is too big for the transaction members send to execute the vote.";
       continue;
     }
-    if (fit && !fit.fits(plan)) {
+    if (!fit.fits(plan)) {
       firstRefusal ??= "the route is too big to create in one transaction with room for the wallet's own checks.";
-      continue;
-    }
-    if (!fit && !fitsOneTransaction(plan)) {
-      // Too big to create (or simulate) in one transaction: kept for a Squads transaction buffer, unless a smaller route fits.
-      bufferCandidate ??= built.vote;
       continue;
     }
     const refusal = await failedSimulation(deps, built.vote);
@@ -115,8 +107,7 @@ export async function planTargetSwap(deps: SwapVoteDeps, ctx: Context, target: S
     }
     return built.vote;
   }
-  // Every route tried: the first that only a buffer can carry, else memo-only with the first reason.
-  if (bufferCandidate) return { ...bufferCandidate, plan: { ...bufferCandidate.plan, buffered: true }, swap: bufferCandidate.swap && { ...bufferCandidate.swap, sizing: "buffer" } };
+  // Every route tried: memo-only with the first reason.
   const why = firstRefusal ?? "no route was found.";
   return memoVote(ctx, `${target.suggestion} No swap attached: ${why}`, why);
 }

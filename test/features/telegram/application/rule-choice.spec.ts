@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { RuleChoice } from "@/features/agent/domain/proposed-action";
 import type { AskThresh, GroupAnswer } from "@/features/telegram/application/ask-thresh";
 import { executeAction } from "@/features/telegram/application/execute-action";
-import { noKeyReason } from "@/features/vote-drafts/domain/proposer-permission";
+import { MAINNET_ONLY_LINE } from "@/features/vote-drafts/domain/vote-suggestion";
 import { createCallbackHandler } from "@/features/telegram/application/handle-callback";
 import { createMessageHandler } from "@/features/telegram/application/handle-message";
 import { createChatLimiter } from "@/features/telegram/domain/chat-limiter";
@@ -81,7 +81,7 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
       treasuries: database.treasuries,
       execute: (target, action, by) => executeAction(executeDeps as never, target, action, by),
       resume: handle.resume,
-      voteRefusal: (network) => (keyless ? noKeyReason(network) : null),
+      voteRefusal: () => (keyless ? MAINNET_ONLY_LINE : null),
       now: () => clock,
       background: (w) => work.push(w),
     });
@@ -129,19 +129,19 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
     });
   });
 
-  describe("no proposer key on this server", () => {
-    it("a stale vote picker tap gets the no-key sentence, and nothing is posted", async () => {
+  describe("drafting refused (not mainnet)", () => {
+    it("a stale vote picker tap gets the mainnet-only sentence, and nothing is posted", async () => {
       const picker = await asked(offer("vote"));
       keyless = true;
       const sent = api.sent.length;
       await handleCallback(tap(picker.choices[0].data, MEMBER, { messageId: picker.messageId }));
       await settle();
-      expect(api.answers.at(-1)).toMatchObject({ text: noKeyReason("devnet"), alert: true });
+      expect(api.answers.at(-1)).toMatchObject({ text: MAINNET_ONLY_LINE, alert: true });
       expect(api.sent.length).toBe(sent);
       expect(api.edits).toEqual([]);
     });
 
-    it("a pause picker still works without a key", async () => {
+    it("a pause picker still works when drafting is refused", async () => {
       const picker = await asked(offer("pause"));
       keyless = true;
       await handleCallback(tap(picker.choices[0].data, MEMBER, { messageId: picker.messageId }));

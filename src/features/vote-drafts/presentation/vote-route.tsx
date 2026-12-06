@@ -7,6 +7,7 @@ import { isSolanaAddress } from "@/features/treasury/domain/solana-address";
 import { getSuggestion } from "../application/server-create-proposals";
 import { getVote } from "../application/server-votes";
 import type { VoteView } from "../application/vote-on-draft";
+import { CREATE_PARAM } from "../domain/vote-draft";
 import { SuggestionCard } from "./suggestion-card";
 import { VotePanel } from "./vote-panel";
 
@@ -18,8 +19,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * what executing it does, the memo) and the vote panel for the logged-in
  * wallet. The draft id decides the vote; an address that isn't its treasury is a 404.
  */
-export async function VoteRoute({ params }: { params: Promise<{ address: string; draftId: string }> }) {
+export async function VoteRoute({ params, searchParams }: { params: Promise<{ address: string; draftId: string }>; searchParams?: Promise<Record<string, string | string[] | undefined>> }) {
   const { address, draftId } = await params;
+  const openCreate = (await searchParams)?.[CREATE_PARAM] === "1";
   if (!isSolanaAddress(address) || !UUID.test(draftId)) notFound();
   await connection();
   const session = await readServerSession();
@@ -29,7 +31,7 @@ export async function VoteRoute({ params }: { params: Promise<{ address: string;
   } catch {
     return <Message>Couldn&apos;t read this vote on chain just now. Try again in a moment.</Message>;
   }
-  if (!vote) return SuggestionPage({ address, draftId, wallet: session?.wallet ?? null, walletName: session?.walletName ?? null });
+  if (!vote) return SuggestionPage({ address, draftId, wallet: session?.wallet ?? null, walletName: session?.walletName ?? null, openCreate });
   if (vote.vault !== address) notFound();
   const status = vote.proposal?.status ?? "Unknown";
 
@@ -41,7 +43,7 @@ export async function VoteRoute({ params }: { params: Promise<{ address: string;
 }
 
 /** A suggestion's page (Level 1): the Telegram link opens it; once a member creates the proposal the same id is its vote page. */
-async function SuggestionPage({ address, draftId, wallet, walletName }: { address: string; draftId: string; wallet: string | null; walletName: string | null }) {
+async function SuggestionPage({ address, draftId, wallet, walletName, openCreate }: { address: string; draftId: string; wallet: string | null; walletName: string | null; openCreate: boolean }) {
   let view: Awaited<ReturnType<typeof getSuggestion>>;
   try {
     view = await getSuggestion(draftId, wallet);
@@ -49,7 +51,7 @@ async function SuggestionPage({ address, draftId, wallet, walletName }: { addres
     return <Message>Couldn&apos;t read this suggestion just now. Try again in a moment.</Message>;
   }
   if (!view || view.suggestion.vault !== address) notFound();
-  return <SuggestionCard suggestion={view.suggestion} initial={{ view, walletName }} className="max-w-3xl" />;
+  return <SuggestionCard suggestion={view.suggestion} initial={{ view, walletName }} openCreate={openCreate} className="max-w-3xl" />;
 }
 
 function Message({ children }: { children: React.ReactNode }) {

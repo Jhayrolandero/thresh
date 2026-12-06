@@ -24,7 +24,7 @@ export class ActionFailedError extends Error {
 export type ExecuteDeps = {
   manage: GuardDeps;
   treasuries: Pick<TreasuryRepository, "setLabel">;
-  /** The vote-drafts feature's own entry point: it re-checks that the rule is broken now. */
+  /** The vote-drafts feature's own entry point: it re-checks that the rule is broken now, and only ever suggests (nothing on chain). */
   draftVote: (target: TreasuryTarget, ruleId: string) => Promise<DraftOutcome>;
   /** Notes each change in the activity log (ops feature); absent: nothing is recorded. */
   record?: RecordActivity;
@@ -32,7 +32,7 @@ export type ExecuteDeps = {
   voteLinks?: VoteLinkConfig;
 };
 
-/** What the group is told once the change is made: the line, and link buttons under it (a vote's). */
+/** What the group is told once the change is made: the line, and link buttons under it (a suggestion's Create proposal). */
 export type ActionReply = { line: string; buttons: UrlButton[] };
 
 type Done = ActionReply & { /** What to log; null when nothing new was made (a vote that was already open). */ event: Pick<ActivityInput, "action" | "detail"> | null };
@@ -74,15 +74,15 @@ async function run(deps: ExecuteDeps, target: TreasuryTarget, action: ProposedAc
       return { line: `Treasury renamed to "${action.label}"`, buttons: [], event: { action: "rename", detail: detailOf(action.label) } };
     case "draft_vote": {
       const outcome = await deps.draftVote(target, action.ruleId);
-      // A suggestion put nothing on chain: nothing to log as a drafted vote.
-      return { ...voteReply(outcome, target, deps.voteLinks), event: outcome.status === "drafted" ? { action: "vote_draft", detail: detailOf(action.ruleText) } : null };
+      // A suggestion puts nothing on chain (a member creates the proposal): nothing to log as a drafted vote.
+      return { ...voteReply(outcome, target, deps.voteLinks), event: null };
     }
   }
 }
 
 /**
- * "Vote drafted" or "A vote for this rule is already open", what the vote does (in full), its link, and the
- * Vote / Open in Squads buttons. Each line is only there when the draft carries its data.
+ * A suggestion ("Thresh suggests: ..." and a Create proposal button), or "A vote for this rule is already open" with what
+ * the vote does, its link, and the Vote / Open in Squads buttons. Each line is only there when the draft carries its data.
  */
 function voteReply(outcome: DraftOutcome, target: TreasuryTarget, links: VoteLinkConfig | undefined): ActionReply {
   if (outcome.status === "refused") throw new ActionFailedError(outcome.reason);
@@ -95,8 +95,7 @@ function voteReply(outcome: DraftOutcome, target: TreasuryTarget, links: VoteLin
   }
   const { draft } = outcome;
   const link = draftLink(draft.signature, draft.proposalPda, draft.network);
-  const lead = outcome.status === "already_open" ? "A vote for this rule is already open" : "Vote drafted";
-  const heading = `${lead} (proposal ${draft.transactionIndex}, ${draft.proposal?.approvals ?? "?"} of ${draft.threshold} votes)`;
+  const heading = `A vote for this rule is already open (proposal ${draft.transactionIndex}, ${draft.proposal?.approvals ?? "?"} of ${draft.threshold} votes)`;
   const line = [heading, ...voteWhatLines(draft), link, ...(target.network === "mainnet" ? [MAINNET_VOTE_WARNING] : [])].join("\n");
   const buttons = links && draft.draftId ? voteButtons(links, { draftId: draft.draftId, address: target.address, network: target.network }) : [];
   return { line, buttons };

@@ -18,12 +18,12 @@ export function isOpen(status: ProposalStatus): boolean {
 }
 
 /**
- * Whether the vote page offers "Draft a new vote": the rule's latest proposal was cancelled or rejected (it can't
- * run any more), nothing newer was drafted for the rule, and the draft belongs to a rule (the draft-check's has none).
- * Drafting itself is the usual path and refuses a rule that isn't broken any more.
+ * Whether the vote page offers "Make a fresh one": the rule's latest proposal was cancelled or rejected (it can't
+ * run any more), nothing newer was drafted for the rule, the draft belongs to a rule, and the network is mainnet
+ * (drafting is mainnet only). It makes a suggestion a member creates; it refuses a rule that isn't broken any more.
  */
-export function offersRedraft(input: { status: ProposalStatus | null; ruleId: string | null; isLatestForRule: boolean }): boolean {
-  return (input.status === "Cancelled" || input.status === "Rejected") && input.ruleId !== null && input.isLatestForRule;
+export function offersRedraft(input: { status: ProposalStatus | null; ruleId: string | null; isLatestForRule: boolean; network: SolanaNetwork }): boolean {
+  return input.network === "mainnet" && (input.status === "Cancelled" || input.status === "Rejected") && input.ruleId !== null && input.isLatestForRule;
 }
 
 /** A vote Thresh drafted, as the app shows it. */
@@ -90,9 +90,9 @@ export type ChatRule = {
 /** A suggestion instead of a vote (nothing on chain): new, or the rule's open one returned unchanged ("already_open"). */
 export type SuggestionOutcome = { status: "suggested" | "already_open"; suggestion: VoteSuggestion };
 
+/** Drafting never creates a proposal on chain (a member does): a new vote is a suggestion; an open one is returned instead. */
 export type DraftOutcome =
-  | { status: "drafted"; draft: VoteDraft }
-  /** A draft for this rule is still open: it is returned instead of a new one. */
+  /** A proposal a member created for this rule is still open: it is returned instead of a suggestion. */
   | { status: "already_open"; draft: VoteDraft }
   | SuggestionOutcome
   | { status: "refused"; reason: string };
@@ -123,6 +123,10 @@ export const squadsProposalUrl = (network: SolanaNetwork, vault: string | null):
  */
 export const votePagePath = (address: string, network: SolanaNetwork, draftId: string) =>
   `/t/${address}/votes/${draftId}${network === "mainnet" ? "" : `?network=${network}`}`;
+
+/** A suggestion's page with the Create proposal modal opening straight away (`?create=1`): where "Make a fresh one" sends the member. */
+export const CREATE_PARAM = "create";
+export const withCreateOpen = (path: string) => `${path}${path.includes("?") ? "&" : "?"}${CREATE_PARAM}=1`;
 
 /** What every mainnet vote says, on its card and its alert (brief, 2026-12-04). */
 export const MAINNET_VOTE_WARNING = "mainnet · approving trades real funds inside the vault";

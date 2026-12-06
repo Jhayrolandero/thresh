@@ -18,11 +18,14 @@ const input = { address: VAULT, network: "mainnet", ruleId: RULE_ID } as const;
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.checkEditRights.mockResolvedValue({ ok: true, wallet: WALLET });
-  mocks.draftVoteForRule.mockResolvedValue({ status: "drafted", draft: { draftId: "d2" } });
+  mocks.draftVoteForRule.mockResolvedValue({ status: "suggested", suggestion: { suggestionId: "s2", path: "/t/V/votes/s2" } });
 });
 
-/** The vote panel's "Draft a new vote" button calls this action: the one the Rules tab uses, whose rights check the chat's draft tool shares. */
-describe("Draft a new vote (the vote panel's button)", () => {
+/**
+ * The vote panel's "Make a fresh one" button calls this action: the one the Rules tab uses, whose rights check the chat's
+ * draft tool shares. It only ever makes a suggestion (nothing on chain): the panel opens its page with the Create proposal modal.
+ */
+describe("Make a fresh one (the vote panel's button)", () => {
   it("is the existing draft action, with the vault, network and rule of the cancelled proposal", () => {
     const panel = readFileSync("src/features/vote-drafts/presentation/vote-panel.tsx", "utf8");
     expect(panel).toMatch(/import \{ draftVoteAction \} from "\.\/actions"/);
@@ -30,12 +33,22 @@ describe("Draft a new vote (the vote panel's button)", () => {
     expect(panel).toMatch(/vote\.redraft/);
   });
 
-  it("a logged-in member wallet gets a freshly drafted vote, through draftVoteForRule", async () => {
-    expect(await draftVoteAction(input)).toEqual({ ok: true, data: { status: "drafted", draft: { draftId: "d2" } } });
+  it("sends the member to the suggestion with the Create proposal modal open, never straight to a proposal", () => {
+    const panel = readFileSync("src/features/vote-drafts/presentation/vote-panel.tsx", "utf8");
+    expect(panel).toMatch(/router\.push\(withCreateOpen\(outcome\.suggestion\.path\)\)/);
+    const board = readFileSync("src/features/rules/presentation/rules-board.tsx", "utf8");
+    expect(board).toMatch(/setLocal\(\{ suggestion: outcome\.suggestion, [^}]*openCreate: true/);
+    const route = readFileSync("src/features/vote-drafts/presentation/vote-route.tsx", "utf8");
+    expect(route).toMatch(/openCreate=\{openCreate\}/);
+  });
+
+  it("a logged-in member wallet gets a suggestion (nothing on chain), through draftVoteForRule", async () => {
+    expect(await draftVoteAction(input)).toEqual({ ok: true, data: { status: "suggested", suggestion: { suggestionId: "s2", path: "/t/V/votes/s2" } } });
+    expect(mocks.recordAfterResponse).not.toHaveBeenCalled();
     expect(mocks.draftVoteForRule).toHaveBeenCalledWith({ address: VAULT, network: "mainnet", ruleId: RULE_ID }, RULE_ID);
   });
 
-  it("anyone else is refused with the usual reason, and nothing is drafted", async () => {
+  it("anyone else is refused with the usual reason, and nothing is suggested", async () => {
     mocks.checkEditRights.mockResolvedValue({ ok: false, error: "Log in with a member wallet to change this treasury." });
     expect(await draftVoteAction(input)).toEqual({ ok: false, error: "Log in with a member wallet to change this treasury." });
     expect(mocks.draftVoteForRule).not.toHaveBeenCalled();

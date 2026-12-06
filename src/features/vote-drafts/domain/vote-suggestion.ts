@@ -7,21 +7,11 @@ import { MAINNET_VOTE_WARNING, votePagePath } from "./vote-draft";
 import type { ActionRight, VoteMember } from "./vote-rights";
 
 /**
- * Level 1 (brief, 2026-12-06): where Thresh would draft a vote but can't create it on chain itself, it saves a
- * suggestion (nothing on chain) and a squad member with Propose permission creates the real Squads proposal with
- * their own wallet. These are the refusals that turn into a suggestion (mainnet only): Thresh's key is not a member,
- * or a member without Propose; this server has no proposer key for the network; Thresh's key is under the mainnet
- * minimum balance. A key that can vote or execute stays a refusal.
+ * Every vote Thresh drafts is a suggestion (brief, 2026-12-06): it saves a row (nothing on chain) and a squad member
+ * with Propose permission creates the real Squads proposal with their own wallet, paying the rent. Thresh's own key
+ * never creates one. Drafting is mainnet only; on any other network every draft entry point refuses with this line.
  */
-export const SUGGESTABLE_REFUSALS = ["not_member", "no_propose", "no_key", "low_balance"] as const;
-export type SuggestableRefusal = (typeof SUGGESTABLE_REFUSALS)[number];
-/** Every reason Thresh may not draft, as a code: the suggestable ones, a key that can vote or execute, and the rest (not a Squads, not vault 0, no multisig). */
-export type DraftRefusalCode = SuggestableRefusal | "can_vote" | "other";
-
-/** Whether a refusal on this network becomes a suggestion. Devnet stays refused (a suggestion needs a Jupiter swap). Pure. */
-export function suggestsInstead(code: DraftRefusalCode, network: SolanaNetwork): boolean {
-  return network === "mainnet" && (SUGGESTABLE_REFUSALS as readonly string[]).includes(code);
-}
+export const MAINNET_ONLY_LINE = "Thresh drafts votes on mainnet only.";
 
 /** One side of the suggested swap; the raw amount is a decimal string (stored as JSON, which has no bigint). */
 export type SuggestedToken = { mint: string; symbol: string; decimals: number; amountRaw: string };

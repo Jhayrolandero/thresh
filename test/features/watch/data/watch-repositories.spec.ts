@@ -7,7 +7,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as schema from "@/features/treasury/data/db/schema";
 import { alerts, squadDrafts, treasuries, watchState } from "@/features/treasury/data/db/schema";
 import { TreasuryRepository } from "@/features/treasury/data/db/treasury-repository";
-import { SquadDraftRepository } from "@/features/vote-drafts/data/squad-draft-repository";
 import { AlertRepository, type AlertToStore } from "@/features/watch/data/alert-repository";
 import { WatchStateRepository } from "@/features/watch/data/watch-state-repository";
 
@@ -74,12 +73,10 @@ describe("alerts and watch state (in-process Postgres, real migration files)", (
 
   it("lists alerts newest first with the draft vote they link to", async () => {
     const t = await seed();
-    const drafts = new SquadDraftRepository(db);
-    const draft = await drafts.reserve({ treasuryId: t.id, ruleId: null, multisig: MULTISIG, transactionIndex: 3, proposalPda: "pda-3" });
-    await drafts.markSent(draft!.id, "sig-3");
+    const [draft] = await db.insert(squadDrafts).values({ treasuryId: t.id, ruleId: null, multisig: MULTISIG, transactionIndex: 3, proposalPda: "pda-3", status: "pending", signature: "sig-3" }).returning();
     await alertRepo.insertNew(t.id, [item("old")]);
     await new Promise((r) => setTimeout(r, 5));
-    await alertRepo.insertNew(t.id, [item("new", { squadDraftId: draft!.id })]);
+    await alertRepo.insertNew(t.id, [item("new", { squadDraftId: draft.id })]);
     const list = await alertRepo.listWithDrafts(t.id, 10);
     expect(list.map((a) => a.dedupeKey)).toEqual(["new", "old"]);
     expect(list[0].draft).toEqual({ signature: "sig-3", proposalPda: "pda-3" });
@@ -118,8 +115,8 @@ describe("alerts and watch state (in-process Postgres, real migration files)", (
 
   it("keeps an alert when its draft is deleted, and drops alerts and state with their treasury", async () => {
     const t = await seed();
-    const draft = await new SquadDraftRepository(db).reserve({ treasuryId: t.id, ruleId: null, multisig: MULTISIG, transactionIndex: 3, proposalPda: "pda-3" });
-    await alertRepo.insertNew(t.id, [item("k", { squadDraftId: draft!.id })]);
+    const [draft] = await db.insert(squadDrafts).values({ treasuryId: t.id, ruleId: null, multisig: MULTISIG, transactionIndex: 3, proposalPda: "pda-3", status: "pending" }).returning();
+    await alertRepo.insertNew(t.id, [item("k", { squadDraftId: draft.id })]);
     await stateRepo.save({ treasuryId: t.id, paymentCursor: null, ruleStatuses: {}, lastTickAt: new Date() });
     await db.delete(squadDrafts);
     expect((await db.select().from(alerts))[0].squadDraftId).toBeNull();

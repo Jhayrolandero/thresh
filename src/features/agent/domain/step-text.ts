@@ -192,7 +192,7 @@ export function describeRules(rules: readonly { status: string }[]): string {
 
 /** The draft_vote row's result: the proposal's number, a suggestion (Level 1: nothing on chain), or that nothing was drafted. */
 export function describeVote(
-  outcome: { status: "refused" } | { status: "drafted" | "already_open"; draft: { transactionIndex: number } } | { status: "suggested" | "already_open"; suggestion: unknown },
+  outcome: { status: "refused" } | { status: "already_open"; draft: { transactionIndex: number } } | { status: "suggested" | "already_open"; suggestion: unknown },
 ): string {
   if (outcome.status === "refused") return "not drafted";
   if ("suggestion" in outcome) return `suggested · nothing on chain${outcome.status === "already_open" ? " · already suggested" : ""}`;

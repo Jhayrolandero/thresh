@@ -6,26 +6,19 @@ import { deriveSquadsProposal, deriveSquadsVault } from "@/features/treasury/dat
 import { MAX_MEMO_BYTES, draftMemo } from "@/features/vote-drafts/domain/draft-memo";
 import type { JupiterInstruction } from "@/features/vote-drafts/data/jupiter-client";
 import {
-  BUFFER_CHUNK_BYTES,
   MAX_TRANSACTION_BYTES,
   MEMO_PROGRAM_ID,
-  buildBufferedDraft,
-  buildDraftTransaction,
   buildMemberCreateTransaction,
   createUnitsFor,
   CREATE_COMPUTE_UNITS,
-  draftTransactionSize as oneCreateSize,
   fitsMemberCreate,
   measureMemberCreate,
   memberCreateSize,
-  draftTransactionSize,
-  fitsOneTransaction,
   MAX_TRANSACTION_ACCOUNTS,
   executeTransactionShape,
   messageKeys,
   simulateVaultMessage,
   proposalAddress,
-  transactionBufferAddress,
   vaultAddress,
   type DraftPlan,
 } from "@/features/vote-drafts/data/squads-chain";
@@ -83,17 +76,21 @@ describe("Squads addresses", () => {
   });
 });
 
-describe("buildDraftTransaction", () => {
-  const proposer = Keypair.generate();
+/** A member's create without its leading compute budget instruction: the vault transaction, then its proposal. */
+const creates = (tx: VersionedTransaction) => tx.message.compiledInstructions.slice(1);
+const buildCreate = (p: DraftPlan, member: PublicKey) => buildMemberCreateTransaction(p, member, BLOCKHASH);
 
-  it("creates the vault transaction, then its proposal, signed by the proposer alone", () => {
-    const tx = buildDraftTransaction(plan("Thresh draft: test broke: SOL 55%"), proposer.publicKey, BLOCKHASH);
+describe("the vault transaction and proposal a member creates", () => {
+  const member = Keypair.generate();
+
+  it("creates the vault transaction, then its proposal, signed by the member alone", () => {
+    const tx = buildCreate(plan("Thresh draft: test broke: SOL 55%"), member.publicKey);
     const keys = tx.message.staticAccountKeys.map((k) => k.toBase58());
     expect(tx.message.header.numRequiredSignatures).toBe(1);
-    expect(keys[0]).toBe(proposer.publicKey.toBase58());
-    const programs = tx.message.compiledInstructions.map((ix) => keys[ix.programIdIndex]);
+    expect(keys[0]).toBe(member.publicKey.toBase58());
+    const programs = creates(tx).map((ix) => keys[ix.programIdIndex]);
     expect(programs).toEqual([multisig.PROGRAM_ID.toBase58(), multisig.PROGRAM_ID.toBase58()]);
-    const [create, propose] = tx.message.compiledInstructions;
+    const [create, propose] = creates(tx);
     expect(Buffer.from(create.data.subarray(0, 8))).toEqual(Buffer.from(multisig.generated.vaultTransactionCreateInstructionDiscriminator));
     expect(Buffer.from(propose.data.subarray(0, 8))).toEqual(Buffer.from(multisig.generated.proposalCreateInstructionDiscriminator));
     expect(keys).toContain(deriveSquadsProposal(DEMO, 7));
@@ -103,8 +100,8 @@ describe("buildDraftTransaction", () => {
 
   it("wraps a transfer out of vault 0 and a Memo with the reason", () => {
     const memo = "Thresh draft: test broke: SOL 55%";
-    const tx = buildDraftTransaction(plan(memo), proposer.publicKey, BLOCKHASH);
-    const [vaultMessage] = multisig.types.transactionMessageBeet.deserialize(Buffer.from(tx.message.compiledInstructions[0].data.subarray(8 + 2 + 4)));
+    const tx = buildCreate(plan(memo), member.publicKey);
+    const [vaultMessage] = multisig.types.transactionMessageBeet.deserialize(Buffer.from(creates(tx)[0].data.subarray(8 + 2 + 4)));
     const inner = vaultMessage.accountKeys.map((k: PublicKey) => k.toBase58());
     expect(inner[0]).toBe(DEMO_VAULT);
     expect(inner).toContain(DESTINATION);
@@ -116,18 +113,18 @@ describe("buildDraftTransaction", () => {
   it("fits one Solana transaction with the longest memo", () => {
     const memo = draftMemo("ü".repeat(500), "SOL 100%");
     expect(new TextEncoder().encode(memo).length).toBeGreaterThan(MAX_MEMO_BYTES - 4);
-    const tx = buildDraftTransaction(plan(memo), proposer.publicKey, BLOCKHASH);
-    tx.sign([proposer]);
+    const tx = buildCreate(plan(memo), member.publicKey);
+    tx.sign([member]);
     expect(tx.serialize().length).toBeLessThanOrEqual(MAX_TRANSACTION_BYTES);
   });
 });
 
 describe("a swap inside the vault (recorded Jupiter route, 2026-12-04)", () => {
-  const proposer = Keypair.generate();
+  const member = Keypair.generate();
 
   it("puts setup, swap, cleanup and the Memo in the vault message, with Jupiter's lookup table", () => {
-    const tx = buildDraftTransaction(swapPlan(), proposer.publicKey, BLOCKHASH);
-    const message = innerMessage(tx.message.compiledInstructions[0].data);
+    const tx = buildCreate(swapPlan(), member.publicKey);
+    const message = innerMessage(creates(tx)[0].data);
     expect(message.accountKeys[0].toBase58()).toBe(CHECK_VAULT);
     expect(message.addressTableLookups.map((l) => l.accountKey.toBase58())).toEqual([recordedAlt().key]);
     const keys = innerKeys(message);
@@ -144,32 +141,14 @@ describe("a swap inside the vault (recorded Jupiter route, 2026-12-04)", () => {
   });
 
   it("fits one transaction, signed", () => {
-    expect(fitsOneTransaction(swapPlan())).toBe(true);
-    const tx = buildDraftTransaction(swapPlan(), proposer.publicKey, BLOCKHASH);
-    tx.sign([proposer]);
-    expect(tx.serialize().length).toBe(draftTransactionSize(swapPlan()));
+    expect(fitsMemberCreate(swapPlan(), 0)).toBe(true);
+    const tx = buildCreate(swapPlan(), member.publicKey);
+    tx.sign([member]);
     expect(tx.serialize().length).toBeLessThanOrEqual(MAX_TRANSACTION_BYTES);
   });
 
-  it("a route too big for one transaction is sent through a Squads transaction buffer, each transaction within the limit (synthetic: 14 extra accounts)", () => {
-    const big: DraftPlan = { ...swapPlan(14), buffered: true };
-    expect(fitsOneTransaction(big)).toBe(false);
-    const txs = buildBufferedDraft(big, proposer.publicKey, BLOCKHASH, 0);
-    expect(txs.length).toBeGreaterThanOrEqual(3);
-    for (const tx of txs) {
-      tx.sign([proposer]);
-      expect(tx.serialize().length).toBeLessThanOrEqual(MAX_TRANSACTION_BYTES);
-      expect(tx.message.header.numRequiredSignatures).toBe(1);
-    }
-    const keysOf = (i: number) => txs[i].message.staticAccountKeys.map((k) => k.toBase58());
-    expect(keysOf(0)).toContain(transactionBufferAddress(CHECK_MULTISIG, proposer.publicKey.toBase58(), 0));
-    const discriminator = (i: number, at = 0) => Buffer.from(txs[i].message.compiledInstructions[at].data.subarray(0, 8));
-    expect(discriminator(0)).toEqual(Buffer.from(multisig.generated.transactionBufferCreateInstructionDiscriminator));
-    for (let i = 1; i < txs.length - 1; i++) expect(discriminator(i)).toEqual(Buffer.from(multisig.generated.transactionBufferExtendInstructionDiscriminator));
-    const last = txs.length - 1;
-    expect(discriminator(last, 0)).toEqual(Buffer.from(multisig.generated.vaultTransactionCreateFromBufferInstructionDiscriminator));
-    expect(discriminator(last, 1)).toEqual(Buffer.from(multisig.generated.proposalCreateInstructionDiscriminator));
-    expect(BUFFER_CHUNK_BYTES).toBeLessThan(MAX_TRANSACTION_BYTES);
+  it("a route too big for a member's one transaction does not fit, and there is no buffer (synthetic: 14 extra accounts)", () => {
+    expect(fitsMemberCreate(swapPlan(14), 0)).toBe(false);
   });
 });
 
@@ -252,7 +231,6 @@ describe("a member's create (Level 1)", () => {
 
   it("measures its size with the budget instruction, and fits only with the headroom left free", () => {
     const size = memberCreateSize(swapPlan());
-    expect(size).toBeGreaterThan(oneCreateSize(swapPlan()));
     expect(fitsMemberCreate(swapPlan(), 0)).toBe(size <= MAX_TRANSACTION_BYTES);
     expect(fitsMemberCreate(swapPlan(), MAX_TRANSACTION_BYTES - size)).toBe(true);
     expect(fitsMemberCreate(swapPlan(), MAX_TRANSACTION_BYTES - size + 1)).toBe(false);
