@@ -246,7 +246,7 @@ describe("matchesVote", () => {
   it("refuses a different instruction (reject sent as approve) and an unsigned transaction", async () => {
     const approve = await voteInstructions(fakeConnection(), input("approve"));
     const reject = await voteInstructions(fakeConnection(), input("reject"));
-    expect(matchesVote(signedBy(member, reject), member.publicKey.toBase58(), approve)).toEqual({ ok: false, reason: "The signed transaction isn't the vote Thresh built." });
+    expect(matchesVote(signedBy(member, reject), member.publicKey.toBase58(), approve)).toEqual({ ok: false, reason: "The signed transaction isn't the vote Thresh built. (same programs, different accounts or data)" });
     expect(matchesVote(compileVote(member.publicKey.toBase58(), BLOCKHASH, approve), member.publicKey.toBase58(), approve)).toEqual({ ok: false, reason: "The wallet didn't sign the transaction." });
   });
 
