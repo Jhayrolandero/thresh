@@ -65,10 +65,10 @@ describe("rule choice text (plain text)", () => {
 
   it("a vote lists every candidate with its reading; a change lists them without one when unknown", () => {
     const rules = [
-      { id: "a", text: "Keep at least 30% in stablecoins", reading: "now 22%" },
-      { id: "b", text: "No single coin above 40% of the treasury", reading: "SOL at 78%" },
+      { id: "a", text: "Keep at least 30% in stablecoins", reading: "22%" },
+      { id: "b", text: "No single coin above 40% of the treasury", reading: "SOL 78%" },
     ];
-    expect(ruleChoiceText("vote", rules)).toBe("2 rules are broken. Which one should the vote fix?\n\n1. Keep at least 30% in stablecoins: now 22%\n2. No single coin above 40% of the treasury: SOL at 78%");
+    expect(ruleChoiceText("vote", rules)).toBe("2 rules are broken. Which one should the vote fix?\n\n1. Keep at least 30% in stablecoins (now 22%)\n2. No single coin above 40% of the treasury (now SOL 78%)");
     expect(ruleChoiceText("pause", [{ id: "a", text: "one" }, { id: "b", text: "two", reading: null }])).toBe("Which rule should I pause?\n\n1. one\n2. two");
     expect(ruleListText([{ id: "a", text: "one", reading: "" }])).toBe("1. one");
   });

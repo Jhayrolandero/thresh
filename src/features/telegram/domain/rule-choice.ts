@@ -67,8 +67,8 @@ export function ruleChoiceButtons(choiceId: string, action: RuleChoiceAction, ru
   return [...buttons, { label: allLabel(rules.length), data: pickAllData(choiceId), row: wrap ? Math.ceil(rules.length / BUTTONS_PER_ROW) : 0 }];
 }
 
-/** One numbered line per rule, with its reading after a colon when it is known. */
-export const ruleListText = (rules: readonly ChoiceRule[]): string => rules.map((rule, i) => `${i + 1}. ${rule.text}${rule.reading ? `: ${rule.reading}` : ""}`).join("\n");
+/** One numbered line per rule, with its reading in brackets ("now 22%") when it is known. */
+export const ruleListText = (rules: readonly ChoiceRule[]): string => rules.map((rule, i) => `${i + 1}. ${rule.text}${rule.reading ? ` (now ${rule.reading})` : ""}`).join("\n");
 
 /** What the question message says: the question, then the numbered rules. */
 export const ruleChoiceText = (action: RuleChoiceAction, rules: readonly ChoiceRule[]): string =>
