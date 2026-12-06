@@ -79,7 +79,7 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
     api = fakeApi();
     ask = vi.fn<AskThresh>();
     work = [];
-    draftVote = vi.fn<ExecuteDeps["draftVote"]>(async () => ({ status: "drafted", draft: DRAFT }));
+    draftVote = vi.fn<ExecuteDeps["draftVote"]>(async () => ({ status: "already_open", draft: DRAFT }));
     record = vi.fn<RecordActivity>(async () => undefined);
     handleMessage = createMessageHandler({
       bot: { id: 777, username: "thresh_treasury_bot" },
@@ -170,12 +170,12 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       expect(api.edits.map((e) => e.text.split("\n\n")[1].split("\n")[1].split(":")[0])).toEqual(["Paused", "Resumed", "Deleted"]);
     });
 
-    it("drafts the vote through the vote-drafts entry point for the group's own treasury and shows the proposal link", async () => {
+    it("drafts through the vote-drafts entry point for the group's own treasury and shows the open vote's link", async () => {
       const buttons = await propose(proposes({ kind: "draft_vote", ruleId: "11111111-1111-4111-8111-111111111111", ruleText: "Keep SOL low", network: "devnet" }));
       await handleCallback(tap(buttons.save));
       await settle();
       expect(draftVote).toHaveBeenCalledWith({ address: WALLET, network: "devnet" }, "11111111-1111-4111-8111-111111111111");
-      expect(api.edits[0].text).toBe(kept(VOTE, `Saved by @maya\nVote drafted (proposal 7, 0 of 2 votes)\n${DRAFT.explorerUrl}`));
+      expect(api.edits[0].text).toBe(kept(VOTE, `Saved by @maya\nA vote for this rule is already open (proposal 7, 0 of 2 votes)\n${DRAFT.explorerUrl}`));
       // A devnet vote: the Vote link button only (app.squads.so has no devnet view).
       expect(api.edits[0].buttons).toEqual([{ text: "Vote", url: `https://thresh.example/t/${WALLET}/votes/${DRAFT_ID}?network=devnet` }]);
     });
@@ -252,23 +252,16 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       }
     });
 
-    it("notes a vote only when one was drafted: not one that was already open, not a refused one", async () => {
+    it("notes nothing for a draft: Thresh only suggests (or finds the open vote, or is refused), so nothing was created", async () => {
       const draft = { kind: "draft_vote", ruleId: "11111111-1111-4111-8111-111111111111", ruleText: "Keep SOL low", network: "devnet" } as const;
       const first = await propose(proposes(draft));
       await handleCallback(tap(first.save));
-      await settle();
-      expect(record).toHaveBeenCalledTimes(1);
-      expect(record).toHaveBeenLastCalledWith({ action: "vote_draft", detail: "Keep SOL low", telegramUserId: ADMIN.id, treasury: target() });
-
-      draftVote.mockResolvedValueOnce({ status: "already_open", draft: DRAFT });
-      const open = await propose(proposes(draft));
-      await handleCallback(tap(open.save));
       await settle();
       draftVote.mockResolvedValueOnce({ status: "refused", reason: "That rule isn't broken now." });
       const refused = await propose(proposes(draft));
       await handleCallback(tap(refused.save));
       await settle();
-      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).not.toHaveBeenCalled();
     });
 
     it("notes nothing for a change that failed, a Cancel, or a tap by a member", async () => {

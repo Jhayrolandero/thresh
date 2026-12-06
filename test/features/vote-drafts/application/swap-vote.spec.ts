@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { NATIVE_SOL_ADDRESS, WRAPPED_SOL_MINT } from "@/features/treasury/domain/coin-mints";
 import { ROUTE_LADDER, planMainnetVote, type SwapVoteDeps } from "@/features/vote-drafts/application/swap-vote";
 import { createJupiterClient, type RouteLimits } from "@/features/vote-drafts/data/jupiter-client";
-import { fitsExecution, fitsOneTransaction, type Simulation } from "@/features/vote-drafts/data/squads-chain";
+import { MEMBER_ROUTE_FIT } from "@/features/vote-drafts/application/draft-vote";
+import { type Simulation } from "@/features/vote-drafts/data/squads-chain";
 import type { BrokenRuleInput } from "@/features/vote-drafts/domain/broken-rule";
 import { isSwapMemo } from "@/features/vote-drafts/domain/draft-memo";
 import { USDC, type HoldingsView } from "@/features/vote-drafts/domain/swap-plan";
@@ -51,12 +52,14 @@ function oversized(deps: SwapVoteDeps, extraAccounts: number, when: (limits: Rou
   };
 }
 
+/** Every vote is created by a member: one transaction with room for the wallet's own instructions, never a buffer. */
+const plan = (deps: SwapVoteDeps, context: Parameters<typeof planMainnetVote>[1]) => planMainnetVote(deps, context, MEMBER_ROUTE_FIT);
 const ctx = (extra: Partial<Parameters<typeof planMainnetVote>[1]> = {}) => ({ multisig: CHECK_MULTISIG, vault: CHECK_VAULT, vaultIndex: 0, rule: RULE, holdings: HOLDINGS, ...extra });
 
 describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
   it("a broken stablecoin minimum: a swap of SOL for USDC inside the vault, on Jupiter's best route, in one transaction", async () => {
     const { deps, quoteCalls } = setup();
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
 
     expect(vote.action).toBe("swap");
     expect(quoteCalls()).toHaveLength(1);
@@ -76,20 +79,19 @@ describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
     expect(vote.swap).toMatchObject({ receive: "0.59401 USDC", minimumReceive: "0.58807 USDC", slippageBps: 100, priceImpactPct: 0, capped: false, sizing: "direct", quotedAt: NOW });
     expect(vote.plan.memo).toMatch(/^Thresh draft: Keep at least 30% in stablecoins broke: 20\.1%\. Sells [\d.]+ SOL for ~0\.59401 USDC \(Jupiter quote 2026-12-04 14:07 UTC\)\.$/);
     expect(isSwapMemo(vote.plan.memo)).toBe(true);
-    expect(vote.plan.buffered).toBeFalsy();
-    expect(fitsOneTransaction({ ...vote.plan, transactionIndex: 2 })).toBe(true);
+    expect(MEMBER_ROUTE_FIT.fits({ ...vote.plan, transactionIndex: 2 })).toBe(true);
   });
 
   it("a route at CoinGecko's price needs no second quote", async () => {
     const { deps, quoteCalls } = setup({ scale: true });
     const fair: HoldingsView = { totalValueUsd: 1.229, positions: [{ ...HOLDINGS.positions[0], valueUsd: 0.979 }, HOLDINGS.positions[1]] };
-    await planMainnetVote(deps, ctx({ holdings: fair }));
+    await plan(deps, ctx({ holdings: fair }));
     expect(quoteCalls()).toHaveLength(1);
   });
 
   it("sells no more than 90% of what the vault holds on chain now", async () => {
     const { deps } = setup({ held: BigInt(1_000_000) });
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
     expect(vote.swap).toMatchObject({ sell: "0.0009 SOL", capped: true });
   });
 
@@ -97,7 +99,7 @@ describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
     const { deps, quoteCalls } = setup({ held: BigInt(30_000_000), scale: true });
     // CoinGecko at $80 a SOL; the recorded route pays about $65.
     const pricey: HoldingsView = { totalValueUsd: 1.45, positions: [{ ...HOLDINGS.positions[0], valueUsd: 1.2 }, HOLDINGS.positions[1]] };
-    const vote = await planMainnetVote(deps, ctx({ holdings: pricey }));
+    const vote = await plan(deps, ctx({ holdings: pricey }));
     expect(vote.action).toBe("swap");
     expect(quoteCalls()).toHaveLength(2);
     const [first, second] = quoteCalls().map((c) => BigInt(c.url.searchParams.get("amount")!));
@@ -109,7 +111,7 @@ describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
 
   it("nothing on chain to sell: memo-only, saying so", async () => {
     const { deps, quoteCalls } = setup({ held: BigInt(0) });
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
     expect(vote).toMatchObject({ action: "memo", swap: null, plan: { action: { kind: "memo" } } });
     expect(vote.plan.memo).toContain("No swap attached: the vault holds no SOL on chain now.");
     expect(quoteCalls()).toHaveLength(0);
@@ -117,7 +119,7 @@ describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
 
   it("price impact over 3% on every route: memo-only with the reason", async () => {
     const { deps, quoteCalls } = setup({ quotes: "high_impact" });
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
     expect(vote.action).toBe("memo");
     expect(vote.plan.memo).toContain("Suggested: sell about $0.12 of SOL for USDC to reach 30% in stablecoins. No swap attached: Jupiter's price impact is 4.42%, over the 3% limit.");
     expect(quoteCalls()).toHaveLength(ROUTE_LADDER.length);
@@ -125,21 +127,21 @@ describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
 
   it("a quote Jupiter refuses: memo-only, in Jupiter's words", async () => {
     const { deps } = setup({ quotes: "error" });
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
     expect(vote.action).toBe("memo");
     expect(vote.plan.memo).toContain("No swap attached: Jupiter gave no quote (Input and output mints are not allowed to be equal).");
   });
 
   it("a route that fails when simulated from the vault is not used: the next, smaller route is", async () => {
     const { deps, quoteCalls } = setup({ simulations: [failed6001, ok] });
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
     expect(vote.action).toBe("swap");
     expect(quoteCalls()[1].url.searchParams.get("maxAccounts")).toBe("20");
   });
 
   it("every route failing its simulation: memo-only, with the program error", async () => {
     const { deps } = setup({ simulations: [failed6001, failed6001, failed6001] });
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
     expect(vote.action).toBe("memo");
     expect(vote.plan.memo).toContain("Jupiter's route failed when simulated from the vault (program error 6001).");
   });
@@ -147,35 +149,33 @@ describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
   it("a simulation that throws is that route's failure: the next route is tried, not the draft aborted", async () => {
     const { deps, quoteCalls } = setup();
     vi.mocked(deps.simulateVault!).mockRejectedValueOnce(new RangeError("encoding overruns Uint8Array"));
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
     expect(vote.action).toBe("swap");
-    expect(vote.plan.buffered).toBeFalsy();
     expect(quoteCalls()[1].url.searchParams.get("maxAccounts")).toBe("20");
   });
 
   it("every simulation throwing: memo-only once the ladder is exhausted, saying why", async () => {
     const { deps, quoteCalls } = setup();
     vi.mocked(deps.simulateVault!).mockRejectedValue(new Error("rpc down"));
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
     expect(vote.action).toBe("memo");
     expect(vote.plan.memo).toContain("No swap attached: the route could not be simulated from the vault.");
     expect(quoteCalls()).toHaveLength(ROUTE_LADDER.length);
   });
 
-  it("an oversized best route is not simulated: a smaller route that fits one transaction wins over the buffer (synthetic: 14 extra accounts on the unlimited route)", async () => {
+  it("an oversized best route is not simulated: a smaller route that fits a member's create wins (synthetic: 14 extra accounts on the unlimited route)", async () => {
     const { deps, quoteCalls } = setup();
     oversized(deps, 14, (limits) => limits.maxAccounts === undefined);
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
     expect(vote.action).toBe("swap");
-    expect(vote.plan.buffered).toBeFalsy();
     expect(quoteCalls()).toHaveLength(2);
     expect(deps.simulateVault).toHaveBeenCalledTimes(1);
   });
 
-  it("a route too big for the members' execute transaction is never used, not even through a buffer (synthetic: 70 extra accounts)", async () => {
+  it("a route too big for the members' execute transaction is never used (synthetic: 70 extra accounts)", async () => {
     const { deps } = setup();
     oversized(deps, 70, () => true);
-    const vote = await planMainnetVote(deps, ctx());
+    const vote = await plan(deps, ctx());
     expect(vote.action).toBe("memo");
     expect(vote.plan.memo).toContain("No swap attached: the route is too big for the transaction members send to execute the vote.");
     expect(deps.simulateVault).not.toHaveBeenCalled();
@@ -184,59 +184,46 @@ describe("planMainnetVote (recorded Jupiter answers, 2026-12-04)", () => {
   it("a rule's own action still obeys every cap: 90% of the position, and memo-only over 3% price impact", async () => {
     const action = { kind: "swap" as const, from: "SOL", to: USDC, amount: { percent: 100 } };
     const own: BrokenRuleInput = { ruleId: "r", ruleText: "if SOL drops 10% swap all SOL into USDC", now: "-12%", shareCap: null, onBreak: action };
-    const capped = await planMainnetVote(setup().deps, ctx({ rule: own }));
+    const capped = await plan(setup().deps, ctx({ rule: own }));
     expect(capped.swap).toMatchObject({ sell: "0.0135 SOL", capped: true });
-    const impact = await planMainnetVote(setup({ quotes: "high_impact" }).deps, ctx({ rule: own }));
+    const impact = await plan(setup({ quotes: "high_impact" }).deps, ctx({ rule: own }));
     expect(impact.action).toBe("memo");
     expect(impact.plan.memo).toContain("over the 3% limit");
   });
 
   it("a rule's own action still swaps only inside the vault: a route needing another signer is refused", async () => {
     const own: BrokenRuleInput = { ruleId: "r", ruleText: "swap half", now: "-12%", shareCap: null, onBreak: { kind: "swap", from: "SOL", to: USDC, amount: { percent: 50 } } };
-    const vote = await planMainnetVote(setup().deps, ctx({ rule: own, vault: "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn" }));
+    const vote = await plan(setup().deps, ctx({ rule: own, vault: "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn" }));
     expect(vote.action).toBe("memo");
     expect(vote.plan.memo).toContain("the route needs a signer other than the vault.");
   });
 
   it("a route that needs a signer other than the vault is refused", async () => {
     const { deps } = setup();
-    const vote = await planMainnetVote(deps, ctx({ vault: "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn" }));
+    const vote = await plan(deps, ctx({ vault: "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn" }));
     expect(vote.action).toBe("memo");
     expect(vote.plan.memo).toContain("the route needs a signer other than the vault.");
   });
 
   it("the recorded route fits one transaction even with the longest memo", async () => {
     const { deps } = setup();
-    const vote = await planMainnetVote(deps, ctx({ rule: { ...RULE, ruleText: "Keep at least 30% in stablecoins ".repeat(12) } }));
-    expect(vote.plan.buffered).toBeFalsy();
-    expect(fitsOneTransaction({ ...vote.plan, transactionIndex: 2 })).toBe(true);
+    const vote = await plan(deps, ctx({ rule: { ...RULE, ruleText: "Keep at least 30% in stablecoins ".repeat(12) } }));
+    expect(MEMBER_ROUTE_FIT.fits({ ...vote.plan, transactionIndex: 2 })).toBe(true);
   });
 
-  it("too big for one transaction on every route: the best route goes through a transaction buffer (synthetic: 14 extra accounts on the recorded swap)", async () => {
+  it("too big for a member's create on every route: memo-only, never a transaction buffer (synthetic: 14 extra accounts on the recorded swap)", async () => {
     const { deps, quoteCalls } = setup();
-    const real = deps.jupiter;
-    const extra = Array.from({ length: 14 }, () => ({ pubkey: Keypair.generate().publicKey.toBase58(), isSigner: false, isWritable: false }));
-    deps.jupiter = {
-      quote: (request) => real.quote(request),
-      swapInstructions: async (quote, user) => {
-        const instructions = await real.swapInstructions(quote, user);
-        return { ...instructions, swap: { ...instructions.swap, accounts: [...instructions.swap.accounts, ...extra] } };
-      },
-    };
-    const vote = await planMainnetVote(deps, ctx());
-    expect(vote.action).toBe("swap");
-    expect(vote.plan.buffered).toBe(true);
-    // Too big to simulate as one transaction: checked against the execute transaction's limits instead.
+    oversized(deps, 14, () => true);
+    const vote = await plan(deps, ctx());
+    expect(vote.action).toBe("memo");
+    expect(vote.plan.memo).toContain("too big to create in one transaction with room for the wallet's own checks");
     expect(deps.simulateVault).not.toHaveBeenCalled();
-    expect(fitsExecution({ ...vote.plan, transactionIndex: 2 })).toBe(true);
-    expect(vote.swap?.sizing).toBe("buffer");
     expect(quoteCalls()).toHaveLength(ROUTE_LADDER.length);
-    expect(fitsOneTransaction({ ...vote.plan, transactionIndex: 2 })).toBe(false);
   });
 
   it("a rule with no swap (a price drop with no action): memo-only, no quote", async () => {
     const { deps, quoteCalls } = setup();
-    const vote = await planMainnetVote(deps, ctx({ rule: { ruleId: "r", ruleText: "Tell us if SOL drops 10% in a day", now: "-12%", shareCap: null } }));
+    const vote = await plan(deps, ctx({ rule: { ruleId: "r", ruleText: "Tell us if SOL drops 10% in a day", now: "-12%", shareCap: null } }));
     expect(vote.plan.memo).toBe("Thresh draft: Tell us if SOL drops 10% in a day broke: -12%. Suggested: the members review this break and decide the fix; this vote moves nothing.");
     expect(quoteCalls()).toHaveLength(0);
   });

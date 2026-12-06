@@ -556,7 +556,7 @@ export function createOnboardingSession(
         status: outcome.status === "already_open" ? "already_suggested" : "suggested",
         network: suggestion.network,
         suggests: suggestionSwapLine(suggestion),
-        note: "Nothing is on chain: Thresh can't create this vote on this Squads itself, so it suggests it. A member with Propose permission creates it from the suggestion card on the treasury's Rules tab with their own wallet (they pay a small deposit and the fee). Say \"Thresh suggests\", never that Thresh drafted a vote. Do not write links or addresses.",
+        note: "Nothing is on chain: Thresh never creates a vote itself, it suggests it. A member with Propose permission creates it from the suggestion card on the treasury's Rules tab with their own wallet (they pay a small deposit and the fee). Say \"Thresh suggests\", never that Thresh drafted a vote. Do not write links or addresses.",
       };
     }
     votes.push(outcome);

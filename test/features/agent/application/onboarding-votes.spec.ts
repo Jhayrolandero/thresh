@@ -31,7 +31,7 @@ function session(votes: Partial<VoteChatDeps> = {}, latest = "draft a vote for t
   const deps: OnboardingDeps = {
     rpc: {} as OnboardingDeps["rpc"],
     getHoldings: vi.fn(),
-    votes: { listRules: vi.fn(async () => [RULE]), draft: vi.fn(async () => ({ status: "drafted" as const, draft: DRAFT })), ...votes },
+    votes: { listRules: vi.fn(async () => [RULE]), draft: vi.fn(async () => ({ status: "already_open" as const, draft: DRAFT })), ...votes },
   };
   return { deps, s: createOnboardingSession({ latest, earlier: [VAULT] }, deps) };
 }
@@ -58,8 +58,8 @@ describe("chat vote tools", () => {
     expect(await s.draftVote("made-up")).toHaveProperty("refused");
     const result = await s.draftVote("r-1");
     expect(deps.votes?.draft).toHaveBeenCalledWith(RULE.treasury, "r-1");
-    expect(result).toMatchObject({ status: "drafted", proposal: { number: 3, status: "Active", votes: "0 of 2" } });
-    expect(s.votes()).toEqual([{ status: "drafted", draft: DRAFT }]);
+    expect(result).toMatchObject({ status: "already_open", proposal: { number: 3, status: "Active", votes: "0 of 2" } });
+    expect(s.votes()).toEqual([{ status: "already_open", draft: DRAFT }]);
   });
 
   it("drafts at most one vote per message", async () => {
@@ -164,10 +164,10 @@ describe("a follow-up asking for a vote", () => {
     // The rule and vote tools have work rows (name, argument, result, time) but decide no kind: the answer is still plain.
     expect(run.steps.map((s) => [s.tool, s.status, s.target, s.detail])).toEqual([
       ["list_rules", "done", expect.stringContaining("…"), "1 rule · 1 broken"],
-      ["draft_vote", "done", "Keep SOL under 40%", "vote #3"],
+      ["draft_vote", "done", "Keep SOL under 40%", "vote #3 · already open"],
     ]);
     expect(run.steps.every((s) => typeof s.ms === "number" && s.by === "agent")).toBe(true);
-    expect(run.votes).toEqual([{ status: "drafted", draft: DRAFT }]);
+    expect(run.votes).toEqual([{ status: "already_open", draft: DRAFT }]);
     expect(deps.votes?.draft).toHaveBeenCalledWith(RULE.treasury, "r-1");
     // Step 1 offers list_rules next to the checks; step 2 only draft_vote; the answer has no tools.
     expect(model.doStreamCalls[0].tools?.map((t) => t.name)).toContain("list_rules");

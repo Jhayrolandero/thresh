@@ -68,8 +68,8 @@ export async function RulesRoute({
 }
 
 /**
- * Squads votes: available on a Squads (devnet or mainnet) where Thresh can propose and nothing more, or (mainnet) as
- * a suggestion a member creates where Thresh can't create it itself; the open ones show under their broken rule.
+ * Squads votes: available on a mainnet Squads, as a suggestion a member creates with their own wallet (Thresh creates
+ * nothing on chain); the open ones show under their broken rule.
  */
 async function draftingFor(rules: NonNullable<Awaited<ReturnType<typeof getServerTreasuryRules>>>): Promise<DraftingView> {
   const availability = await getDraftAvailability(rules.treasury);

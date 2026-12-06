@@ -53,7 +53,7 @@ export type VoteView = {
   proposalPda: string;
   /** The rule this vote was drafted for; null for a draft with no rule. */
   ruleId: string | null;
-  /** Offer "Draft a new vote": this is the rule's latest proposal and it was cancelled or rejected. */
+  /** Offer "Make a fresh one": this is the rule's latest proposal on mainnet and it was cancelled or rejected. */
   redraft: boolean;
   threshold: number | null;
   /** Members with Vote permission (one bar each on the card); null when the Squad wasn't read. */
@@ -96,7 +96,7 @@ async function isRedraftable(deps: VoteDeps, { draft, treasury }: DraftWithTreas
   const status = proposal?.status ?? null;
   if (!draft.ruleId || (status !== "Cancelled" && status !== "Rejected")) return false;
   const latest = await deps.drafts.latestSubmittedForRule(treasury.id, draft.ruleId).catch(() => null);
-  return offersRedraft({ status, ruleId: draft.ruleId, isLatestForRule: latest !== null && latest.id === draft.id });
+  return offersRedraft({ status, ruleId: draft.ruleId, network: treasury.network, isLatestForRule: latest !== null && latest.id === draft.id });
 }
 
 const READ_FAILED_LINE = (network: SolanaNetwork) => `Couldn't read the vote on Solana ${network} just now. Try again in a moment.`;

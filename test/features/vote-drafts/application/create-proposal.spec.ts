@@ -237,7 +237,7 @@ describe("submitCreate: only the transaction built for this member, at the index
     const pending = (store as ReturnType<typeof memoryDraftStore>).rows.find((r) => r.status === "pending");
     if (!pending || pending.transactionIndex === null || pending.proposalPda === null) throw new Error("no pending row");
     const draft = { ...pending, transactionIndex: pending.transactionIndex, proposalPda: pending.proposalPda };
-    return { reader, outcome: settlePending({ reader, store: store as ReturnType<typeof memoryDraftStore>, now: () => now }, null, draft) };
+    return { reader, outcome: settlePending({ reader, store: store as ReturnType<typeof memoryDraftStore>, now: () => now }, draft) };
   }
 
   it("a definite preflight failure (the node answered with an error) leaves the rule's suggestion as it was", async () => {
@@ -335,8 +335,8 @@ describe("submitCreate: only the transaction built for this member, at the index
 
     // The late settle for A (it read A's row before B was claimed): failed, and also "ok", both write nothing.
     const lateReader = (status: "ok" | "failed") => ({ signatureStatus: vi.fn(async () => status) }) as unknown as SquadsReader;
-    expect(await settlePending({ reader: lateReader("failed"), store, now: () => NOW + 20_000 }, null, pendingA)).toBe("superseded");
-    expect(await settlePending({ reader: lateReader("ok"), store, now: () => NOW + 20_000 }, null, pendingA)).toBe("superseded");
+    expect(await settlePending({ reader: lateReader("failed"), store, now: () => NOW + 20_000 }, pendingA)).toBe("superseded");
+    expect(await settlePending({ reader: lateReader("ok"), store, now: () => NOW + 20_000 }, pendingA)).toBe("superseded");
     expect(store.rows[0]).toMatchObject({ status: "pending", signature: signatureOf(signedB), createdBy: wallet });
 
     expect(await settle(store, NOW + 30_000, "ok").outcome).toBe("landed");

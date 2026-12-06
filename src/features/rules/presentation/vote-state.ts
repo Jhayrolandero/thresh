@@ -8,7 +8,7 @@ import type { VoteSuggestion } from "@/features/vote-drafts/domain/vote-suggesti
 export type DraftingView = { available: true; drafts: Record<string, VoteDraft>; suggestions: Record<string, VoteSuggestion> } | { available: false; reason: string };
 
 /** What a rule row shows under it: an open vote, or Thresh's suggestion (nothing on chain yet). */
-export type ShownVote = { draft: VoteDraft; note?: string } | { suggestion: VoteSuggestion; note?: string };
+export type ShownVote = { draft: VoteDraft; note?: string } | { suggestion: VoteSuggestion; note?: string; openCreate?: boolean };
 /** A vote this row just drafted (or suggested), tied to the server data it was drafted against. */
 export type LocalVote = ShownVote & { basis: DraftingView };
 
@@ -20,7 +20,7 @@ export type LocalVote = ShownVote & { basis: DraftingView };
  * suggestion (a member created it). Pure.
  */
 export function shownVote(local: LocalVote | null, drafting: DraftingView, ruleId: string): ShownVote | null {
-  if (local && local.basis === drafting) return "draft" in local ? { draft: local.draft, note: local.note } : { suggestion: local.suggestion, note: local.note };
+  if (local && local.basis === drafting) return "draft" in local ? { draft: local.draft, note: local.note } : { suggestion: local.suggestion, note: local.note, openCreate: local.openCreate };
   if (!drafting.available) return null;
   const open = drafting.drafts[ruleId];
   if (open) return { draft: open };

@@ -5,7 +5,7 @@ import { groupInstructions } from "@/features/agent/application/onboarding-promp
 import { CHAT_COMPILE_RULE_DESCRIPTION, COMPILE_RULE_DESCRIPTION } from "@/features/rules/application/compile-rule";
 import type { OnboardingDeps } from "@/features/agent/application/onboarding-session";
 import { createSolanaRpc } from "@/features/treasury/data/solana/solana-rpc";
-import { noKeyReason } from "@/features/vote-drafts/domain/proposer-permission";
+import { MAINNET_ONLY_LINE } from "@/features/vote-drafts/domain/vote-suggestion";
 import type { ChatRule } from "@/features/vote-drafts/domain/vote-draft";
 
 import { fakeRpc } from "../../treasury/data/solana/fake-rpc";
@@ -284,8 +284,8 @@ describe("a group chat that may propose changes", () => {
     expect(system).not.toContain(text);
   });
 
-  describe("no proposer key for the treasury's network on this server", () => {
-    const NO_KEY = noKeyReason("mainnet");
+  describe("drafting refused (not mainnet) for the treasury's network", () => {
+    const NO_KEY = MAINNET_ONLY_LINE;
     const keyless = (deps: OnboardingDeps): OnboardingDeps => ({ ...deps, voteRefusal: () => NO_KEY });
 
     it("a vote for a broken rule is refused at the tool: nothing is proposed and the model gets the sentence", async () => {

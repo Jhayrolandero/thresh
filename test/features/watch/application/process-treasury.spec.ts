@@ -7,8 +7,17 @@ import { memoryWatchStateStore } from "@/features/watch/data/watch-state-reposit
 import { createExplainer } from "@/features/watch/application/explain-alert";
 import { createTreasuryProcessor, type ProcessDeps, type TreasuryWorld } from "@/features/watch/application/process-treasury";
 import type { RuleFacts } from "@/features/watch/domain/alert";
-import { noKeyReason } from "@/features/vote-drafts/domain/proposer-permission";
+import { MAINNET_ONLY_LINE } from "@/features/vote-drafts/domain/vote-suggestion";
 import type { UrlButton } from "@/features/telegram/domain/vote-buttons";
+import { NATIVE_SOL_ADDRESS } from "@/features/treasury/domain/coin-mints";
+import { suggestVote, type DraftDeps } from "@/features/vote-drafts/application/draft-vote";
+import { createJupiterClient } from "@/features/vote-drafts/data/jupiter-client";
+import { memoryDraftStore } from "@/features/vote-drafts/data/squad-draft-repository";
+import type { SquadsReader } from "@/features/vote-drafts/data/squads-chain";
+import { USDC, type HoldingsView } from "@/features/vote-drafts/domain/swap-plan";
+import { voteResultOf } from "@/features/watch/application/vote-result";
+
+import { CHECK_MULTISIG, CHECK_VAULT, fakeJupiter, recordedAlt } from "../../vote-drafts/jupiter-fixtures";
 
 const NOW = Date.parse("2026-12-04T10:00:00Z");
 const treasury: WatchedTreasury = { id: "t1", address: "VAULT", network: "devnet", kind: "squads_vault", multisigAddress: "MS", label: null, createdAt: new Date(0) };
@@ -40,7 +49,7 @@ function harness(current: { world: TreasuryWorld; chat?: number | null } = { wor
     state,
     alerts,
     news: vi.fn(async () => [{ title: "Solana upgrade ships early", sourceName: "CoinDesk" }]),
-    vote: vi.fn(async () => ({ status: "drafted" as const, squadDraftId: "draft-1" })),
+    vote: vi.fn(async () => ({ status: "already_open" as const, squadDraftId: "draft-1" })),
     explain: createExplainer(null),
     // Decides and writes in one step, as the repository's single UPDATE does.
     switchOffFired: vi.fn(async (_treasury: WatchedTreasury, ids: readonly string[]) => {
@@ -135,12 +144,12 @@ describe("processing a treasury", () => {
     expect(closeSuggestions).toHaveBeenCalledWith(expect.objectContaining({ id: "t1" }), ["r-ok", "r-close"]);
   });
 
-  it("alerts when a rule breaks, once, drafts a vote and links it", async () => {
+  it("alerts when a rule breaks, once, finds the rule's open vote and links it", async () => {
     h.current.world = world({ rules: [rule("broken")] });
     const first = await h.run();
     expect(first.alerts).toBe(1);
     expect(h.deps.vote).toHaveBeenCalledTimes(1);
-    expect(h.alerts.rows[0]).toMatchObject({ kind: "rule_broken", squadDraftId: "draft-1", facts: { vote: { status: "drafted" } } });
+    expect(h.alerts.rows[0]).toMatchObject({ kind: "rule_broken", squadDraftId: "draft-1", facts: { vote: { status: "already_open" } } });
     expect(h.posts[0].text).toContain("Review the draft vote: https://explorer.solana.com/tx/draft-1?cluster=devnet");
 
     h.tick(300_000);
@@ -332,11 +341,11 @@ describe("processing a treasury", () => {
   });
 
   it("says why there is no vote, in the alert and in the post", async () => {
-    h.deps.vote = vi.fn(async () => ({ status: "none" as const, reason: noKeyReason("mainnet") }));
+    h.deps.vote = vi.fn(async () => ({ status: "none" as const, reason: MAINNET_ONLY_LINE }));
     h.current.world = world({ rules: [rule("broken")] });
     await h.run();
     expect(h.alerts.rows[0].squadDraftId).toBeNull();
-    expect(h.posts[0].text).toContain("No vote was drafted: mainnet: read-only. Thresh's proposer key isn't set up");
+    expect(h.posts[0].text).toContain("No vote was drafted: Thresh drafts votes on mainnet only.");
   });
 
   it("shows a rule coming back to OK but does not post it", async () => {
@@ -565,5 +574,66 @@ describe("a treasury's time running out", () => {
     await expect(createTreasuryProcessor(h.deps)(treasury, dead)).rejects.toThrow("late");
     expect(h.alerts.rows).toEqual([]);
     expect(await h.state.get("t1")).toBeNull();
+  });
+});
+
+/**
+ * The automatic draft when a rule breaks (brief, 2026-12-06): with the real suggestion path behind the tick and Thresh's
+ * own key funded and propose-only on the Squad (the case that used to create a proposal), the alert and the post carry a
+ * suggestion with a Create proposal button, and nothing is created on chain: the store holds one suggestion, no pending
+ * or submitted row.
+ */
+describe("the automatic draft on a rule breaking is a suggestion", () => {
+  const THRESH = "4Bdm9XBxe9RJqEUdskBuhvEuH9nmHd4oZedh3oKYwucg";
+  const MEMBER = "EyCaVTrqM7H93RazvTFj8CKyWMQcar2MpM4DNNkzsS1q";
+  const HOLDINGS: HoldingsView = {
+    totalValueUsd: 1.24,
+    positions: [
+      { mint: NATIVE_SOL_ADDRESS, symbol: "SOL", decimals: 9, amountRaw: BigInt(15_000_000), valueUsd: 0.99, stable: false },
+      { mint: USDC.mint, symbol: "USDC", decimals: 6, amountRaw: BigInt(250_000), valueUsd: 0.25, stable: true },
+    ],
+  };
+  const mainnet: WatchedTreasury = { ...treasury, address: CHECK_VAULT, network: "mainnet", multisigAddress: CHECK_MULTISIG };
+
+  function realTick() {
+    const store = memoryDraftStore();
+    const reader: SquadsReader = {
+      readMultisig: async () => ({ threshold: 2, transactionIndex: 4, staleTransactionIndex: 0, rentCollector: null, members: [{ key: THRESH, permissions: 1 }, { key: MEMBER, permissions: 7 }] }),
+      lamports: async () => 10_000_000_000,
+      readProposal: async () => ({ status: "Active", approvals: 0, rejections: 0 }),
+      transactionCreator: async () => MEMBER,
+      vaultMemo: async () => null,
+      tokenBalance: async () => BigInt(15_000_000),
+      lookupTables: async () => [recordedAlt()],
+      signatureStatus: async () => null,
+    };
+    const draftDeps: DraftDeps = { reader, store, jupiter: createJupiterClient({ fetch: fakeJupiter("ok").fetch }), now: () => Date.parse("2026-12-04T14:07:31Z") };
+    const h = harness({ world: world({ rules: [rule("broken")] }) });
+    h.deps.appBaseUrl = "https://thresh.example";
+    h.deps.vote = vi.fn(async (t: WatchedTreasury, ruleId: string) => {
+      const outcome = await suggestVote(draftDeps, { id: t.id, network: t.network, address: t.address, multisig: t.multisigAddress }, { ruleId, ruleText: "Keep at least 30% in stablecoins", now: "20.1%", shareCap: null, stableFloor: { sharePct: 20.1, minPct: 30 } }, HOLDINGS);
+      return voteResultOf(outcome, async () => null);
+    });
+    return { h, store, run: () => createTreasuryProcessor(h.deps)(mainnet, live) };
+  }
+
+  it("stores a suggestion, links its page with a Create proposal button, and creates nothing on chain", async () => {
+    const { h, store, run } = realTick();
+    expect((await run()).alerts).toBe(1);
+    expect(store.rows.map((r) => r.status)).toEqual(["suggested"]);
+    expect(store.rows[0]).toMatchObject({ transactionIndex: null, proposalPda: null, signature: null, createdBy: null });
+    expect(h.alerts.rows[0]).toMatchObject({ kind: "rule_broken", squadDraftId: store.rows[0].id, facts: { vote: { status: "suggested" } } });
+    expect(h.posts[0].text).toContain("Thresh suggests:");
+    expect(h.posts[0].text).not.toMatch(/Review the draft vote|Vote drafted/);
+    expect(h.posts[0].buttons).toEqual([{ text: "Create proposal", url: `https://thresh.example/t/${CHECK_VAULT}/votes/${store.rows[0].id}` }]);
+  });
+
+  it("on devnet the automatic draft is refused with the mainnet-only line, and nothing is stored", async () => {
+    const { h, store } = realTick();
+    const devnet: WatchedTreasury = { ...mainnet, network: "devnet" };
+    await createTreasuryProcessor(h.deps)(devnet, live);
+    expect(store.rows).toHaveLength(0);
+    expect(h.alerts.rows[0].squadDraftId).toBeNull();
+    expect(h.posts[0].text).toContain(MAINNET_ONLY_LINE);
   });
 });

@@ -1,11 +1,8 @@
-import { createHash } from "node:crypto";
-
 import * as multisig from "@sqds/multisig";
 import {
   AddressLookupTableAccount,
   ComputeBudgetProgram,
   Connection,
-  Keypair,
   PublicKey,
   SendTransactionError,
   SystemProgram,
@@ -15,7 +12,6 @@ import {
 } from "@solana/web3.js";
 
 import { NATIVE_SOL_ADDRESS } from "@/features/treasury/domain/coin-mints";
-import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import { SQUADS_V4_PROGRAM_ID, decodeSquadsMultisigState, type DecodedMultisigState } from "@/features/treasury/data/solana/squads";
 
 import { DraftTransactionError } from "./draft-errors";
@@ -43,8 +39,6 @@ export type DraftPlan = {
   /** Written into the vault transaction as a Memo instruction (after the action). */
   memo: string;
   action: VaultAction;
-  /** The message is too big for one create transaction: it goes through a Squads transaction buffer first. */
-  buffered?: boolean;
 };
 
 /** What drafting reads from chain. */
@@ -67,16 +61,6 @@ export type SquadsReader = {
   signatureStatus(signature: string): Promise<"ok" | "failed" | null>;
 };
 
-/** Sends a draft as the proposer. */
-export type DraftSender = {
-  /** The proposer's public key (base58). */
-  proposer: string;
-  /** Sends (preflight on) and returns at once; throws DraftTransactionError("failed") when refused at send. A buffered plan sends and confirms its buffer transactions first. */
-  send(plan: DraftPlan): Promise<{ signature: string }>;
-  /** Waits for confirmation; throws DraftTransactionError with outcome "failed" or "unknown". */
-  confirm(signature: string): Promise<void>;
-};
-
 export type Simulation = { ok: boolean; error: string | null; logs: string[]; unitsConsumed: number | null };
 
 export const vaultAddress = (multisigAddress: string, index = 0) =>
@@ -84,14 +68,6 @@ export const vaultAddress = (multisigAddress: string, index = 0) =>
 
 export const proposalAddress = (multisigAddress: string, transactionIndex: number) =>
   multisig.getProposalPda({ multisigPda: new PublicKey(multisigAddress), transactionIndex: BigInt(transactionIndex) })[0].toBase58();
-
-/** Squads v4 TransactionBuffer PDA: seeds "multisig", multisig, "transaction_buffer", creator, buffer index (state/transaction_buffer.rs, instructions/transaction_buffer_create.rs). */
-export function transactionBufferAddress(multisigAddress: string, creator: string, bufferIndex: number): string {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from("multisig"), new PublicKey(multisigAddress).toBuffer(), Buffer.from("transaction_buffer"), new PublicKey(creator).toBuffer(), Buffer.from([bufferIndex])],
-    multisig.PROGRAM_ID,
-  )[0].toBase58();
-}
 
 export function createSquadsReader(connection: Connection): SquadsReader {
   async function vaultTransaction(multisigAddress: string, transactionIndex: number) {
@@ -214,15 +190,6 @@ const compile = (payer: PublicKey, blockhash: string, instructions: TransactionI
 const compileWith = (payer: PublicKey, blockhash: string, instructions: TransactionInstruction[], tables: AddressLookupTableAccount[]) =>
   new VersionedTransaction(new TransactionMessage({ payerKey: payer, recentBlockhash: blockhash, instructions }).compileToV0Message(tables));
 
-/**
- * The vault transaction (its action plus a Memo with the reason) and its
- * proposal, created together in one transaction the proposer signs and pays
- * for (fees and rent). draft: false, so members can vote at once. Pure: no network.
- */
-export function buildDraftTransaction(plan: DraftPlan, proposer: PublicKey, blockhash: string): VersionedTransaction {
-  return compile(proposer, blockhash, createInstructions(plan, proposer, blockhash));
-}
-
 /** vault_transaction_create then proposal_create, both created and paid (rent) by `creator`. */
 function createInstructions(plan: DraftPlan, creator: PublicKey, blockhash: string): TransactionInstruction[] {
   return [
@@ -262,7 +229,7 @@ export function buildMemberCreateTransaction(plan: DraftPlan, member: PublicKey,
 /** Bytes of a member's create transaction for this plan (signature slot included); Infinity when it can't be serialized. */
 export function memberCreateSize(plan: DraftPlan): number {
   try {
-    return buildMemberCreateTransaction({ ...plan, buffered: false }, SIZE_PROBE_KEY, SIZE_PROBE_BLOCKHASH).serialize().length;
+    return buildMemberCreateTransaction(plan, SIZE_PROBE_KEY, SIZE_PROBE_BLOCKHASH).serialize().length;
   } catch {
     return Number.POSITIVE_INFINITY;
   }
@@ -273,17 +240,6 @@ export const fitsMemberCreate = (plan: DraftPlan, headroomBytes: number) => memb
 
 const SIZE_PROBE_KEY = new PublicKey("W6G1dJmVNb7VhS3i9LdsQXzAtoviowTsGDZhzMnS4h3");
 const SIZE_PROBE_BLOCKHASH = "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N";
-
-/** Bytes of the one-transaction create for this plan (signature slot included); Infinity when it can't even be serialized. */
-export function draftTransactionSize(plan: DraftPlan): number {
-  try {
-    return buildDraftTransaction({ ...plan, buffered: false }, SIZE_PROBE_KEY, SIZE_PROBE_BLOCKHASH).serialize().length;
-  } catch {
-    return Number.POSITIVE_INFINITY;
-  }
-}
-
-export const fitsOneTransaction = (plan: DraftPlan) => draftTransactionSize(plan) <= MAX_TRANSACTION_BYTES;
 
 /**
  * Compute units asked for when a member executes a vote: a swap inside the
@@ -377,55 +333,6 @@ export function fitsExecution(plan: DraftPlan): boolean {
   return shape.bytes <= MAX_TRANSACTION_BYTES && shape.accounts <= MAX_TRANSACTION_ACCOUNTS;
 }
 
-/** Bytes of the vault message carried per buffer transaction: each one then stays well under 1232 bytes. */
-export const BUFFER_CHUNK_BYTES = 800;
-
-/**
- * A message too big for one transaction, through a Squads transaction buffer:
- * transaction_buffer_create with the first chunk, transaction_buffer_extend
- * for the rest, then vault_transaction_create_from_buffer (which closes the
- * buffer back to the proposer) with the proposal. In that order, each signed
- * by the proposer alone. Pure: no network.
- */
-export function buildBufferedDraft(plan: DraftPlan, proposer: PublicKey, blockhash: string, bufferIndex: number): VersionedTransaction[] {
-  const multisigPda = new PublicKey(plan.multisig);
-  const [vault] = multisig.getVaultPda({ multisigPda, index: plan.vaultIndex });
-  const message = multisig.utils.transactionMessageToMultisigTransactionMessageBytes({ message: vaultMessage(plan, blockhash), addressLookupTableAccounts: planTables(plan), vaultPda: vault });
-  const buffer = new PublicKey(transactionBufferAddress(plan.multisig, proposer.toBase58(), bufferIndex));
-  const chunks: Uint8Array[] = [];
-  for (let at = 0; at < message.length; at += BUFFER_CHUNK_BYTES) chunks.push(message.subarray(at, at + BUFFER_CHUNK_BYTES));
-
-  const { generated } = multisig;
-  const create = generated.createTransactionBufferCreateInstruction(
-    { multisig: multisigPda, transactionBuffer: buffer, creator: proposer, rentPayer: proposer },
-    {
-      args: {
-        bufferIndex,
-        vaultIndex: plan.vaultIndex,
-        finalBufferHash: [...createHash("sha256").update(message).digest()],
-        finalBufferSize: message.length,
-        buffer: chunks[0],
-      },
-    },
-  );
-  const extends_ = chunks.slice(1).map((chunk) => generated.createTransactionBufferExtendInstruction({ multisig: multisigPda, transactionBuffer: buffer, creator: proposer }, { args: { buffer: chunk } }));
-  const [transaction] = multisig.getTransactionPda({ multisigPda, index: BigInt(plan.transactionIndex) });
-  const fromBuffer = generated.createVaultTransactionCreateFromBufferInstruction(
-    {
-      vaultTransactionCreateItemMultisig: multisigPda,
-      vaultTransactionCreateItemTransaction: transaction,
-      vaultTransactionCreateItemCreator: proposer,
-      vaultTransactionCreateItemRentPayer: proposer,
-      vaultTransactionCreateItemSystemProgram: SystemProgram.programId,
-      transactionBuffer: buffer,
-      creator: proposer,
-    },
-    // The program takes the message from the buffer and requires this placeholder (vault_transaction_create_from_buffer.rs).
-    { args: { vaultIndex: plan.vaultIndex, ephemeralSigners: 0, transactionMessage: new Uint8Array([0, 0, 0, 0, 0, 0]), memo: null } },
-  );
-  return [compile(proposer, blockhash, [create]), ...extends_.map((ix) => compile(proposer, blockhash, [ix])), compile(proposer, blockhash, [fromBuffer, proposalCreate(plan, proposer)])];
-}
-
 export type ConfirmOptions = { attempts?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void> };
 
 /**
@@ -446,67 +353,6 @@ export async function confirmSignature(connection: Connection, signature: string
   throw new DraftTransactionError("sent, but not confirmed yet. It is tracked: check the Rules tab again in a minute.", signature, "unknown");
 }
 
-/** Buffer indexes Thresh tries: a buffer left by a failed earlier draft keeps its index taken until it is closed. */
-const BUFFER_INDEXES = 8;
-
-export type SenderOptions = ConfirmOptions & { network?: SolanaNetwork };
-
-export function createDraftSender(connection: Connection, proposer: Keypair, options: SenderOptions = {}): DraftSender {
-  const { network = "devnet", ...confirm } = options;
-  const unreachable = () => new DraftTransactionError(`couldn't reach ${network} to send the draft`, null, "failed");
-
-  async function blockhash(): Promise<string> {
-    try {
-      return (await connection.getLatestBlockhash("confirmed")).blockhash;
-    } catch {
-      // Nothing was sent: a definite failure (the message carries no RPC details).
-      throw unreachable();
-    }
-  }
-
-  async function sendOne(tx: VersionedTransaction): Promise<string> {
-    tx.sign([proposer]);
-    try {
-      // Preflight on: a refused draft (e.g. a permission error) fails here and costs nothing.
-      return await connection.sendTransaction(tx, { preflightCommitment: "confirmed" });
-    } catch (error) {
-      throw new DraftTransactionError(`send failed: ${programLogs(error)}`, null, "failed");
-    }
-  }
-
-  async function freeBufferIndex(multisigAddress: string): Promise<number> {
-    const addresses = Array.from({ length: BUFFER_INDEXES }, (_, i) => new PublicKey(transactionBufferAddress(multisigAddress, proposer.publicKey.toBase58(), i)));
-    const infos = await connection.getMultipleAccountsInfo(addresses).catch(() => {
-      throw unreachable();
-    });
-    const free = infos.findIndex((info) => info === null);
-    if (free < 0) throw new DraftTransactionError("every transaction buffer Thresh may use is taken by an earlier draft", null, "failed");
-    return free;
-  }
-
-  return {
-    proposer: proposer.publicKey.toBase58(),
-    async send(plan) {
-      const hash = await blockhash();
-      if (!plan.buffered) return { signature: await sendOne(buildDraftTransaction(plan, proposer.publicKey, hash)) };
-      const txs = buildBufferedDraft(plan, proposer.publicKey, hash, await freeBufferIndex(plan.multisig));
-      for (const tx of txs.slice(0, -1)) {
-        const signature = await sendOne(tx);
-        try {
-          await confirmSignature(connection, signature, confirm);
-        } catch (error) {
-          // The vault transaction was not created: nothing to settle, the rule is free again.
-          throw new DraftTransactionError(`buffer step failed: ${error instanceof Error ? error.message : "unknown"}`, null, "failed");
-        }
-      }
-      return { signature: await sendOne(txs[txs.length - 1]) };
-    },
-    async confirm(signature) {
-      await confirmSignature(connection, signature, confirm);
-    },
-  };
-}
-
 /** Placeholder blockhash for simulations: the node replaces it (replaceRecentBlockhash). */
 export const SIMULATION_BLOCKHASH = SIZE_PROBE_BLOCKHASH;
 
@@ -520,7 +366,7 @@ export async function simulate(connection: Pick<Connection, "simulateTransaction
 /**
  * The vault's own instructions as members would execute them, simulated now:
  * proves the swap can execute (a route whose quote can't be met at once never
- * will be). The fee is paid by feePayer (Thresh's funded key, standing in for
+ * will be). The fee is paid by feePayer (a funded member of the Squad, standing in for
  * the member who executes; at execution a member pays it, never the vault),
  * and the vault stays the signer of its instructions, so a vault holding no
  * SOL can still swap a token. Throws when the message can't be built into one
@@ -541,19 +387,6 @@ export function simulateVaultMessage(connection: Pick<Connection, "simulateTrans
   }
   if (bytes > MAX_TRANSACTION_BYTES) return Promise.reject(new RangeError("the vault message is too big to simulate as one transaction"));
   return simulate(connection, tx);
-}
-
-/**
- * Simulates a draft without sending anything: the create transaction (for a
- * buffered plan, its first buffer transaction) as the proposer would send it,
- * and the vault's own message with the proposer paying the fee
- * (simulateVaultMessage). A buffered plan's message is too big to simulate as
- * one transaction: vault is null, and its execute shape was checked instead.
- */
-export async function simulateDraft(connection: Connection, proposer: PublicKey, plan: DraftPlan): Promise<{ create: Simulation; vault: Simulation | null }> {
-  const createTx = plan.buffered ? buildBufferedDraft(plan, proposer, SIMULATION_BLOCKHASH, 0)[0] : buildDraftTransaction(plan, proposer, SIMULATION_BLOCKHASH);
-  const [create, vault] = await Promise.all([simulate(connection, createTx), plan.buffered ? null : simulateVaultMessage(connection, plan, proposer)]);
-  return { create, vault };
 }
 
 /** What measuring a member's create needs from a connection. */
@@ -612,8 +445,5 @@ export function sendFailure(error: unknown, signature: string | null): DraftTran
     ? new DraftTransactionError(`Solana refused the proposal: ${programLogs(error)}. Review again.`, null, "failed")
     : new DraftTransactionError("sent, but Solana's answer was lost", signature, "unknown");
 }
-
-/** The proposer's keypair from its secret bytes (see draft-env.ts: never log either). */
-export const proposerKeypair = (secret: Uint8Array) => Keypair.fromSecretKey(secret);
 
 export { DraftTransactionError };

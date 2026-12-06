@@ -7,8 +7,6 @@ import { createServerSolanaRpc } from "@/features/treasury/data/solana/server-rp
 import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import { shortenAddress } from "@/features/treasury/domain/solana-address";
 import type { KeyInfo } from "@/features/treasury/domain/key-info";
-import { MIN_MAINNET_PROPOSER_LAMPORTS } from "@/features/vote-drafts/application/draft-vote";
-import { formatSol } from "@/features/vote-drafts/domain/draft-size";
 import { readProposerAddress } from "@/features/vote-drafts/data/draft-env";
 import { watchIntervalMs, watchIntervalPhrase } from "@/features/watch/domain/watch-interval";
 
@@ -104,11 +102,7 @@ export type ProposerView = {
   /** Null: not set, or the balance could not be read. */
   sol: string | null;
   balanceUnreadable: boolean;
-  low: boolean;
-  /** Set when low: why Thresh can't draft here. */
-  warning: string | null;
 };
-const lowWarning = `Thresh can't draft mainnet votes under ${formatSol(MIN_MAINNET_PROPOSER_LAMPORTS)}.`;
 /** The artboard's order: devnet (what the demo runs on), then mainnet. */
 const PROPOSER_NETWORKS: readonly SolanaNetwork[] = ["devnet", "mainnet"];
 
@@ -116,13 +110,12 @@ export async function loadProposers(): Promise<ProposerView[]> {
   return Promise.all(
     PROPOSER_NETWORKS.map(async (network): Promise<ProposerView> => {
       const address = readProposerAddress(network);
-      if (!address) return { network, address: null, sol: null, balanceUnreadable: false, low: false, warning: null };
+      if (!address) return { network, address: null, sol: null, balanceUnreadable: false };
       try {
         const lamports = await createServerSolanaRpc(network).getBalance(address);
-        const low = network === "mainnet" && lamports < MIN_MAINNET_PROPOSER_LAMPORTS;
-        return { network, address: shortenAddress(address), sol: solAmount(lamports), balanceUnreadable: false, low, warning: low ? lowWarning : null };
+        return { network, address: shortenAddress(address), sol: solAmount(lamports), balanceUnreadable: false };
       } catch {
-        return { network, address: shortenAddress(address), sol: null, balanceUnreadable: true, low: false, warning: null };
+        return { network, address: shortenAddress(address), sol: null, balanceUnreadable: true };
       }
     }),
   );

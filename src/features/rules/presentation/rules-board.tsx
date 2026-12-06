@@ -196,7 +196,7 @@ function RuleRowView({
       if (!result.ok) return setError(result.error);
       const outcome = result.data;
       if (outcome.status === "refused") return setError(outcome.reason);
-      if (isSuggestion(outcome)) setLocal({ suggestion: outcome.suggestion, note: outcome.status === "already_open" ? "Thresh already suggests a vote for this rule." : undefined, basis: drafting });
+      if (isSuggestion(outcome)) setLocal({ suggestion: outcome.suggestion, note: outcome.status === "already_open" ? "Thresh already suggests a vote for this rule." : undefined, openCreate: true, basis: drafting });
       else setLocal({ draft: outcome.draft, note: outcome.status === "already_open" ? "A vote for this rule is already open." : undefined, basis: drafting });
       // Bring the server's data up to date: from then on it decides what the row shows.
       router.refresh();
@@ -246,7 +246,7 @@ function RuleRowView({
       ) : (
         <span />
       )}
-      {vote && ("draft" in vote ? <ProposalCard draft={vote.draft} note={vote.note} rule={ruleOf(row)} className="col-span-full mt-1" /> : <SuggestionCard suggestion={vote.suggestion} note={vote.note} rule={ruleOf(row)} className="col-span-full mt-1" />)}
+      {vote && ("draft" in vote ? <ProposalCard draft={vote.draft} note={vote.note} rule={ruleOf(row)} className="col-span-full mt-1" /> : <SuggestionCard suggestion={vote.suggestion} note={vote.note} openCreate={vote.openCreate} rule={ruleOf(row)} className="col-span-full mt-1" />)}
     </li>
   );
 }

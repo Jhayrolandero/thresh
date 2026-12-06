@@ -17,8 +17,6 @@ import { latestPaymentsOut } from "@/features/treasury/domain/payments";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 import { draftVoteForRule } from "@/features/vote-drafts/application/server-vote-drafts";
 import { SquadDraftRepository } from "@/features/vote-drafts/data/squad-draft-repository";
-import { isSuggestion } from "@/features/vote-drafts/domain/vote-draft";
-import { suggestionSwapLine } from "@/features/vote-drafts/domain/vote-suggestion";
 
 import { AlertRepository } from "../data/alert-repository";
 import { createTelegramPoster } from "../data/telegram-poster";
@@ -29,6 +27,7 @@ import { createExplainer, type Narrate } from "./explain-alert";
 import { heldCoins } from "./held-coins";
 import { createTreasuryProcessor, type ProcessDeps, type TreasuryResult, type TreasuryWorld, type VoteResult } from "./process-treasury";
 import { readRules } from "./read-rules";
+import { voteResultOf } from "./vote-result";
 import { runWatchTick, TREASURY_LEASE_MS, type TickDeps, type TickFilter, type TickSummary } from "./run-watch-tick";
 
 /** The model gets this long to write two sentences; after that the template speaks. */
@@ -77,12 +76,9 @@ async function readWorld(treasury: WatchedTreasury, rules: RuleRepository): Prom
 
 async function voteFor(treasury: WatchedTreasury, ruleId: string, drafts: SquadDraftRepository): Promise<VoteResult> {
   try {
+    // Always a suggestion (or the rule's open vote): the automatic draft creates nothing on chain either.
     const outcome = await draftVoteForRule({ address: treasury.address, network: treasury.network }, ruleId);
-    if (outcome.status === "refused") return { status: "none", reason: outcome.reason };
-    // Level 1: a suggestion (new or the rule's open one); the alert links its page.
-    if (isSuggestion(outcome)) return { status: "suggested", squadDraftId: outcome.suggestion.suggestionId, swap: suggestionSwapLine(outcome.suggestion), sell: outcome.suggestion.sell, receive: outcome.suggestion.receive };
-    const row = (await drafts.listByTreasury(treasury.id)).find((r) => r.proposalPda === outcome.draft.proposalPda);
-    return { status: outcome.status, squadDraftId: row?.id ?? null };
+    return await voteResultOf(outcome, async (proposalPda) => (await drafts.listByTreasury(treasury.id)).find((r) => r.proposalPda === proposalPda)?.id ?? null);
   } catch {
     return { status: "none", reason: noVoteReason(treasury.network) };
   }

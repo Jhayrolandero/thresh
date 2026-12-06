@@ -56,4 +56,12 @@ describe("shownVote", () => {
     const before: DraftingView = { available: true, drafts: {}, suggestions: {} };
     expect(shownVote({ suggestion, note: "n", basis: before }, before, "r-1")).toEqual({ suggestion, note: "n" });
   });
+
+  it("a suggestion the row just made (Draft a vote) opens the Create proposal modal; one the server lists does not", () => {
+    const suggestion: VoteSuggestion = { suggestionId: "s-1", ruleId: "r-1", network: "mainnet", multisig: "m", vault: "v", sell: "0.01 SOL", receive: "1.3 USDC", quotedAt: 0, memo: "memo", path: "/t/v/votes/s-1", ruleText: "r", now: "n" };
+    const before: DraftingView = { available: true, drafts: {}, suggestions: {} };
+    expect(shownVote({ suggestion, openCreate: true, basis: before }, before, "r-1")).toMatchObject({ suggestion, openCreate: true });
+    const refreshed: DraftingView = { available: true, drafts: {}, suggestions: { "r-1": suggestion } };
+    expect(shownVote({ suggestion, openCreate: true, basis: before }, refreshed, "r-1")).toEqual({ suggestion });
+  });
 });

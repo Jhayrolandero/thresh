@@ -167,8 +167,7 @@ export function createServerOnboardingDeps(wallet: string | null = null): Onboar
         const check = await checkEditRightsFor(wallet, treasury);
         if (!check.ok) throw new EditRefusedError(check.error);
         const outcome = await draftVoteForRule(treasury, ruleId);
-        // A refused draft, or one that was already open, made nothing new.
-        if (outcome.status === "drafted") recordAfterResponse({ action: "vote_draft", wallet, treasury });
+        // Nothing is created on chain by a draft (a suggestion, an open vote, a refusal): no drafted vote to log.
         return outcome;
       },
     },

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ExternalLinkIcon } from "lucide-react";
 
@@ -30,8 +30,10 @@ type Step = { kind: "idle" } | { kind: "review"; prepared: PreparedCreateView } 
  * browser and the server sends it only if it is that same transaction at the multisig's next index. If someone created
  * another proposal first, it says so and builds it again. Nothing is on chain until then.
  * `rule` (the Rules tab) gives the reading now, for the why line and the older-reading notice.
+ * `openCreate`: the member just asked for this suggestion ("Make a fresh one", "Draft a vote"), so the Create proposal
+ * modal opens once the card has read its state, when this wallet may create it. Closing it leaves the suggestion as it is.
  */
-export function CreatePanel({ suggestion, initial, rule, className }: { suggestion: VoteSuggestion; initial?: CreatePanelState; rule?: CardRule; className?: string }) {
+export function CreatePanel({ suggestion, initial, rule, openCreate = false, className }: { suggestion: VoteSuggestion; initial?: CreatePanelState; rule?: CardRule; openCreate?: boolean; className?: string }) {
   const { suggestionId } = suggestion;
   const router = useRouter();
   const session = useSessionVersion();
@@ -39,6 +41,25 @@ export function CreatePanel({ suggestion, initial, rule, className }: { suggesti
   const [error, setError] = useState<string | null>(null);
   const [step, setStep] = useState<Step>({ kind: "idle" });
   const [pending, start] = useTransition();
+  // The card has read its state at least once (that read resets the step, so the modal opens only after it).
+  const [read, setRead] = useState(false);
+  const opened = useRef(false);
+
+  const prepare = useCallback(
+    (lead: string | null = null) =>
+      start(async () => {
+        setError(lead);
+        const at = sessionVersion();
+        const result = await prepareCreateAction({ suggestionId });
+        if (sessionVersion() !== at) return;
+        if (!result.ok) {
+          setStep({ kind: "idle" });
+          return setError(lead ? `${lead} ${result.error}` : result.error);
+        }
+        setStep({ kind: "review", prepared: result.data });
+      }),
+    [suggestionId],
+  );
 
   // Read on mount (the card has no server state), and again after a login or logout.
   useEffect(() => {
@@ -48,6 +69,7 @@ export function CreatePanel({ suggestion, initial, rule, className }: { suggesti
       if (result.ok) setState(result.data);
       else setError(result.error);
       setStep({ kind: "idle" });
+      setRead(true);
     });
     return () => {
       live = false;
@@ -58,18 +80,12 @@ export function CreatePanel({ suggestion, initial, rule, className }: { suggesti
     void prepareWallets();
   }, []);
 
-  const prepare = (lead: string | null = null) =>
-    start(async () => {
-      setError(lead);
-      const at = sessionVersion();
-      const result = await prepareCreateAction({ suggestionId });
-      if (sessionVersion() !== at) return;
-      if (!result.ok) {
-        setStep({ kind: "idle" });
-        return setError(lead ? `${lead} ${result.error}` : result.error);
-      }
-      setStep({ kind: "review", prepared: result.data });
-    });
+  // Once, for a member who just asked for this suggestion: open the Create proposal modal if this wallet may create it.
+  useEffect(() => {
+    if (!openCreate || !read || opened.current || !state) return;
+    opened.current = true;
+    if (state.view.open && state.view.wallet !== null && state.view.create.allowed) prepare();
+  }, [openCreate, read, state, prepare]);
 
   const sign = (prepared: PreparedCreateView) =>
     start(async () => {

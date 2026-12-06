@@ -64,7 +64,7 @@ beforeEach(() => {
   mocks.setRuleEnabled.mockResolvedValue(RULE);
   mocks.deleteRule.mockResolvedValue(undefined);
   mocks.renameServerTreasury.mockResolvedValue("Pyth ops");
-  mocks.draftVoteForRule.mockResolvedValue({ status: "drafted", draft: {} });
+  mocks.draftVoteForRule.mockResolvedValue({ status: "suggested", suggestion: {} });
   mocks.issueServerLinkCode.mockResolvedValue({ code: "ABCD-0123", deepLink: "x", command: "y", expiresInMs: 600000 });
   mocks.unlinkServerTreasury.mockResolvedValue(true);
 });
@@ -125,10 +125,9 @@ describe("web actions note what they did, with the session wallet", () => {
     expect(mocks.recordAfterResponse).toHaveBeenCalledWith({ action: "rename", wallet: WALLET, treasury: onTreasury, detail: "Pyth ops" });
   });
 
-  it("Draft a vote notes only a vote that was drafted", async () => {
+  it("Draft a vote notes nothing: a suggestion, an open vote or a refusal puts nothing on chain", async () => {
+    mocks.draftVoteForRule.mockResolvedValueOnce({ status: "suggested", suggestion: {} });
     await draftVoteAction({ ...target, ruleId: RULE_ID });
-    expect(mocks.recordAfterResponse).toHaveBeenCalledWith({ action: "vote_draft", wallet: WALLET, treasury: onTreasury });
-    mocks.recordAfterResponse.mockClear();
     mocks.draftVoteForRule.mockResolvedValueOnce({ status: "already_open", draft: {} });
     await draftVoteAction({ ...target, ruleId: RULE_ID });
     mocks.draftVoteForRule.mockResolvedValueOnce({ status: "refused", reason: "not broken" });
@@ -185,7 +184,8 @@ describe("the activity log never fails or delays the action", () => {
     expect(await draftVoteAction({ ...target, ruleId: RULE_ID })).toMatchObject({ ok: true });
     expect(await unlinkTelegramAction(target)).toEqual({ ok: true, data: null });
     await Promise.all(queued.map((work) => work()));
-    expect(log).toHaveBeenCalledTimes(4);
+    // A draft is only a suggestion (nothing on chain), so it notes nothing: three actions are logged, not four.
+    expect(log).toHaveBeenCalledTimes(3);
     expect(log.mock.calls.join(" ")).not.toContain("hunter2");
   });
 

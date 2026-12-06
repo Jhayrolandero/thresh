@@ -236,13 +236,13 @@ describe("createBot (grammY with a fake Telegram API)", () => {
       expect(calls[2].payload.reply_markup).toBeUndefined();
     });
 
-    it("edits a drafted mainnet vote's message with Vote and Open in Squads as url buttons (not web_app: groups refuse those)", async () => {
+    it("edits an open mainnet vote's message with Vote and Open in Squads as url buttons (not web_app: groups refuse those)", async () => {
       answerTelegram({ 5: "creator" });
       const treasury = await database.treasuries.get(WALLET, "mainnet");
       await database.telegram.link({ treasuryId: treasury?.id ?? "", chatId: supergroup.id, chatTitle: "Studio team", now: new Date(T0) });
       const draftId = "2b7c9a51-0d2e-4f43-9b8a-5c1d2e3f4a5b";
       draftOutcome = {
-        status: "drafted",
+        status: "already_open",
         draft: {
           draftId,
           ruleId: null,
@@ -275,7 +275,7 @@ describe("createBot (grammY with a fake Telegram API)", () => {
       } as never);
       await Promise.all(work);
       const edited = calls.find((c) => c.method === "editMessageText");
-      expect(edited?.payload.text).toContain("Vote drafted (proposal 3, 0 of 2 votes)");
+      expect(edited?.payload.text).toContain("A vote for this rule is already open (proposal 3, 0 of 2 votes)");
       expect(edited?.payload.reply_markup).toEqual({
         inline_keyboard: [
           [

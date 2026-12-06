@@ -1,6 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { RuleRepository } from "@/features/rules/data/rule-repository";
@@ -39,57 +40,57 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
     return { treasury, rule };
   }
 
-  const reservation = (treasuryId: string, ruleId: string | null, transactionIndex: number) => ({
-    treasuryId,
-    ruleId,
-    multisig: MULTISIG,
-    transactionIndex,
-    proposalPda: `pda-${transactionIndex}`,
-  });
+  /** A row Thresh's old on-chain drafting would have written (or a member's create settled into): inserted directly, as the app no longer reserves one. */
+  const insertRow = async (treasuryId: string, ruleId: string | null, transactionIndex: number, status: "pending" | "submitted" | "failed", signature: string | null = null) =>
+    (await db.insert(squadDrafts).values({ treasuryId, ruleId, multisig: MULTISIG, transactionIndex, proposalPda: `pda-${transactionIndex}`, status, signature }).returning())[0];
 
   it("finds one draft by id with its treasury (the vote page), and null for an unknown id", async () => {
     const { treasury, rule } = await seed();
-    const row = await drafts.reserve(reservation(treasury.id, rule.id, 2));
-    expect(await drafts.getWithTreasury(row?.id ?? "")).toEqual({ draft: expect.objectContaining({ id: row?.id, transactionIndex: 2 }), treasury: { id: treasury.id, address: VAULT, network: "devnet", multisigAddress: MULTISIG } });
+    const row = await insertRow(treasury.id, rule.id, 2, "submitted", "sig-2");
+    expect(await drafts.getWithTreasury(row.id)).toEqual({ draft: expect.objectContaining({ id: row.id, transactionIndex: 2 }), treasury: { id: treasury.id, address: VAULT, network: "devnet", multisigAddress: MULTISIG } });
     expect(await drafts.getWithTreasury("00000000-0000-4000-8000-000000000000")).toBeNull();
   });
 
-  it("reserves a draft as pending, with no signature yet", async () => {
+  it("finds the rule's pending row", async () => {
     const { treasury, rule } = await seed();
-    const row = await drafts.reserve(reservation(treasury.id, rule.id, 2));
-    expect(row).toMatchObject({ status: "pending", signature: null, transactionIndex: 2, proposalPda: "pda-2" });
-    expect(await drafts.pendingForRule(treasury.id, rule.id)).toMatchObject({ id: row?.id });
+    const row = await insertRow(treasury.id, rule.id, 2, "pending");
+    expect(await drafts.pendingForRule(treasury.id, rule.id)).toMatchObject({ id: row.id, status: "pending", signature: null, transactionIndex: 2, proposalPda: "pda-2" });
   });
 
-  it("allows one pending draft per rule (unique partial index), even when both reserve at once", async () => {
+  it("allows one pending row per rule (unique partial index), even when both are written at once", async () => {
     const { treasury, rule } = await seed();
-    const [a, b] = await Promise.all([drafts.reserve(reservation(treasury.id, rule.id, 2)), drafts.reserve(reservation(treasury.id, rule.id, 2))]);
-    expect([a, b].filter((r) => r !== null)).toHaveLength(1);
-    expect(await drafts.reserve(reservation(treasury.id, rule.id, 3))).toBeNull();
+    const written = await Promise.allSettled([insertRow(treasury.id, rule.id, 2, "pending"), insertRow(treasury.id, rule.id, 2, "pending")]);
+    expect(written.filter((w) => w.status === "fulfilled")).toHaveLength(1);
+    await expect(insertRow(treasury.id, rule.id, 3, "pending")).rejects.toThrow();
   });
 
-  it("frees the rule once its draft is submitted or failed", async () => {
+  it("frees the rule once its pending row is submitted or failed", async () => {
     const { treasury, rule } = await seed();
-    const first = await drafts.reserve(reservation(treasury.id, rule.id, 2));
-    await drafts.markSent(first!.id, "sig-2");
-    await drafts.markSubmitted(first!.id);
-    const second = await drafts.reserve(reservation(treasury.id, rule.id, 3));
-    expect(second).not.toBeNull();
-    await drafts.markFailed(second!.id);
-    expect(await drafts.reserve(reservation(treasury.id, rule.id, 4))).not.toBeNull();
+    const first = await insertRow(treasury.id, rule.id, 2, "pending", "sig-2");
+    await db.update(squadDrafts).set({ status: "submitted" }).where(eq(squadDrafts.id, first.id));
+    const second = await insertRow(treasury.id, rule.id, 3, "pending");
+    await drafts.markFailed(second.id);
+    expect(await insertRow(treasury.id, rule.id, 4, "pending")).toBeDefined();
     expect(await drafts.latestSubmittedForRule(treasury.id, rule.id)).toMatchObject({ transactionIndex: 2, signature: "sig-2", status: "submitted" });
   });
 
-  it("drafts with no rule are never blocked", async () => {
+  it("markSubmitted turns an old pending row into the rule's latest submitted draft", async () => {
+    const { treasury, rule } = await seed();
+    const row = await insertRow(treasury.id, rule.id, 2, "pending", "sig-2");
+    await drafts.markSubmitted(row.id);
+    expect(await drafts.pendingForRule(treasury.id, rule.id)).toBeNull();
+    expect(await drafts.latestSubmittedForRule(treasury.id, rule.id)).toMatchObject({ id: row.id, status: "submitted", transactionIndex: 2 });
+  });
+
+  it("rows with no rule are never blocked", async () => {
     const { treasury } = await seed();
-    expect(await drafts.reserve(reservation(treasury.id, null, 2))).not.toBeNull();
-    expect(await drafts.reserve(reservation(treasury.id, null, 3))).not.toBeNull();
+    expect(await insertRow(treasury.id, null, 2, "pending")).toBeDefined();
+    expect(await insertRow(treasury.id, null, 3, "pending")).toBeDefined();
   });
 
   it("keeps a draft when its rule is deleted (rule_id becomes null), and drops it with its treasury", async () => {
     const { treasury, rule } = await seed();
-    const row = await drafts.reserve(reservation(treasury.id, rule.id, 2));
-    await drafts.markSubmitted(row!.id);
+    await insertRow(treasury.id, rule.id, 2, "submitted");
     await ruleRepo.remove(treasury.id, rule.id);
     expect((await drafts.listByTreasury(treasury.id))[0].ruleId).toBeNull();
     await treasuryRepo.remove(VAULT, "devnet");
@@ -183,10 +184,10 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
     expect(await drafts.getSuggestion(kept!.id)).not.toBeNull();
   });
 
-  it("a claim is refused while Thresh's own draft for the rule is pending (one in flight per rule)", async () => {
+  it("a claim is refused while another pending row for the rule is in flight (one in flight per rule)", async () => {
     const { treasury, rule } = await seed();
     const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
-    await drafts.reserve(reservation(treasury.id, rule.id, 2));
+    await insertRow(treasury.id, rule.id, 2, "pending");
     expect(await drafts.claimForCreate(row!.id, { transactionIndex: 3, proposalPda: "pda-3", createdBy: "member", signature: "sig-3" })).toBeNull();
   });
 });
