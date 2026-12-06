@@ -260,6 +260,25 @@ describe("matchesVote", () => {
       expect(await check(ix(LIGHTHOUSE, 5, false, true))).toMatchObject({ ok: false });
       expect(await check(ix(other.publicKey.toBase58(), 5))).toMatchObject({ ok: false });
     });
+
+    // Flags are per transaction: an assertion on the member (payer) or the proposal reads back as signer/writable.
+    const on = (pubkey: PublicKey, variant = 2) =>
+      new TransactionInstruction({ programId: new PublicKey(LIGHTHOUSE), keys: [{ pubkey, isSigner: false, isWritable: false }], data: Buffer.from([variant, 0, 1]) });
+
+    it("accepts an assertion on the member's own wallet (signer + writable as the payer)", async () => {
+      expect(await check(on(member.publicKey))).toEqual({ ok: true });
+    });
+
+    it("accepts an assertion on an account the vote itself writes (the proposal)", async () => {
+      const built = await voteInstructions(fakeConnection(), input("approve"));
+      const written = built.instructions[0]!.keys.find((k) => k.isWritable && !k.isSigner)!.pubkey;
+      expect(await check(on(written))).toEqual({ ok: true });
+    });
+
+    it("names the refused Lighthouse variant and flags", async () => {
+      expect(await check(ix(LIGHTHOUSE, 5, true))).toMatchObject({ ok: false, reason: expect.stringContaining("Lighthouse: variant 5 [W]") });
+      expect(await check(on(member.publicKey, 0))).toMatchObject({ ok: false, reason: expect.stringContaining("variant 0 [SW]") });
+    });
   });
 
   it("refuses a transaction signed by another wallet than the session's", async () => {
