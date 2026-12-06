@@ -3,7 +3,7 @@ import type { HoldingsSnapshot } from "@/features/treasury/application/holdings-
 import { chartHoldings, type TreasurySources } from "@/features/treasury/application/treasury-sources";
 import { DEVNET_UNAVAILABLE } from "@/features/treasury/application/dashboard-tiles";
 import type { TransferWindow } from "@/features/treasury/data/coingecko/transfer-window";
-import { isStablecoin } from "@/features/treasury/domain/coin-mints";
+import { NATIVE_SOL_ADDRESS, WRAPPED_SOL_MINT, isStablecoin } from "@/features/treasury/domain/coin-mints";
 import type { PriceByToken } from "@/features/treasury/domain/money-flow";
 import { latestPaymentsOut } from "@/features/treasury/domain/payments";
 import { holdingLabel, weightedChange24hPct } from "@/features/treasury/domain/portfolio";
@@ -41,12 +41,15 @@ export function snapshotHoldings(snapshot: HoldingsSnapshot, network: SolanaNetw
   const total = snapshot.totalValueUsd;
   // Counted over every mint with a balance, priced or not, before anything is filtered: a lookalike token with no
   // price today may have one tomorrow, and the price watched must not move from one token to the other.
-  const mintsByTicker = new Map<string, number>();
+  // Native SOL and wrapped SOL are one asset (one price; swaps route through wrapped SOL), so a vault holding both is no clash.
+  const mintsByTicker = new Map<string, Set<string>>();
   for (const h of snapshot.holdings) {
     const ticker = holdingLabel(h).toUpperCase();
-    if (h.balance > 0) mintsByTicker.set(ticker, (mintsByTicker.get(ticker) ?? 0) + 1);
+    if (h.balance <= 0) continue;
+    const asset = h.tokenAddress === NATIVE_SOL_ADDRESS ? WRAPPED_SOL_MINT : h.tokenAddress;
+    mintsByTicker.set(ticker, (mintsByTicker.get(ticker) ?? new Set<string>()).add(asset));
   }
-  const sharedTickers = new Set([...mintsByTicker].filter(([, count]) => count > 1).map(([symbol]) => symbol));
+  const sharedTickers = new Set([...mintsByTicker].filter(([, assets]) => assets.size > 1).map(([symbol]) => symbol));
   const bySymbol = new Map<string, SnapshotCoin>();
   for (const h of snapshot.holdings) {
     if (h.valueUsd === null || h.valueUsd <= 0) continue;
@@ -61,9 +64,8 @@ export function snapshotHoldings(snapshot: HoldingsSnapshot, network: SolanaNetw
       bySymbol.set(symbol, {
         symbol,
         valueUsd: prev.valueUsd + h.valueUsd,
-        // Another token with this ticker: the price of neither can stand for "the" coin, whatever the sizes.
-        priceUsd: null,
-        tickerShared: true,
+        // The price of the larger position; a ticker that really is two assets is marked shared below and loses it.
+        priceUsd: larger ? unitPrice(h.priceUsd, network) : prev.priceUsd,
         sharePct: 0,
         stable: prev.stable && stable,
         change24hPct: larger ? h.priceChange24hPct : prev.change24hPct,

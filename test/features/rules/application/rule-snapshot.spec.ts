@@ -4,7 +4,7 @@ import { ruleSnapshotFrom, snapshotHoldings, snapshotPayments } from "@/features
 import type { HoldingsSnapshot } from "@/features/treasury/application/holdings-source";
 import type { TreasurySources } from "@/features/treasury/application/treasury-sources";
 import { DEVNET_UNAVAILABLE } from "@/features/treasury/application/dashboard-tiles";
-import { STABLECOIN_MINTS } from "@/features/treasury/domain/coin-mints";
+import { NATIVE_SOL_ADDRESS, STABLECOIN_MINTS, WRAPPED_SOL_MINT } from "@/features/treasury/domain/coin-mints";
 import type { Holding } from "@/features/treasury/domain/holding";
 import type { Transfer } from "@/features/treasury/domain/transfer";
 
@@ -75,6 +75,19 @@ describe("snapshotHoldings", () => {
     expect(coinOf([sol, lookalike({ valueUsd: 9_000, priceUsd: 9 })])).toMatchObject({ priceUsd: null, tickerShared: true });
     // A mint with no balance left is not a token held.
     expect(coinOf([sol, lookalike({ balance: 0, valueUsd: null })])).toMatchObject({ priceUsd: 57.3 });
+  });
+
+  it("native SOL and wrapped SOL are one asset: a vault holding both reads one price and is no clash; a third mint called SOL still is", () => {
+    const native = holding({ tokenAddress: NATIVE_SOL_ADDRESS, symbol: "SOL", valueUsd: 400, priceUsd: 57.3, balance: 7 });
+    const wrapped = holding({ tokenAddress: WRAPPED_SOL_MINT, symbol: "SOL", valueUsd: 200, priceUsd: 57.3, balance: 3.5 });
+    const third = holding({ tokenAddress: "fake-sol", symbol: "SOL", valueUsd: null, priceUsd: null, balance: 1_000 });
+    const sol = (holdings: Holding[]) => snapshotHoldings({ totalValueUsd: 600, holdingCount: holdings.length, truncated: false, holdings }, "mainnet").coins.find((c) => c.symbol === "SOL");
+    expect(sol([native, wrapped])).toMatchObject({ valueUsd: 600, priceUsd: 57.3 });
+    expect(sol([native, wrapped])?.tickerShared).toBeUndefined();
+    // Wrapped SOL priced and native unpriced (or the reverse) still one asset.
+    expect(sol([native, { ...wrapped, valueUsd: null, priceUsd: null }])).toMatchObject({ priceUsd: 57.3 });
+    expect(sol([native, wrapped, third])).toMatchObject({ priceUsd: null, tickerShared: true });
+    expect(sol([wrapped, third])).toMatchObject({ priceUsd: null, tickerShared: true });
   });
 
   it("a devnet coin has no price a level can read (its balance is only valued at the mainnet price)", () => {
