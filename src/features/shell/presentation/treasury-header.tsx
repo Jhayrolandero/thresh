@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { DitherArt } from "@/common/dither/dither-art";
 
 import { TreasuryHeading, TreasuryHeadingFallback } from "./treasury-heading";
-import { TreasuryTabs } from "./treasury-tabs";
+import { MemberTabs } from "./member-tabs";
 
 /** The treasury's header: a band of moving dithered light behind the avatar, name and tags, then the tabs. */
 export function TreasuryHeader({ address }: { address: string }) {
@@ -17,7 +17,7 @@ export function TreasuryHeader({ address }: { address: string }) {
             <TreasuryHeading address={address} />
           </Suspense>
         </div>
-        <TreasuryTabs address={address} />
+        <MemberTabs address={address} />
       </div>
     </header>
   );

@@ -26,10 +26,18 @@ export function SidebarToggle() {
 
 /** Shows its children while the sidebar is open; hidden, a narrow rail keeps the toggle that brings it back. */
 export function SidebarSlot({ children }: { children: ReactNode }) {
-  if (useShellState().sidebarOpen) return children;
+  const open = useShellState().sidebarOpen;
   return (
-    <div className="flex w-12 shrink-0 flex-col items-center border-r border-border py-6">
-      <SidebarToggle />
+    // Side by side with the page (816px = sidebar 256 + page 560, where the row stops wrapping) the column stays put under the 48px
+    // top bar (and above the 32px status bar, so it never shifts when that comes into view) and scrolls on its own when taller than the window; stacked, it is an ordinary block.
+    <div className="flex shrink-0 min-[816px]:sticky min-[816px]:top-12 min-[816px]:h-[calc(100dvh-5rem)] min-[816px]:self-start min-[816px]:overflow-y-auto">
+      {open ? (
+        children
+      ) : (
+        <div className="flex w-12 shrink-0 flex-col items-center border-r border-border py-6">
+          <SidebarToggle />
+        </div>
+      )}
     </div>
   );
 }

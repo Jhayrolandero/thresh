@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
 
+import { isMember } from "@/features/auth/application/server-member";
+
 import { getCachedDashboard } from "../../application/server-dashboard";
 import { parseNetwork } from "../../domain/network";
 import { isSolanaAddress } from "../../domain/solana-address";
@@ -18,5 +20,7 @@ export async function DashboardRoute({
   if (!isSolanaAddress(address)) notFound();
   const network = parseNetwork((await searchParams).network);
   await connection();
-  return <Dashboard run={getCachedDashboard(address, network)} />;
+  // Started before the membership read, so the tiles load while it runs.
+  const run = getCachedDashboard(address, network);
+  return <Dashboard run={run} member={await isMember(address, network)} />;
 }
