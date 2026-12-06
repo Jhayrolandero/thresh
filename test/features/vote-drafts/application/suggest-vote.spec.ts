@@ -225,4 +225,16 @@ describe("draftVote suggests instead of refusing where Thresh can't create the v
     expect(store.rows[0]).toMatchObject({ status: "suggested", transactionIndex: null, proposalPda: null, signature: null, createdBy: null });
     expect(outcome.status === "already_open" && "suggestion" in outcome && first.status === "suggested" && outcome.suggestion.suggestionId === first.suggestion.suggestionId).toBe(true);
   });
+
+  it("a settle that read an attempt already replaced by a retry is superseded: the retry stays in flight, untouched", async () => {
+    const { deps, store } = setup({ noKey: true, signatureStatus: "failed" });
+    await draftVote(deps, MAINNET, RULE, HOLDINGS);
+    const row = store.rows[0];
+    claimed(row, "2026-12-04T14:07:00Z");
+    const stale = { ...row, signature: "attempt-A", transactionIndex: 5, proposalPda: "pda-5" };
+    Object.assign(row, { signature: "attempt-B" });
+    vi.spyOn(store, "pendingForRule").mockResolvedValueOnce(stale);
+    expect(await draftVote(deps, MAINNET, RULE, HOLDINGS)).toEqual({ status: "refused", reason: IN_FLIGHT_LINE });
+    expect(row).toMatchObject({ status: "pending", signature: "attempt-B", createdBy: MEMBER });
+  });
 });

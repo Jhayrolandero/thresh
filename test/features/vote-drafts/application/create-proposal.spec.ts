@@ -310,6 +310,38 @@ describe("submitCreate: only the transaction built for this member, at the index
     expect(store.rows[0]).toMatchObject({ status: "suggested", transactionIndex: null, signature: null, createdBy: null });
   });
 
+  it("a late settle of failed attempt A after retry B was claimed is superseded: B's signature survives and B settles as submitted", async () => {
+    const { deps, row, store, chain, prepared: a } = await prepared();
+    // A: claimed, then its answer is lost (pending with A's signature); the snapshot is what a slow settle read.
+    const signedA = signAs(a.transaction, member);
+    failSendWith(chain, new TypeError("fetch failed"));
+    await submitCreate(deps, row.id, wallet, signedA);
+    const pendingA = { ...store.rows[0], transactionIndex: 5, proposalPda: store.rows[0].proposalPda! };
+    // A fails on chain: back to suggested.
+    expect(await settle(store, NOW + 10_000, "failed").outcome).toBe("failed");
+    // B: prepared again (a fresh blockhash, so a new signature) and claimed; its answer is lost too.
+    vi.mocked(chain.build).mockImplementationOnce(async (plan: DraftPlan, w: string) => {
+      const transaction = buildMemberCreateTransaction(plan, new PublicKey(w), "GHtXQBsoZHVnNFa9YevAzFr17DJjgHXk3ycTKD5xD3Zi", 70_000);
+      return { transaction, simulation: { ok: true, error: null, logs: [], unitsConsumed: 57_343 }, costLamports: 7_325_280, bytes: transaction.serialize().length };
+    });
+    const b = await prepareCreate(deps, row.id, wallet);
+    if (!b.ok) throw new Error(b.error);
+    const signedB = signAs(b.data.transaction, member);
+    failSendWith(chain, new TypeError("fetch failed"));
+    await submitCreate(deps, row.id, wallet, signedB);
+    expect(signatureOf(signedB)).not.toBe(signatureOf(signedA));
+    expect(store.rows[0]).toMatchObject({ status: "pending", signature: signatureOf(signedB) });
+
+    // The late settle for A (it read A's row before B was claimed): failed, and also "ok", both write nothing.
+    const lateReader = (status: "ok" | "failed") => ({ signatureStatus: vi.fn(async () => status) }) as unknown as SquadsReader;
+    expect(await settlePending({ reader: lateReader("failed"), store, now: () => NOW + 20_000 }, null, pendingA)).toBe("superseded");
+    expect(await settlePending({ reader: lateReader("ok"), store, now: () => NOW + 20_000 }, null, pendingA)).toBe("superseded");
+    expect(store.rows[0]).toMatchObject({ status: "pending", signature: signatureOf(signedB), createdBy: wallet });
+
+    expect(await settle(store, NOW + 30_000, "ok").outcome).toBe("landed");
+    expect(store.rows[0]).toMatchObject({ status: "submitted", signature: signatureOf(signedB) });
+  });
+
   it("a create that failed on chain (confirmed with an error) returns to suggested; one not confirmed in time stays pending", async () => {
     const failed = await prepared();
     vi.mocked(failed.chain.confirm).mockRejectedValueOnce(new DraftTransactionError("transaction failed on chain: {}", "s", "failed"));

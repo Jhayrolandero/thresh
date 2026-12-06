@@ -37,6 +37,14 @@ const asSuggestion = (row: DraftRow): StoredSuggestion => {
 /** Leaves a suggestion's row as it was before a member tried to create it. */
 const UNCLAIMED = { status: "suggested" as const, transactionIndex: null, proposalPda: null, signature: null, createdBy: null, prepared: null };
 
+/**
+ * Settles one attempt at a member's create, named by its signature: a single conditional write that applies only while
+ * the row is still pending with that signature. "superseded" (not an error) when it isn't: the attempt was already
+ * settled, or the row was reset and claimed again by a later attempt, whose signature must survive a late settle of
+ * this one.
+ */
+export type SettleCreate = (id: string, signature: string) => Promise<"applied" | "superseded">;
+
 /** What drafting needs from storage; the draft-check script uses an in-memory one. */
 export type DraftStore = {
   /**
@@ -55,8 +63,10 @@ export type DraftStore = {
   markSubmitted(id: string): Promise<void>;
   /** It never landed: the rule is free again. */
   markFailed(id: string): Promise<void>;
-  /** A member's create that never landed: the row is the rule's open suggestion again. */
-  backToSuggested(id: string): Promise<void>;
+  /** A member's create that never landed: the row is the rule's open suggestion again (see SettleCreate). */
+  backToSuggested: SettleCreate;
+  /** A member's create is on chain: a submitted draft created by that member (see SettleCreate). */
+  markCreateSubmitted: SettleCreate;
   /** The rule's open suggestion (nothing on chain yet), if any. */
   openSuggestionForRule(treasuryId: string, ruleId: string): Promise<StoredSuggestion | null>;
   /** Saves a suggestion; null when the rule already has an open one (one per rule, enforced by a unique partial index). */
@@ -73,8 +83,8 @@ export type SuggestionStore = {
    * only while still suggested (the prepared build stays: its expiry times the pending row); null when it isn't (any more).
    */
   claimForCreate(id: string, claim: CreateClaim): Promise<StoredDraft | null>;
-  markSubmitted(id: string): Promise<void>;
-  backToSuggested(id: string): Promise<void>;
+  markCreateSubmitted: SettleCreate;
+  backToSuggested: SettleCreate;
 };
 
 const forRule = (treasuryId: string, ruleId: string) => and(eq(squadDrafts.treasuryId, treasuryId), eq(squadDrafts.ruleId, ruleId));
@@ -192,8 +202,21 @@ export class SquadDraftRepository implements DraftStore, SuggestionStore {
     }
   }
 
-  async backToSuggested(id: string): Promise<void> {
-    await this.db.update(squadDrafts).set(UNCLAIMED).where(eq(squadDrafts.id, id));
+  backToSuggested(id: string, signature: string) {
+    return this.settleCreate(id, signature, UNCLAIMED);
+  }
+
+  markCreateSubmitted(id: string, signature: string) {
+    return this.settleCreate(id, signature, { status: "submitted", prepared: null });
+  }
+
+  private async settleCreate(id: string, signature: string, change: Partial<DraftRow>): Promise<"applied" | "superseded"> {
+    const rows = await this.db
+      .update(squadDrafts)
+      .set(change)
+      .where(and(eq(squadDrafts.id, id), eq(squadDrafts.status, "pending"), eq(squadDrafts.signature, signature)))
+      .returning({ id: squadDrafts.id });
+    return rows.length > 0 ? "applied" : "superseded";
   }
 
   async markSent(id: string, signature: string): Promise<void> {
@@ -217,6 +240,12 @@ export function memoryDraftStore(): DraftStore & SuggestionStore & { rows: Draft
   const set = (id: string, change: Partial<DraftRow>) => {
     const row = rows.find((r) => r.id === id);
     if (row) Object.assign(row, change);
+  };
+  const settleCreate = (id: string, signature: string, change: Partial<DraftRow>): "applied" | "superseded" => {
+    const row = rows.find((r) => r.id === id && r.status === "pending" && r.signature === signature);
+    if (!row) return "superseded";
+    Object.assign(row, change);
+    return "applied";
   };
   return {
     rows,
@@ -263,8 +292,11 @@ export function memoryDraftStore(): DraftStore & SuggestionStore & { rows: Draft
       Object.assign(row, { ...claim, status: "pending" });
       return asDraft({ ...row });
     },
-    async backToSuggested(id) {
-      set(id, UNCLAIMED);
+    async backToSuggested(id, signature) {
+      return settleCreate(id, signature, UNCLAIMED);
+    },
+    async markCreateSubmitted(id, signature) {
+      return settleCreate(id, signature, { status: "submitted", prepared: null });
     },
     async markSent(id, signature) {
       set(id, { signature });

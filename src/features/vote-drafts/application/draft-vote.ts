@@ -151,8 +151,7 @@ export async function draftVote(deps: DraftDeps, treasury: DraftTreasury, rule: 
   const { availability, multisig, sender } = check;
 
   if (rule.ruleId) {
-    const pending = await deps.store.pendingForRule(treasury.id, rule.ruleId);
-    if (pending && (await settlePending(deps, sender.proposer, pending)) === "in_flight") return { status: "refused", reason: IN_FLIGHT_LINE };
+    if (await pendingBlocks(deps, sender.proposer, treasury.id, rule.ruleId)) return { status: "refused", reason: IN_FLIGHT_LINE };
     const previous = await deps.store.latestSubmittedForRule(treasury.id, rule.ruleId);
     if (previous) {
       const proposal = await deps.reader.readProposal(previous.multisig, previous.transactionIndex);
@@ -223,8 +222,7 @@ async function suggestVote(deps: DraftDeps, treasury: DraftTreasury, rule: Broke
   if (!state) return refuse();
 
   // A member's create still in flight, or a proposal created from a suggestion that is still open.
-  const pending = await deps.store.pendingForRule(treasury.id, ruleId);
-  if (pending && (await settlePending(deps, deps.sender?.proposer ?? null, pending)) === "in_flight") return { status: "refused", reason: IN_FLIGHT_LINE };
+  if (await pendingBlocks(deps, deps.sender?.proposer ?? null, treasury.id, ruleId)) return { status: "refused", reason: IN_FLIGHT_LINE };
   const previous = await deps.store.latestSubmittedForRule(treasury.id, ruleId);
   if (previous) {
     const proposal = await deps.reader.readProposal(previous.multisig, previous.transactionIndex);
@@ -291,14 +289,17 @@ async function sendAndConfirm(deps: DraftDeps, sender: DraftSender, reservation:
   return signature;
 }
 
+export type PendingOutcome = "landed" | "failed" | "in_flight" | "superseded";
+
 /**
  * A pending draft's outcome, from chain: "landed" when it is on chain (marked submitted); "failed" when it never
  * landed and can't any more; otherwise still "in_flight". A member's create is settled by its own signature
  * (settleMemberCreate). Thresh's draft lands when the proposal at its expected index exists and Thresh created that
  * transaction; it fails when the index went to someone else, or nothing landed and the send has expired (marked failed).
- * A chain read that fails throws: no second draft on a guess.
+ * A chain read that fails throws: no second draft on a guess. "superseded": a member's attempt that was settled, or
+ * replaced by a later attempt, meanwhile (nothing written).
  */
-export async function settlePending(deps: Pick<DraftDeps, "reader" | "store" | "now">, proposer: string | null, pending: StoredDraft): Promise<"landed" | "failed" | "in_flight"> {
+export async function settlePending(deps: Pick<DraftDeps, "reader" | "store" | "now">, proposer: string | null, pending: StoredDraft): Promise<PendingOutcome> {
   if (pending.createdBy) return settleMemberCreate(deps, pending);
   const proposal = await deps.reader.readProposal(pending.multisig, pending.transactionIndex);
   if (proposal) {
@@ -325,19 +326,29 @@ export async function settlePending(deps: Pick<DraftDeps, "reader" | "store" | "
  * longer land (signed over the prepared build's blockhash, so timed from that build's expiry), makes the row the
  * rule's suggestion again.
  */
-async function settleMemberCreate(deps: Pick<DraftDeps, "reader" | "store" | "now">, pending: StoredDraft): Promise<"landed" | "failed" | "in_flight"> {
-  const status = pending.signature ? await deps.reader.signatureStatus(pending.signature) : null;
-  if (status === "ok") {
-    await deps.store.markSubmitted(pending.id);
-    return "landed";
-  }
+async function settleMemberCreate(deps: Pick<DraftDeps, "reader" | "store" | "now">, pending: StoredDraft): Promise<PendingOutcome> {
+  const signature = pending.signature;
+  // A row claimed without a signature can't be settled by one; claims always carry it (CreateClaim).
+  if (!signature) return "in_flight";
+  const status = await deps.reader.signatureStatus(signature);
+  // Every write names this attempt's signature, so a late settle never touches a later attempt on the same row.
+  if (status === "ok") return (await deps.store.markCreateSubmitted(pending.id, signature)) === "applied" ? "landed" : "superseded";
   const now = deps.now ?? Date.now;
   const since = pending.prepared?.expiresAt ?? pending.createdAt.getTime();
-  if (status === "failed" || now() - since > PENDING_EXPIRY_MS) {
-    await deps.store.backToSuggested(pending.id);
-    return "failed";
-  }
+  if (status === "failed" || now() - since > PENDING_EXPIRY_MS) return (await deps.store.backToSuggested(pending.id, signature)) === "applied" ? "failed" : "superseded";
   return "in_flight";
+}
+
+/**
+ * Whether the rule's pending row (if any) still blocks another vote once settled from chain. A superseded settle means
+ * the row moved on meanwhile: it blocks only if it is pending again (a later attempt, in flight).
+ */
+async function pendingBlocks(deps: Pick<DraftDeps, "reader" | "store" | "now">, proposer: string | null, treasuryId: string, ruleId: string): Promise<boolean> {
+  const pending = await deps.store.pendingForRule(treasuryId, ruleId);
+  if (!pending) return false;
+  const outcome = await settlePending(deps, proposer, pending);
+  if (outcome === "superseded") return (await deps.store.pendingForRule(treasuryId, ruleId)) !== null;
+  return outcome === "in_flight";
 }
 
 /** A read-back that fails leaves the proposal unknown rather than failing a draft that landed. */

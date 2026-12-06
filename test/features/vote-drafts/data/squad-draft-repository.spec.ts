@@ -141,7 +141,7 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
     expect([x, y].filter((r) => r !== null)).toHaveLength(1);
     // The signature is saved with the claim, before anything is sent.
     expect(await drafts.pendingForRule(treasury.id, rule.id)).toMatchObject({ id: row!.id, createdBy: "member", transactionIndex: 7, signature: "sig-7", prepared });
-    await drafts.markSubmitted(row!.id);
+    expect(await drafts.markCreateSubmitted(row!.id, "sig-7")).toBe("applied");
     expect(await drafts.getWithTreasury(row!.id)).toMatchObject({ draft: { status: "submitted", transactionIndex: 7, signature: "sig-7", createdBy: "member", prepared: null, suggestion: details } });
     expect(await drafts.getSuggestion(row!.id)).toBeNull();
   });
@@ -150,8 +150,26 @@ describe("SquadDraftRepository (in-process Postgres, real migration files)", () 
     const { treasury, rule } = await seed();
     const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
     await drafts.claimForCreate(row!.id, { transactionIndex: 7, proposalPda: "pda-7", createdBy: "member", signature: "sig-7" });
-    await drafts.backToSuggested(row!.id);
+    expect(await drafts.backToSuggested(row!.id, "sig-7")).toBe("applied");
     expect(await drafts.openSuggestionForRule(treasury.id, rule.id)).toMatchObject({ id: row!.id, transactionIndex: null, proposalPda: null, createdBy: null, signature: null });
+    // Settling the same attempt again writes nothing.
+    expect(await drafts.backToSuggested(row!.id, "sig-7")).toBe("superseded");
+    expect(await drafts.markCreateSubmitted(row!.id, "sig-7")).toBe("superseded");
+  });
+
+  it("a late settle of a failed attempt never touches the retry: A claimed -> A fails -> B claimed -> A's reset and submit are no-ops -> B settles as submitted", async () => {
+    const { treasury, rule } = await seed();
+    const row = await drafts.suggest({ treasuryId: treasury.id, ruleId: rule.id, multisig: MULTISIG, suggestion: details });
+    const attempt = (signature: string) => ({ transactionIndex: 7, proposalPda: "pda-7", createdBy: "member", signature });
+    expect(await drafts.claimForCreate(row!.id, attempt("sig-A"))).not.toBeNull();
+    expect(await drafts.backToSuggested(row!.id, "sig-A")).toBe("applied");
+    expect(await drafts.claimForCreate(row!.id, attempt("sig-B"))).not.toBeNull();
+    // A settle (or submit's failure path) that read A's attempt before B was claimed lands now.
+    expect(await drafts.backToSuggested(row!.id, "sig-A")).toBe("superseded");
+    expect(await drafts.markCreateSubmitted(row!.id, "sig-A")).toBe("superseded");
+    expect(await drafts.pendingForRule(treasury.id, rule.id)).toMatchObject({ id: row!.id, status: "pending", signature: "sig-B", createdBy: "member" });
+    expect(await drafts.markCreateSubmitted(row!.id, "sig-B")).toBe("applied");
+    expect(await drafts.getWithTreasury(row!.id)).toMatchObject({ draft: { status: "submitted", signature: "sig-B" } });
   });
 
   it("a suggestion whose rule is deleted drops out (rule_id becomes null); the treasury's other suggestions still list", async () => {

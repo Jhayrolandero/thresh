@@ -98,6 +98,8 @@ export type CreatedProposal = { draftId: string; signature: string; explorerUrl:
 export type CreateResult<T> = { ok: true; data: T } | { ok: false; error: string; rebuild?: boolean };
 
 export const NO_SUGGESTION_LINE = "That suggestion isn't one Thresh made, or a member already created it.";
+/** This attempt was settled, or replaced by a later one, while it was being sent: nothing is written for it. */
+export const SUPERSEDED_LINE = "This suggestion changed while your proposal was being sent. Reload to see where it stands.";
 const READ_FAILED_LINE = (network: SolanaNetwork) => `Couldn't read the Squad on Solana ${network} just now. Try again in a moment.`;
 const SIMULATION_LOG_LINES = 8;
 const VAULT_INDEX = 0;
@@ -232,22 +234,26 @@ export async function submitCreate(deps: CreateDeps, id: string, wallet: string 
   if (!claimed) return { ok: false, error: "This suggestion is being created right now, or was just created. Reload to see it." };
 
   const tracked = { ok: false as const, error: `The proposal was sent but not confirmed yet (${signature}). It is tracked: check the Rules tab again in a minute.` };
+  // Resets only this attempt (its signature): a failed write leaves it pending, settled later from chain.
+  const reset = () => deps.store.backToSuggested(row.id, signature).catch(() => "applied" as const);
+  const superseded = { ok: false as const, error: SUPERSEDED_LINE };
   const definitelyFailed = (error: unknown) => error instanceof DraftTransactionError && error.outcome === "failed";
   try {
     await chain.send(signed);
   } catch (error) {
     // Only a refusal is definite; a lost answer may have reached the network, so the row stays pending.
     if (!definitelyFailed(error)) return tracked;
-    await deps.store.backToSuggested(row.id).catch(() => undefined);
+    if ((await reset()) === "superseded") return superseded;
     return { ok: false, error: (error as Error).message, rebuild: true };
   }
   try {
     await chain.confirm(signature);
   } catch (error) {
     if (!definitelyFailed(error)) return tracked;
-    await deps.store.backToSuggested(row.id).catch(() => undefined);
+    if ((await reset()) === "superseded") return superseded;
     return { ok: false, error: `The proposal failed on chain (${(error as Error).message}). Review again.`, rebuild: true };
   }
-  await deps.store.markSubmitted(row.id).catch(() => undefined);
+  // Superseded only if a settle recorded this same signature first; a failed write is settled later from chain.
+  await deps.store.markCreateSubmitted(row.id, signature).catch(() => undefined);
   return { ok: true, data: { draftId: row.id, signature, explorerUrl: explorerTxUrl(signature, treasury.network), path: votePagePath(treasury.address, treasury.network, row.id) } };
 }
