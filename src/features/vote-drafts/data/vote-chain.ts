@@ -249,12 +249,45 @@ function programDiff(signed: { program: string }[], reference: { program: string
   return parts.length ? ` (wallet's version: ${parts.join("; ")})` : " (same programs, different accounts or data)";
 }
 
+/** An account's flags as a Lighthouse line shows them: S signer, W writable, r read-only. */
+const accountFlags = (k: { isSigner: boolean; isWritable: boolean }) => (k.isSigner ? "S" : "") + (k.isWritable ? "W" : "") || "r";
+
 /** The Lighthouse instructions that were not accepted: variant and account flags (public data), so a refusal can be traced. */
 function lighthouseDetail(instructions: TransactionInstruction[], privileged: ReadonlySet<string>): string {
   const refused = instructions.filter((ix) => ix.programId.toBase58() === LIGHTHOUSE_PROGRAM_ID && !isWalletAdded(ix, privileged));
   if (!refused.length) return "";
-  const shown = refused.map((ix) => `variant ${ix.data[0] ?? "none"} [${ix.keys.map((k) => (k.isSigner ? "S" : "") + (k.isWritable ? "W" : "") || "r").join(",")}]`);
+  const shown = refused.map((ix) => `variant ${ix.data[0] ?? "none"} [${ix.keys.map(accountFlags).join(",")}]`);
   return ` Lighthouse: ${shown.join("; ")}.`;
+}
+
+/** What a member sees when the wallet's own safety check (Lighthouse) refused the transaction at send. */
+export const SAFETY_CHECK_LINE = "Your wallet's safety check failed: something changed between its preview and sending. Nothing was sent. Try again.";
+
+/** The log line Solana prints when the Lighthouse program fails (not when it runs and passes). */
+const LIGHTHOUSE_FAILED_LINE = new RegExp(`Program ${LIGHTHOUSE_PROGRAM_ID} failed`);
+
+/** Whether a refused send's logs show the Lighthouse program failing: the wallet's safety check, not the vote, refused it. Pure. */
+export function lighthouseRefused(logs: readonly string[]): boolean {
+  return logs.some((line) => LIGHTHOUSE_FAILED_LINE.test(line));
+}
+
+/**
+ * One line for the server log when Lighthouse refused a send: each Lighthouse instruction of the signed transaction with its
+ * position, variant, data (hex) and account flags. Public data only: no signatures, no serialized transaction. Pure.
+ */
+export function lighthouseSendLog(action: string, proposal: number, signed: VersionedTransaction, tables: AddressLookupTableAccount[]): string {
+  let instructions: TransactionInstruction[];
+  try {
+    instructions = TransactionMessage.decompile(signed.message, { addressLookupTableAccounts: tables }).instructions;
+  } catch {
+    return `lighthouse refused: action=${action} proposal=${proposal} instructions unreadable`;
+  }
+  const shown = instructions.flatMap((ix, position) =>
+    ix.programId.toBase58() === LIGHTHOUSE_PROGRAM_ID
+      ? [`{position:${position} variant:${ix.data[0] ?? "none"} data:${Buffer.from(ix.data).toString("hex")} keys:[${ix.keys.map((k) => `${k.pubkey.toBase58()}:${accountFlags(k)}`).join(",")}]}`]
+      : [],
+  );
+  return `lighthouse refused: action=${action} proposal=${proposal} instructions=[${shown.join(" ")}]`;
 }
 
 const withoutBudget = (instructions: TransactionInstruction[], privileged: ReadonlySet<string>) =>

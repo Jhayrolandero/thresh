@@ -172,6 +172,7 @@ export function VotePanel({
       if (sessionVersion() !== at) return;
       if (!result.ok) {
         setStep({ kind: "idle" });
+        if (result.logs) setFailure({ error: result.technical ?? result.error, logs: [...result.logs] });
         return setError(result.error);
       }
       setStep({ kind: "done", action: prepared.action, sent: result.data });

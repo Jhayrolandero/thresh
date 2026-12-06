@@ -8,7 +8,7 @@ import { DraftTransactionError } from "../data/draft-errors";
 import type { SwapQuoter } from "../data/jupiter-client";
 import type { SuggestionStore, SuggestionWithTreasury } from "../data/squad-draft-repository";
 import type { DraftPlan, Simulation, SquadsReader } from "../data/squads-chain";
-import { transactionSignature, type BuiltVote, type VoteMatch } from "../data/vote-chain";
+import { SAFETY_CHECK_LINE, lighthouseRefused, lighthouseSendLog, transactionSignature, type BuiltVote, type VoteMatch } from "../data/vote-chain";
 import { quoteTime, type SwapTarget } from "../domain/swap-plan";
 import { explorerTxUrl, votePagePath } from "../domain/vote-draft";
 import type { ActionRight } from "../domain/vote-rights";
@@ -101,7 +101,8 @@ export type PreparedCreateView = {
 export type CreatedProposal = { draftId: string; signature: string; explorerUrl: string; path: string };
 
 /** rebuild: the transaction must be built again (stale index, expired, another wallet); the panel reviews again. */
-export type CreateResult<T> = { ok: true; data: T } | { ok: false; error: string; rebuild?: boolean };
+/** A refusal: `error` is the line to show; `technical` and `logs` (set when the wallet's safety check refused it) go under Details. */
+export type CreateResult<T> = { ok: true; data: T } | { ok: false; error: string; rebuild?: boolean; technical?: string; logs?: readonly string[] };
 
 export const NO_SUGGESTION_LINE = "That suggestion isn't one Thresh made, or a member already created it.";
 /** This attempt was settled, or replaced by a later one, while it was being sent: nothing is written for it. */
@@ -253,7 +254,10 @@ export async function submitCreate(deps: CreateDeps, id: string, wallet: string 
     // Only a refusal is definite; a lost answer may have reached the network, so the row stays pending.
     if (!definitelyFailed(error)) return tracked;
     if ((await reset()) === "superseded") return superseded;
-    return { ok: false, error: (error as Error).message, rebuild: true };
+    const logs = error instanceof DraftTransactionError ? error.logs : [];
+    if (!lighthouseRefused(logs)) return { ok: false, error: (error as Error).message, rebuild: true };
+    console.error(lighthouseSendLog("create", transactionIndex, signed, []));
+    return { ok: false, error: SAFETY_CHECK_LINE, technical: (error as Error).message, logs, rebuild: true };
   }
   try {
     await chain.confirm(signature);

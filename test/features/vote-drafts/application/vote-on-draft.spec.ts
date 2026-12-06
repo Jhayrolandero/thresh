@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { loadVote, prepareVote, submitVote, VoteSendError, type VoteChain, type VoteDeps } from "@/features/vote-drafts/application/vote-on-draft";
 import type { DraftWithTreasury } from "@/features/vote-drafts/data/squad-draft-repository";
-import { compileVote, matchesVote, type VoteChainState, type VoteInput } from "@/features/vote-drafts/data/vote-chain";
+import { SAFETY_CHECK_LINE, compileVote, matchesVote, type VoteChainState, type VoteInput } from "@/features/vote-drafts/data/vote-chain";
 
 const MULTISIG = "3dnrpPw3JYtV1e4Xb17FqUKuu7ZxL3HmiFNWGbg4LTzc";
 const VAULT = "BvshGQBH1wTfuwhtp7QYmUbpagkdAbdnDfZ5d5tniiwn";
@@ -167,6 +167,19 @@ describe("submitVote", () => {
     if (!prepared.ok) throw new Error(prepared.error);
     expect(await submitVote(h.deps, DRAFT_ID, member.publicKey.toBase58(), "approve", signWith(member, prepared.data.transaction))).toMatchObject({ ok: false });
     expect(h.sent).toHaveLength(0);
+  });
+
+  it("names a Lighthouse refusal as the safety check, keeps its logs for Details, and logs the instruction on the server", async () => {
+    const h = harness();
+    const logs = ["Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 invoke [2]", "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 failed: custom program error: 0x1902"];
+    vi.mocked(h.chain.sendAndConfirm).mockRejectedValueOnce(new VoteSendError("Solana refused the vote: custom program error: 0x1902.", logs));
+    const prepared = await prepareVote(h.deps, DRAFT_ID, member.publicKey.toBase58(), "approve");
+    if (!prepared.ok) throw new Error(prepared.error);
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = await submitVote(h.deps, DRAFT_ID, member.publicKey.toBase58(), "approve", signWith(member, prepared.data.transaction));
+    expect(result).toEqual({ ok: false, error: SAFETY_CHECK_LINE, technical: "Solana refused the vote: custom program error: 0x1902.", logs });
+    expect(spy).toHaveBeenCalledWith(expect.stringContaining("lighthouse refused: action=approve proposal=12 "));
+    spy.mockRestore();
   });
 
   it("passes on a send failure's safe reason", async () => {

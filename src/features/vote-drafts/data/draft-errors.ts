@@ -9,6 +9,8 @@ export class DraftTransactionError extends Error {
     message: string,
     readonly signature: string | null,
     readonly outcome: "failed" | "unknown" = "failed",
+    /** The simulation log lines of a refused send (empty otherwise). */
+    readonly logs: readonly string[] = [],
   ) {
     super(message);
     this.name = "DraftTransactionError";

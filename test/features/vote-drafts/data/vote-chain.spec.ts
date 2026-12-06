@@ -28,6 +28,8 @@ import {
   withExecuteLimits,
   type MeasuringConnection,
   type VoteConnection,
+  lighthouseRefused,
+  lighthouseSendLog,
 } from "@/features/vote-drafts/data/vote-chain";
 import { decodeBase58 } from "@/features/treasury/domain/base58";
 
@@ -436,6 +438,20 @@ describe("matchesVote", () => {
       const built = await voteInstructions(fakeConnection(), input("approve"));
       const written = built.instructions[0]!.keys.find((k) => k.isWritable && !k.isSigner)!.pubkey;
       expect(await check(on(written))).toEqual({ ok: true });
+    });
+
+    it("says Lighthouse failed only when its own log line says so", () => {
+      expect(lighthouseRefused([`Program ${LIGHTHOUSE} invoke [2]`, `Program ${LIGHTHOUSE} success`])).toBe(false);
+      expect(lighthouseRefused([`Program ${LIGHTHOUSE} invoke [2]`, `Program ${LIGHTHOUSE} failed: custom program error: 0x1902`])).toBe(true);
+      expect(lighthouseRefused(["Program SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf failed: custom program error: 0x1"])).toBe(false);
+    });
+
+    it("logs each Lighthouse instruction of the signed transaction: position, variant, data and account flags", async () => {
+      const built = await voteInstructions(fakeConnection(), input("approve"));
+      const signed = signedBy(member, { ...built, instructions: [...built.instructions, ix(LIGHTHOUSE, 5, true)] });
+      expect(lighthouseSendLog("approve", 12, signed, [])).toBe(
+        `lighthouse refused: action=approve proposal=12 instructions=[{position:1 variant:5 data:050001 keys:[${other.publicKey.toBase58()}:W]}]`,
+      );
     });
 
     it("names the refused Lighthouse variant and flags", async () => {

@@ -8,6 +8,7 @@ import { DraftTransactionError } from "@/features/vote-drafts/data/draft-errors"
 import { createJupiterClient } from "@/features/vote-drafts/data/jupiter-client";
 import { memoryDraftStore } from "@/features/vote-drafts/data/squad-draft-repository";
 import { MAX_TRANSACTION_BYTES, buildMemberCreateTransaction, sendFailure, type DraftPlan, type SquadsReader } from "@/features/vote-drafts/data/squads-chain";
+import { SAFETY_CHECK_LINE } from "@/features/vote-drafts/data/vote-chain";
 import { builtFrom, matchesVote, transactionSignature } from "@/features/vote-drafts/data/vote-chain";
 import type { DecodedMultisigState } from "@/features/treasury/data/solana/squads";
 import { NATIVE_SOL_ADDRESS } from "@/features/treasury/domain/coin-mints";
@@ -239,6 +240,17 @@ describe("submitCreate: only the transaction built for this member, at the index
     const draft = { ...pending, transactionIndex: pending.transactionIndex, proposalPda: pending.proposalPda };
     return { reader, outcome: settlePending({ reader, store: store as ReturnType<typeof memoryDraftStore>, now: () => now }, draft) };
   }
+
+  it("names a Lighthouse refusal as the safety check, keeps its logs for Details, and logs the instruction on the server", async () => {
+    const { deps, row, chain, prepared: p } = await prepared();
+    const logs = ["Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 invoke [2]", "Program L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95 failed: custom program error: 0x1902"];
+    failSendWith(chain, new SendTransactionError({ action: "simulate", signature: "", transactionMessage: "Transaction simulation failed: Error processing Instruction 2", logs }));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = await submitCreate(deps, row.id, wallet, signAs(p.transaction, member));
+    expect(result).toMatchObject({ ok: false, error: SAFETY_CHECK_LINE, rebuild: true, logs });
+    expect(spy).toHaveBeenCalledWith(expect.stringContaining("lighthouse refused: action=create proposal="));
+    spy.mockRestore();
+  });
 
   it("a definite preflight failure (the node answered with an error) leaves the rule's suggestion as it was", async () => {
     const { deps, row, store, chain, prepared: p } = await prepared();

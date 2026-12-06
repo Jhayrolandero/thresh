@@ -421,6 +421,12 @@ export async function measureMemberCreate(connection: CreateConnection, plan: Dr
   return { transaction, simulation, costLamports, bytes: transaction.serialize().length };
 }
 
+/** Every simulation log line a failed send carries; none when it has no logs. */
+export function rawLogs(error: unknown): string[] {
+  const logs = (error as { logs?: unknown }).logs;
+  return Array.isArray(logs) ? logs.filter((l): l is string => typeof l === "string") : [];
+}
+
 /** The program's own error lines from a failed send (simulation logs), or the error's name. */
 export function programLogs(error: unknown): string {
   const logs = (error as { logs?: unknown }).logs;
@@ -442,7 +448,7 @@ export function sendFailure(error: unknown, signature: string | null): DraftTran
   const answer = error instanceof SendTransactionError ? error.transactionError.message : "";
   const refused = /Transaction simulation failed|Transaction signature verification failure/i.test(answer) && !/already been processed/i.test(answer);
   return refused
-    ? new DraftTransactionError(`Solana refused the proposal: ${programLogs(error)}. Review again.`, null, "failed")
+    ? new DraftTransactionError(`Solana refused the proposal: ${programLogs(error)}. Review again.`, null, "failed", rawLogs(error))
     : new DraftTransactionError("sent, but Solana's answer was lost", signature, "unknown");
 }
 
