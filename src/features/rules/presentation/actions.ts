@@ -13,7 +13,7 @@ import { WATCHABLE_KINDS } from "@/features/treasury/domain/watched-treasury";
 
 import type { CompileResult } from "../application/compile-rule";
 import { RuleInputError, addRule, deleteRule, setRuleEnabled, startWatching } from "../application/manage-rules";
-import { compileRuleFor, ruleRepositories } from "../application/server-rules";
+import { compileRuleFor, ruleEnableDeps, ruleRepositories } from "../application/server-rules";
 import { RULE_AUTHORS } from "../domain/rule";
 
 export type ActionResult<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -109,7 +109,7 @@ export async function setRuleEnabledAction(input: unknown): Promise<ActionResult
   if (!allowed.ok) return allowed;
   let changed: Awaited<ReturnType<typeof setRuleEnabled>>;
   try {
-    changed = await setRuleEnabled(ruleRepositories(), parsed.data, parsed.data.id, parsed.data.enabled);
+    changed = await setRuleEnabled(ruleEnableDeps(), parsed.data, parsed.data.id, parsed.data.enabled);
   } catch (error) {
     return failure(error, SAVE_FAILED);
   }

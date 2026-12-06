@@ -4,8 +4,9 @@ import { defaultLabel } from "@/features/treasury/domain/treasury-label";
 import type { WatchableKind, WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import type { RuleRepository } from "../data/rule-repository";
-import { parseCheck } from "../domain/check";
+import { hasPriceLevel, parseCheck } from "../domain/check";
 import { ungroundedNumbers } from "../domain/grounding";
+import { reEnableRefusal, type CoinPrices } from "../domain/price-level";
 import { sameCheck, type Rule, type RuleAuthor, type RuleDraft } from "../domain/rule";
 
 /** A rule that cannot be saved as sent: its message is safe to show. */
@@ -20,6 +21,9 @@ export type ManageDeps = {
   treasuries: Pick<TreasuryRepository, "get" | "watch">;
   rules: Pick<RuleRepository, "listByTreasury" | "add" | "setEnabled" | "remove">;
 };
+
+/** What turning a rule back on needs: the treasury's coin prices (null: could not be read), for a price-level rule. */
+export type EnableDeps = ManageDeps & { prices(target: TreasuryTarget): Promise<CoinPrices | null> };
 
 export type TreasuryTarget = { address: string; network: SolanaNetwork };
 export type RuleInput = { text: string; check: unknown; addedBy: RuleAuthor };
@@ -88,8 +92,20 @@ export async function addRule(deps: ManageDeps, target: TreasuryTarget, input: R
   return row;
 }
 
-export async function setRuleEnabled(deps: ManageDeps, target: TreasuryTarget, id: string, enabled: boolean): Promise<Rule> {
+/**
+ * Turns a rule on or off. A price-level rule is not turned on while it would be broken at once (a fired one fires
+ * again on the next tick otherwise); the refusal says where the price is. Every path that turns a rule on comes through here.
+ */
+export async function setRuleEnabled(deps: EnableDeps, target: TreasuryTarget, id: string, enabled: boolean): Promise<Rule> {
   const treasury = await watchedOrThrow(deps, target);
+  if (enabled) {
+    const rule = (await deps.rules.listByTreasury(treasury.id)).find((r) => r.id === id);
+    const parsed = rule ? parseCheck(rule.check) : null;
+    if (parsed?.ok && hasPriceLevel(parsed.check)) {
+      const refusal = reEnableRefusal(parsed.check, await deps.prices(target).catch(() => null));
+      if (refusal) throw new RuleInputError(refusal);
+    }
+  }
   const row = await deps.rules.setEnabled(treasury.id, id, enabled);
   if (!row) throw new RuleInputError("That rule no longer exists.");
   return row;

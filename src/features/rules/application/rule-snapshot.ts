@@ -53,7 +53,9 @@ export function snapshotHoldings(snapshot: HoldingsSnapshot, network: SolanaNetw
       bySymbol.set(symbol, {
         symbol,
         valueUsd: prev.valueUsd + h.valueUsd,
-        priceUsd: larger ? unitPrice(h.priceUsd, network) : prev.priceUsd,
+        // Another token with this ticker: the price of neither can stand for "the" coin, whatever the sizes.
+        priceUsd: null,
+        tickerShared: true,
         sharePct: 0,
         stable: prev.stable && stable,
         change24hPct: larger ? h.priceChange24hPct : prev.change24hPct,

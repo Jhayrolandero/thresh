@@ -5,7 +5,7 @@ import { runOnboarding } from "@/features/agent/application/onboarding-agent";
 import { createServerOnboardingDeps } from "@/features/agent/presentation/onboard-route";
 import { recordActivity } from "@/features/ops/application/server-activity";
 import { ruleSnapshotFrom } from "@/features/rules/application/rule-snapshot";
-import { coinPricesOf } from "@/features/rules/domain/price-level";
+import { treasuryCoinPrices } from "@/features/rules/application/server-rules";
 import { RuleRepository } from "@/features/rules/data/rule-repository";
 import { getCachedSources } from "@/features/treasury/application/server-dashboard";
 import { createServerDb } from "@/features/treasury/data/db/server-db";
@@ -23,7 +23,7 @@ import { TelegramRepository } from "../data/telegram-repository";
 import type { TelegramApi } from "../domain/telegram-api";
 import { createAnswerProgress } from "./answer-progress";
 import { createQuestionAnswerer } from "./answer-question";
-import { createAskThresh, type CoinPricesOf, type HeldCoins } from "./ask-thresh";
+import { createAskThresh, type HeldCoins } from "./ask-thresh";
 import { executeAction } from "./execute-action";
 import { createActionFinisher } from "./handle-callback";
 
@@ -32,9 +32,6 @@ const heldCoins: HeldCoins = async (treasury) => {
   const snapshot = await ruleSnapshotFrom(getCachedSources(treasury.address, treasury.network), { needsHistory: false });
   return snapshot.holdings.status === "ok" ? new Set(snapshot.holdings.data.coins.map((c) => c.symbol)) : null;
 };
-
-/** The coins' prices on the same read; null when holdings can't be read (devnet coins have none). */
-const coinPrices: CoinPricesOf = async (treasury) => coinPricesOf(await ruleSnapshotFrom(getCachedSources(treasury.address, treasury.network), { needsHistory: false }));
 
 /**
  * Everything the bot's handlers and answer steps need, on Neon and the real model, Solana and CoinGecko
@@ -52,10 +49,10 @@ export function createServerTelegramDeps(options: { api?: TelegramApi } = {}) {
     run: runOnboarding,
     runInput: { deps: createServerOnboardingDeps(), model: () => getModel("fast") },
     heldCoins,
-    coinPrices,
+    coinPrices: treasuryCoinPrices,
   });
   const executeDeps = {
-    manage: { treasuries, rules: new RuleRepository(db) },
+    manage: { treasuries, rules: new RuleRepository(db), prices: treasuryCoinPrices },
     treasuries,
     draftVote: draftVoteForRule,
     record: recordActivity,

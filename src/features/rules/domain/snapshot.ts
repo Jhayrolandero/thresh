@@ -11,6 +11,8 @@ export type SnapshotCoin = {
   valueUsd: number;
   /** Price of one unit in USD, from the same read as valueUsd; null when unpriced (and on devnet, whose coins have no real price). */
   priceUsd: number | null;
+  /** Two or more held tokens share this ticker: no one price speaks for it, so priceUsd is null and a price level can't read it. */
+  tickerShared?: true;
   /** Share of the treasury's total value, in percent. */
   sharePct: number;
   stable: boolean;
@@ -62,6 +64,9 @@ export type RuleSnapshot = {
    */
   payments: Section<SnapshotPayments>;
 };
+
+/** Why a price can't be read for a ticker two held tokens share (never pick one by size). */
+export const sharedTickerReason = (coin: string): string => `Two tokens are called ${coin}: Thresh can't tell which price to check.`;
 
 export const known = <T,>(data: T): Section<T> => ({ status: "ok", data });
 export const unknown = (reason: string): Section<never> => ({ status: "unknown", reason });

@@ -171,7 +171,7 @@ async function actionsFlow(page: Page, { db, treasuries, telegram, fail }: Parts
     // Real rules and names on the demo treasury; a vote can never be drafted from this script.
     execute: (target, action) =>
       executeAction(
-        { manage: { treasuries, rules }, treasuries, draftVote: async () => ({ status: "refused", reason: "the e2e never drafts a vote" }) },
+        { manage: { treasuries, rules, prices: async () => null }, treasuries, draftVote: async () => ({ status: "refused", reason: "the e2e never drafts a vote" }) },
         target,
         action,
       ),
@@ -308,7 +308,7 @@ async function multiTreasuryFlow(page: Page, { db, treasuries, telegram, fail }:
     telegram,
     treasuries,
     execute: (target, action) =>
-      executeAction({ manage: { treasuries, rules }, treasuries, draftVote: async () => ({ status: "refused", reason: "the e2e never drafts a vote" }) }, target, action),
+      executeAction({ manage: { treasuries, rules, prices: async () => null }, treasuries, draftVote: async () => ({ status: "refused", reason: "the e2e never drafts a vote" }) }, target, action),
     resume: handleMessage.resume,
     now: () => clock,
     background: (w) => work.push(w),

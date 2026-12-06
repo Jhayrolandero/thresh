@@ -288,6 +288,18 @@ describe("interpretCompile: a price level (user, 2026-12-06)", () => {
     expect(interpretCompile(rule(text, [{ type: "metric", signal: "coin_price_usd", coin: "SOL", threshold: 60 }], swap), at(55)).status).toBe("invalid");
   });
 
+  it("refuses a ticker two held tokens share, and judges an 'any' band by the whole check", () => {
+    const shared = interpretCompile(rule(text, reaches, swap), { ...at(55), prices: new Map([["SOL", "shared"]]) });
+    expect(shared).toEqual({ status: "unsupported", text, reason: "Two tokens are called SOL: Thresh can't tell which price to check." });
+    const band = "tell us unless SOL stays between $57 and $60";
+    const either = rule(band, [
+      { type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 },
+      { type: "metric", signal: "coin_price_usd", coin: "SOL", op: ">", threshold: 60 },
+    ], { mode: "any" });
+    expect(interpretCompile(either, { ...at(55), sourceText: band }).status).toBe("compiled");
+    expect(interpretCompile(either, { ...at(58), sourceText: band })).toMatchObject({ status: "unsupported", reason: expect.stringContaining("SOL is already $58") });
+  });
+
   it("says in the model's instructions how to word it", () => {
     expect(COMPILE_RULE_DESCRIPTION).toContain("coin_price_usd");
     expect(COMPILE_RULE_DESCRIPTION).toContain('leave op out');

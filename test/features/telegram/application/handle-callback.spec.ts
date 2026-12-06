@@ -61,10 +61,12 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
     await settle();
     return api.buttons.at(-1)!;
   }
+  let prices: ReadonlyMap<string, number | null | "shared"> | null;
   const rules = () => database.rules.listByTreasury(treasuryId);
 
   beforeAll(() => database.migrate(), HOOK_TIMEOUT_MS);
   beforeEach(async () => {
+    prices = new Map([["SOL", 55]]);
     await database.reset();
     treasuryId = (await database.treasuries.watch({ address: WALLET, network: "devnet", kind: "wallet", label: "Studio treasury" })).id;
     await database.telegram.link({ treasuryId, chatId: CHAT, chatTitle: "Studio team", now: new Date(T0) });
@@ -85,7 +87,7 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       background: (w) => work.push(w),
     });
     const executeDeps = {
-      manage: { treasuries: database.treasuries, rules: database.rules },
+      manage: { treasuries: database.treasuries, rules: database.rules, prices: async () => prices },
       treasuries: database.treasuries,
       draftVote,
       record,
@@ -122,6 +124,24 @@ describe("Save and Cancel taps (real repositories, fake Telegram)", () => {
       await settle();
       expect((await database.treasuries.get(WALLET, "devnet"))?.label).toBe("Ops Squad");
       expect(api.edits[0].text).toBe('Saved by Noor Ali\nTreasury renamed to "Ops Squad"');
+    });
+
+    it("won't resume a price-level rule that would be broken at once, and says where the price is (user, 2026-12-06)", async () => {
+      const check = { version: 1, mode: "all", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }] };
+      const [added] = await database.rules.add(treasuryId, [{ text: "if SOL reaches $57", check: check as never, addedBy: "you" }]);
+      await database.rules.setEnabled(treasuryId, added.id, false);
+      const resume = async () => {
+        const buttons = await propose(proposes({ kind: "set_rule_enabled", ruleId: added.id, ruleText: added.text, enabled: true }));
+        await handleCallback(tap(buttons.save));
+        await settle();
+      };
+      prices = new Map([["SOL", 60]]);
+      await resume();
+      expect((await rules())[0].enabled).toBe(false);
+      expect(api.edits.at(-1)?.text).toContain("SOL is still above $57; change the level or wait until it's back under.");
+      prices = new Map([["SOL", 55]]);
+      await resume();
+      expect((await rules())[0].enabled).toBe(true);
     });
 
     it("pauses, resumes and deletes a rule by its id", async () => {

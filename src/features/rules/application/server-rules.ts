@@ -12,10 +12,11 @@ import type { SolanaNetwork } from "@/features/treasury/domain/solana-account";
 import type { WatchedTreasury } from "@/features/treasury/domain/watched-treasury";
 
 import { RuleRepository } from "../data/rule-repository";
-import { coinPricesOf } from "../domain/price-level";
+import { coinPricesOf, type CoinPrices } from "../domain/price-level";
 import { sameCheck } from "../domain/rule";
 import type { RuleSnapshot } from "../domain/snapshot";
 import { compileRule, type CompileResult } from "./compile-rule";
+import type { EnableDeps } from "./manage-rules";
 import { createTokenResolver } from "./resolve-swap-token";
 import type { OnboardRules } from "./onboarding-rules";
 import { suggestRuleCards } from "./suggest-rule-cards";
@@ -122,5 +123,13 @@ export async function compileRuleFor(target: Target, text: string): Promise<Comp
   const snapshot = await ruleSnapshotFrom(getCachedSources(target.address, target.network), { needsHistory: false });
   return compileRule({ text, model: getModel("fast"), heldCoins: heldCoinsOf(snapshot), prices: coinPricesOf(snapshot), resolveToken: createTokenResolver(createServerCoinGeckoClient()) });
 }
+
+/** The treasury's coin prices on the dashboard's own read; null when its holdings can't be read (devnet coins have none). */
+export async function treasuryCoinPrices(target: Target): Promise<CoinPrices | null> {
+  return coinPricesOf(await ruleSnapshotFrom(getCachedSources(target.address, target.network), { needsHistory: false }));
+}
+
+/** What turning a rule on needs: the repositories, and the prices a price-level rule is held to. */
+export const ruleEnableDeps = (): EnableDeps => ({ ...repositories(), prices: treasuryCoinPrices });
 
 export { repositories as ruleRepositories };

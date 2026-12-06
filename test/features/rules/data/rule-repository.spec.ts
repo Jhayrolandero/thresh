@@ -27,7 +27,7 @@ describe("rules on the database (in-process Postgres, real migration files)", ()
   const db = drizzle(client, { schema });
   const treasuryRepo = new TreasuryRepository(db);
   const ruleRepo = new RuleRepository(db);
-  const deps = { treasuries: treasuryRepo, rules: ruleRepo };
+  const deps = { treasuries: treasuryRepo, rules: ruleRepo, prices: async () => null };
   const target = { address: WALLET, network: "mainnet" as const };
 
   beforeAll(async () => {
@@ -115,6 +115,24 @@ describe("rules on the database (in-process Postgres, real migration files)", ()
       await expect(watch([{ ...CAP, check: { version: 1, mode: "all", terms: [] } }])).rejects.toBeInstanceOf(RuleInputError);
       await expect(watch([{ ...CAP, text: "no single coin dominates" }])).rejects.toThrow("a number its words don't have");
       expect(await treasuryRepo.get(WALLET, "mainnet")).toBeNull();
+    });
+
+    it("setRuleEnabled won't turn a price-level rule on while it would be broken at once, on the web path too (user, 2026-12-06)", async () => {
+      await watch([CAP]);
+      const level = { version: 1, mode: "all", terms: [{ type: "metric", signal: "coin_price_usd", coin: "SOL", op: "<", threshold: 57 }] };
+      const added = await addRule(deps, target, { text: "if SOL reaches $57", check: level, addedBy: "you" });
+      await setRuleEnabled(deps, target, added.id, false);
+      const on = (price: number | null) => setRuleEnabled({ ...deps, prices: async () => (price === null ? null : new Map([["SOL", price]])) }, target, added.id, true);
+      await expect(on(60)).rejects.toThrow("SOL is still above $57; change the level or wait until it's back under.");
+      await expect(on(60)).rejects.toBeInstanceOf(RuleInputError);
+      await expect(on(null)).rejects.toThrow("can't turn this rule back on");
+      expect((await ruleRepo.listByTreasury(added.treasuryId)).find((r) => r.id === added.id)?.enabled).toBe(false);
+      expect((await on(55)).enabled).toBe(true);
+      // Turning off is never held back, and other rules turn on without a price read.
+      expect((await setRuleEnabled(deps, target, added.id, false)).enabled).toBe(false);
+      const [cap] = await ruleRepo.listByTreasury(added.treasuryId).then((rows) => rows.filter((r) => r.id !== added.id));
+      await setRuleEnabled(deps, target, cap.id, false);
+      expect((await setRuleEnabled(deps, target, cap.id, true)).enabled).toBe(true);
     });
 
     it("addRule, setRuleEnabled, deleteRule", async () => {

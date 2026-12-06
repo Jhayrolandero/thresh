@@ -47,7 +47,7 @@ describe("snapshotHoldings", () => {
     expect(s.coins).toEqual([
       { symbol: "SOL", valueUsd: 600, priceUsd: 57.3, sharePct: 60, stable: false, change24hPct: -4 },
       // Not every USDC mint is a known stablecoin, so the merged coin is not flagged as one…
-      { symbol: "USDC", valueUsd: 400, priceUsd: 1, sharePct: 40, stable: false, change24hPct: 0 },
+      { symbol: "USDC", valueUsd: 400, priceUsd: null, tickerShared: true, sharePct: 40, stable: false, change24hPct: 0 },
     ]);
     // …but the real USDC still counts toward stablecoins (from the mints, before grouping).
     expect(s.stableValueUsd).toBe(300);
@@ -55,9 +55,12 @@ describe("snapshotHoldings", () => {
     expect(s.totalValueUsd).toBe(1000);
   });
 
-  it("carries each coin's unit price from the same read as its value; the larger holding's price speaks for a shared ticker", () => {
-    const prices = snapshotHoldings(HOLDINGS, "mainnet").coins.map((c) => [c.symbol, c.priceUsd]);
-    expect(prices).toEqual([["SOL", 57.3], ["USDC", 1]]);
+  it("carries each coin's unit price from the same read as its value; a ticker two tokens share has none (never one picked by size)", () => {
+    const prices = snapshotHoldings(HOLDINGS, "mainnet").coins.map((c) => [c.symbol, c.priceUsd, c.tickerShared]);
+    expect(prices).toEqual([["SOL", 57.3, undefined], ["USDC", null, true]]);
+    // Whichever position is larger, the price stays unknown.
+    const flipped = { ...HOLDINGS, holdings: HOLDINGS.holdings.map((h) => (h.tokenAddress === "fake-usdc" ? { ...h, valueUsd: 900 } : h)) };
+    expect(snapshotHoldings(flipped, "mainnet").coins.find((c) => c.symbol === "USDC")).toMatchObject({ priceUsd: null, tickerShared: true });
   });
 
   it("a devnet coin has no price a level can read (its balance is only valued at the mainnet price)", () => {

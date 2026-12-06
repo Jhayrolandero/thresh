@@ -1,5 +1,5 @@
 import { formatPct, formatPrice, formatUsd } from "./format";
-import type { RuleSnapshot, SnapshotCoin, SnapshotPayment } from "./snapshot";
+import { sharedTickerReason, type RuleSnapshot, type SnapshotCoin, type SnapshotPayment } from "./snapshot";
 
 /**
  * The harness's capability set: every signal a rule can be checked on, in one
@@ -158,6 +158,8 @@ const SIGNAL_SPECS = {
     phrase: ({ coin }) => `${coinName(coin)}'s price`,
     read: (s, args, bound) => {
       if (args.coin === ANY_COIN) return { unknown: "A price level needs one coin, not every coin." };
+      const shared = s.holdings.status === "ok" && s.holdings.data.coins.some((c) => c.symbol === (args.coin ?? "").toUpperCase() && c.tickerShared);
+      if (shared) return { unknown: sharedTickerReason(coinName(args.coin)) };
       return coinReading(s, args, bound, (c) => c.priceUsd, `${coinName(args.coin)} has no USD price to check (devnet coins have none).`);
     },
   },
