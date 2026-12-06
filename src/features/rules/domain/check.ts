@@ -126,7 +126,7 @@ export function parseCheck(input: unknown): { ok: true; check: Check } | { ok: f
 }
 
 /** True when a check reads 7-day history (price history is only fetched then). */
-export function needsHistory(check: Check): boolean {
+export function needsHistory(check: { terms: readonly { type: string; window?: string }[] }): boolean {
   return check.terms.some((t) => t.type === "metric" && t.window === "7d");
 }
 

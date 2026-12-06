@@ -22,7 +22,7 @@ import {
 } from "../domain/alert";
 import { detectPaymentsOut } from "../domain/detect-payments";
 import { detectPriceMoves, type HeldCoin } from "../domain/detect-price-moves";
-import { detectRuleChanges, ruleAlertDraft, type RuleReading } from "../domain/detect-rule-changes";
+import { detectRuleChanges, forgetRules, ruleAlertDraft, type RuleReading } from "../domain/detect-rule-changes";
 import { SOURCE_PRICE_NEWS } from "../domain/alert";
 import { withTurnedOffNote } from "../domain/explain";
 import { alertsTabUrl, telegramText } from "../domain/telegram-message";
@@ -51,10 +51,12 @@ export type ProcessDeps = {
   /** Drafts (or finds) the vote for a broken rule. Never throws: a refusal says why. */
   vote(treasury: WatchedTreasury, ruleId: string): Promise<VoteResult>;
   explain(draft: AlertDraft): Promise<string>;
-  /** The ids of the treasury's enabled price-level rules that have fired since they were armed (a stored rule_broken alert at or after armed_at). */
-  firedRules(treasury: WatchedTreasury): Promise<string[]>;
-  /** Switches a rule off (a price-level rule after it fired). Idempotent: a tick run again calls it again. */
-  disableRule(treasury: WatchedTreasury, ruleId: string): Promise<void>;
+  /**
+   * Switches off, among these price-level rules, each one that is on and has fired since it was armed (a stored
+   * rule_broken alert at or after armed_at), deciding and writing in one step, so a rule turned on again meanwhile stays
+   * on. Returns the ids it switched off. Idempotent: a tick run again calls it again.
+   */
+  switchOffFired(treasury: WatchedTreasury, ruleIds: readonly string[]): Promise<string[]>;
   telegram: TelegramPoster;
   /** The link to a drafted vote, from the stored draft's id; null when it can't be found. */
   voteUrl(squadDraftId: string): Promise<string | null>;
@@ -173,14 +175,13 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
     result.alerts = stored.length;
 
     // A price-level rule fires once. It counts as fired when a rule_broken alert for it is stored at or after the time it was
-    // armed (saved, or turned on), and then it is switched off: every tick, whatever the rules read now, so a switch-off that
-    // failed is retried, and a rule turned on again after its firing is not (its armed time is later than that alert).
-    // Off, the rule leaves the statuses, so turning it on starts afresh. This runs after the alert is stored, never before.
-    for (const id of await deps.firedRules(treasury)) {
-      ctx.assertLive();
-      await deps.disableRule(treasury, id);
-      delete next[id];
-    }
+    // armed (saved, or turned on), and then it is switched off: every tick, for each one that is on, whatever it reads now, so
+    // a switch-off that failed is retried, and a rule turned on again after its firing is not (its armed time is later than
+    // that alert, checked in the same statement that switches it off). Off, the rule leaves the statuses. This runs after the
+    // alert is stored, never before.
+    const oneShot = world.rules.filter((r) => r.oneShot).map((r) => r.id);
+    ctx.assertLive();
+    const statuses = oneShot.length > 0 ? forgetRules(next, await deps.switchOffFired(treasury, oneShot)) : next;
 
     if (chatId !== null) {
       const due = await deps.alerts.awaitingPost(treasury.id, nowMs - NEW_WINDOW_MS);
@@ -194,7 +195,7 @@ export function createTreasuryProcessor(deps: ProcessDeps) {
     }
 
     ctx.assertLive();
-    await deps.state.save({ treasuryId: treasury.id, paymentCursor: cursor, ruleStatuses: next, lastTickAt: new Date(nowMs) });
+    await deps.state.save({ treasuryId: treasury.id, paymentCursor: cursor, ruleStatuses: statuses, lastTickAt: new Date(nowMs) });
     return result;
   }
 

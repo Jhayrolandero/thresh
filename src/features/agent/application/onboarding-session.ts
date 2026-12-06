@@ -1,7 +1,9 @@
-import { interpretCompile, resolveAction, type CompileResult, type CompileRuleInput } from "@/features/rules/application/compile-rule";
+import { interpretCompile, resolveAction, type CompileContext, type CompileResult, type CompileRuleInput } from "@/features/rules/application/compile-rule";
 import { snapshotHoldings } from "@/features/rules/application/rule-snapshot";
+import { needsHistory } from "@/features/rules/domain/check";
 import { coinPricesFrom, type CoinPrices } from "@/features/rules/domain/price-level";
 import { SIGNALS } from "@/features/rules/domain/signals";
+import type { RuleSnapshot } from "@/features/rules/domain/snapshot";
 import type { TokenResolver } from "@/features/rules/application/resolve-swap-token";
 import { CoinGeckoRateLimitError } from "@/features/treasury/data/coingecko/errors";
 import { SolanaRpcRateLimitError } from "@/features/treasury/data/solana/errors";
@@ -103,6 +105,12 @@ export type OnboardingDeps = {
    * It only reads: in a proposing group each idea becomes an add-rule proposal, otherwise they are text only.
    */
   suggestRules?: (target: TreasuryTarget) => Promise<OnboardRules>;
+  /**
+   * The treasury as the watch tick reads it now, from the builder that guards Save and turning a rule on. The side chat
+   * on a treasury's page compiles a price-level rule against it, so a rule Save would refuse is refused here instead of
+   * shown as a card. Without it that chat takes the direction of "reaches $X" from holdingsSnapshot and leaves the refusal to Save.
+   */
+  ruleSnapshot?: (target: TreasuryTarget, options: { needsHistory: boolean }) => Promise<RuleSnapshot>;
   now?: () => number;
 } & TreasuryReadDeps;
 
@@ -419,14 +427,27 @@ export function createOnboardingSession(
   }
 
   /**
-   * The coin prices of the treasury this chat sits on (a group's own, or the page's), read only for a rule with a price
-   * level, to pick its direction and to refuse a level the price is already past. undefined: no treasury is in scope here
-   * (the rule's price is checked again where the holdings are read); null: the read failed.
+   * What a rule with a price level is compiled against (nothing is read for any other rule). The side chat on a treasury's
+   * page: the full rule snapshot from the builder that guards Save, so the direction of "reaches $X" and the refusal of a
+   * rule that is already broken are decided as Save decides them (a failed read is null: refused, as Save refuses it). A
+   * group chat: only its treasury's coin prices, for the direction; its proposals are held to the full snapshot before the
+   * group sees them (ask-thresh). No treasury in scope: nothing, and the rule card is checked on the holdings later.
    */
-  async function levelPrices(input: CompileRuleInput): Promise<CoinPrices | null | undefined> {
-    const hasLevel = input.outcome === "rule" && (input.terms ?? []).some((t) => t.signal !== undefined && SIGNALS[t.signal].priceLevel === true);
-    const target = proposing ?? options.scope ?? focus;
-    if (!hasLevel || !target || !deps.holdingsSnapshot) return undefined;
+  async function levelContext(input: CompileRuleInput): Promise<Pick<CompileContext, "snapshot" | "prices">> {
+    const terms = input.terms ?? [];
+    const hasLevel = input.outcome === "rule" && terms.some((t) => t.signal !== undefined && SIGNALS[t.signal].priceLevel === true);
+    if (!hasLevel) return {};
+    const page = proposing || options.scope ? undefined : focus;
+    if (page && deps.ruleSnapshot) {
+      const target = { address: page.address, network: page.network };
+      return { snapshot: await deps.ruleSnapshot(target, { needsHistory: needsHistory({ terms }) }).catch(() => null) };
+    }
+    return { prices: await levelPrices(proposing ?? options.scope ?? focus) };
+  }
+
+  /** The coin prices of a treasury, to pick the direction of "reaches $X". undefined: no treasury (or no reader); null: the read failed. */
+  async function levelPrices(target: TreasuryTarget | undefined): Promise<CoinPrices | null | undefined> {
+    if (!target || !deps.holdingsSnapshot) return undefined;
     try {
       return coinPricesFrom(snapshotHoldings(await deps.holdingsSnapshot(target, signal), target.network));
     } catch {
@@ -450,7 +471,7 @@ export function createOnboardingSession(
         { id: `compile_rule:${compileCalls++}`, tool: "compile_rule", target: describeRuleTarget(input.text), by: "agent" },
         async () => {
           const swapTo = await resolveAction(input, deps.resolveToken);
-          return interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, chooseNumbers: true, heldCoins: null, swapTo, prices: await levelPrices(input) });
+          return interpretCompile(input, { sourceText: texts.groundedIn ?? texts.latest, chooseNumbers: true, heldCoins: null, swapTo, ...(await levelContext(input)) });
         },
         (compiled) => describeCompile(compiled.status),
       );

@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { CompileResult } from "@/features/rules/application/compile-rule";
 import type { OnboardRules } from "@/features/rules/application/onboarding-rules";
 import { createTokenResolver } from "@/features/rules/application/resolve-swap-token";
-import { suggestNewRules, suggestRules } from "@/features/rules/application/server-rules";
+import { suggestNewRules, suggestRules, treasurySnapshot } from "@/features/rules/application/server-rules";
 import { readServerHoldingsSnapshot } from "@/features/treasury/application/server-holdings-snapshot";
 import { loadTokenPools } from "@/features/treasury/application/get-dashboard";
 import { getAlertHistory } from "@/features/watch/application/server-alerts";
@@ -182,6 +182,8 @@ export function createServerOnboardingDeps(wallet: string | null = null): Onboar
     alertHistory: getAlertHistory,
     voteStatus: listVoteStatus,
     suggestRules: suggestNewRules,
+    // A price-level rule compiled in the side chat on a treasury's page is held to the snapshot Save holds it to.
+    ruleSnapshot: treasurySnapshot,
     wallet,
     squads: {
       // Rate limits are waited out by the search itself (it knows the public RPC's pace), not by the client.

@@ -42,44 +42,40 @@ export class RuleRepository {
     return row ?? null;
   }
 
-  /** Switches a rule off if it is on (one UPDATE ... WHERE enabled). True when this call switched it off. */
-  async disable(treasuryId: string, id: string): Promise<boolean> {
+  /**
+   * Switches off, among the given rules of the treasury, each one that is on and has fired since it was armed; returns the
+   * ids it switched off. One UPDATE whose WHERE holds the whole condition, so the row is checked as it is when it is
+   * written: a rule turned on again (armed_at moved past its alert) after the caller chose these ids is left on. Neon's
+   * HTTP driver has no interactive transactions, so a read here and a write after it could undo that.
+   */
+  async switchOffFired(treasuryId: string, ids: readonly string[]): Promise<string[]> {
+    if (ids.length === 0) return [];
     const done = await this.db
       .update(rules)
       .set({ enabled: false })
-      .where(and(eq(rules.id, id), eq(rules.treasuryId, treasuryId), eq(rules.enabled, true)))
+      .where(and(eq(rules.treasuryId, treasuryId), inArray(rules.id, [...ids]), eq(rules.enabled, true), this.firedSinceArmed()))
       .returning({ id: rules.id });
-    return done.length > 0;
+    return done.map((r) => r.id);
   }
 
   /**
-   * The treasury's enabled rules that have fired since they were armed: a stored rule_broken alert for the rule, made at
-   * or after its armed_at. Alerts from before (a rule fired, was switched off, and turned on again) do not count.
+   * A rule has fired since it was armed: a stored rule_broken alert for it, made at or after its armed_at. Alerts from
+   * before (a rule fired, was switched off, and turned on again) do not count.
    */
-  async firedSinceArmed(treasuryId: string): Promise<Rule[]> {
-    return this.db
-      .select()
-      .from(rules)
-      .where(
-        and(
-          eq(rules.treasuryId, treasuryId),
-          eq(rules.enabled, true),
-          exists(
-            this.db
-              .select({ one: sql`1` })
-              .from(alerts)
-              .where(
-                and(
-                  eq(alerts.treasuryId, rules.treasuryId),
-                  eq(alerts.kind, "rule_broken"),
-                  sql`${alerts.facts}->>'ruleId' = ${rules.id}::text`,
-                  gte(alerts.createdAt, rules.armedAt),
-                ),
-              ),
+  private firedSinceArmed() {
+    return exists(
+      this.db
+        .select({ one: sql`1` })
+        .from(alerts)
+        .where(
+          and(
+            eq(alerts.treasuryId, rules.treasuryId),
+            eq(alerts.kind, "rule_broken"),
+            sql`${alerts.facts}->>'ruleId' = ${rules.id}::text`,
+            gte(alerts.createdAt, rules.armedAt),
           ),
         ),
-      )
-      .orderBy(asc(rules.createdAt), asc(rules.id));
+    );
   }
 
   /** Deletes a rule. Returns whether one was removed. */
