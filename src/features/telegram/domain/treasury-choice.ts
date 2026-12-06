@@ -22,6 +22,8 @@ export type TreasuryChoiceRequest = {
   replyTo: { text: string; messageId: number } | null;
   /** The likely treasuries, most likely first. */
   treasuryIds: string[];
+  /** The bot message the buttons are on; null until it is sent. */
+  pickerMessageId: number | null;
   status: ChoiceStatus;
   expiresAt: Date;
 };

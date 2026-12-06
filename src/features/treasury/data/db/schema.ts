@@ -218,11 +218,20 @@ export const telegramChoices = pgTable("telegram_choices", {
   kind: text("kind", { enum: CHOICE_KINDS }).notNull().default("treasury"),
   /** Only for a rule question: { network, change, rules: [{ id, text }] } (change: null for a vote). */
   ruleChoice: jsonb("rule_choice"),
+  /**
+   * The delivery step that made this question (a workflow step id, stable across its retries): a retried
+   * step finds its row again instead of making a second, independently usable one. Null for a question made
+   * outside a workflow (the polling bot).
+   */
+  requestKey: text("request_key"),
+  /** The bot message the buttons are on; null until it is sent. A retry that finds it set does not send again. */
+  pickerMessageId: bigint("picker_message_id", { mode: "number" }),
   status: text("status", { enum: CHOICE_STATUSES }).notNull().default("pending"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }),
-});
+},
+(t) => [uniqueIndex("telegram_choices_request_key_idx").on(t.requestKey).where(sql`${t.requestKey} is not null`)]);
 
 /**
  * A one-use sign-in nonce (auth feature). The wallet signs the message built from it, its issued-at

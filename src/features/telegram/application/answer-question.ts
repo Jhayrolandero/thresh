@@ -19,7 +19,7 @@ import { postProposal } from "./post-proposal";
 
 export type AnswerDeps = {
   api: TelegramApi;
-  telegram: Pick<TelegramRepository, "listByChat" | "createAction" | "setActionMessage" | "createChoice" | "createRuleChoice"> & Partial<Pick<TelegramRepository, "createActionOnce">>;
+  telegram: Pick<TelegramRepository, "listByChat" | "createAction" | "setActionMessage" | "createChoice" | "createRuleChoice" | "setChoiceMessage"> & Partial<Pick<TelegramRepository, "createActionOnce">>;
   treasuries: Pick<TreasuryRepository, "getById">;
   ask: AskThresh;
   /** The treasury whose alert was posted as a Telegram message, among the given ones; absent: a reply to an alert is read by its words only. */
@@ -126,7 +126,7 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
     const proposals = await propose(job, treasury, sender.id, answer, heading, requestKey);
     if (!answer.ruleChoice) return proposals;
     // The buttons are the answer: the model's own words are not sent.
-    const offered = await offerRules(job, treasury, sender.id, answer.ruleChoice, heading);
+    const offered = await offerRules(job, treasury, sender.id, answer.ruleChoice, heading, requestKey);
     return proposals ? `${proposals}\n\n${offered}` : offered;
   }
 
@@ -164,7 +164,7 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
    * Thresh could not tell which treasury: the question is kept, and one button per likely treasury (the most
    * likely first, a page of them with "More…" when there are many) continues it.
    */
-  async function choose(job: AnswerJob, scope: readonly WatchedTreasury[], ids: readonly string[]) {
+  async function choose(job: AnswerJob, scope: readonly WatchedTreasury[], ids: readonly string[], requestKey?: string) {
     const likely = ids.flatMap((id) => scope.find((t) => t.id === id) ?? []);
     const now = deps.now();
     const replied = job.repliedTo;
@@ -177,11 +177,19 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
       treasuryIds: likely.map((t) => t.id),
       expiresAt: new Date(now + CHOICE_TTL_MS),
       now: new Date(now),
+      requestKey: pickerKey(requestKey),
     });
-    await deps.api.sendChoices(job.chatId, CHOOSE_TREASURY_LINE, {
-      replyToMessageId: job.messageId,
-      choices: choicePage(choice.id, likely.map(toGroupTreasury), 0),
-    });
+    await sendPicker(job, choice, CHOOSE_TREASURY_LINE, choicePage(choice.id, likely.map(toGroupTreasury), 0));
+  }
+
+  /** A workflow step's id names its one picker: a retried step finds the question it made, never makes a second. */
+  const pickerKey = (requestKey: string | undefined) => (requestKey ? `${requestKey}:picker` : undefined);
+
+  /** Sends the buttons once per stored question: a retry that finds the message id set sends nothing. */
+  async function sendPicker(job: AnswerJob, choice: { id: string; pickerMessageId: number | null }, text: string, choices: { label: string; data: string }[]) {
+    if (choice.pickerMessageId !== null) return;
+    const sent = await deps.api.sendChoices(job.chatId, text, { replyToMessageId: job.messageId, choices });
+    await deps.telegram.setChoiceMessage(choice.id, sent);
   }
 
   /**
@@ -189,7 +197,7 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
    * one button per rule (plus "Both" / "All N" for a vote) continues it. Anyone may tap; Save stays an admin's.
    * Returns the question as the group saw it.
    */
-  async function offerRules(job: AnswerJob, treasury: WatchedTreasury, askedBy: number, offer: RuleChoice, heading: string | null): Promise<string> {
+  async function offerRules(job: AnswerJob, treasury: WatchedTreasury, askedBy: number, offer: RuleChoice, heading: string | null, requestKey?: string): Promise<string> {
     const now = deps.now();
     const choice = await deps.telegram.createRuleChoice({
       chatId: job.chatId,
@@ -200,9 +208,10 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
       choice: offer,
       expiresAt: new Date(now + CHOICE_TTL_MS),
       now: new Date(now),
+      requestKey: pickerKey(requestKey),
     });
     const question = headed(heading, offer.action === "vote" ? chooseVoteRuleLine(offer.rules.length) : chooseChangeRuleLine(offer.action));
-    await deps.api.sendChoices(job.chatId, question, { replyToMessageId: job.messageId, choices: ruleChoiceButtons(choice.id, offer.action, offer.rules) });
+    await sendPicker(job, choice, question, ruleChoiceButtons(choice.id, offer.action, offer.rules));
     await delivered(job);
     return question;
   }
@@ -223,7 +232,7 @@ export function createQuestionAnswerer(deps: AnswerDeps) {
     const { group, scope } = await scopeOf(job);
     if (thought.kind === "choose") {
       await progress?.dismiss(target);
-      await choose(job, scope, thought.ids);
+      await choose(job, scope, thought.ids, options.requestKey);
       return delivered(job);
     }
     const outcome = thought.answer;

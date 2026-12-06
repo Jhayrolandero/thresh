@@ -11,6 +11,9 @@ import { ACTION_TTL_MS, PROPOSAL_FOOTER, parseCallbackData, proposalText } from 
 import { pickAllData, pickRuleData } from "@/features/telegram/domain/rule-choice";
 import { CHOICE_TTL_MS, pickData } from "@/features/telegram/domain/treasury-choice";
 
+import { telegramChoices } from "@/features/treasury/data/db/schema";
+import type { AnswerProgress } from "@/features/telegram/application/answer-progress";
+
 import { ADMIN, BOT, HOOK_TIMEOUT_MS, MEMBER, OTHER_ADMIN, T0, WALLET, fakeApi, mention, tap, testDatabase } from "./fakes";
 
 const CHAT = -1003141592653;
@@ -264,5 +267,86 @@ describe("a \"Which rule?\" picker (real repositories, fake Telegram and fake Th
     vi.spyOn(api, "sendWithButtons").mockRejectedValueOnce(new Error("Telegram is down"));
     await handleCallback(tap(picker.choices[0].data, ADMIN, { messageId: picker.messageId }));
     expect(api.sent.at(-1)).toMatchObject({ chatId: CHAT, replyToMessageId: 42, text: "Thresh hit an error. Try again in a moment." });
+  });
+  describe("a retried delivery step (the buttons went out, then the step failed)", () => {
+    const job = { key: "k", chatId: CHAT, messageId: 42, text: "draft a vote for the broken rule", from: { id: ADMIN.id, name: ADMIN.name } };
+    /** Marking the answer delivered fails once, after the buttons were sent: Workflow runs the step again with the same request key. */
+    const retrying = () => {
+      const markDelivered = vi.fn().mockRejectedValueOnce(new Error("database blip")).mockResolvedValue(undefined);
+      const progress = { dismiss: async () => {}, markDelivered } as unknown as AnswerProgress;
+      const { answerer } = createMessageHandler({
+        bot: BOT,
+        api,
+        telegram: database.telegram,
+        treasuries: database.treasuries,
+        ask,
+        limiter: createChatLimiter({ now: () => clock }),
+        now: () => clock,
+        progress,
+        background: (w) => work.push(w),
+      });
+      return answerer;
+    };
+    const rows = () => database.db.select().from(telegramChoices);
+    beforeEach(async () => {
+      await database.db.delete(telegramChoices);
+    });
+
+    it("a Which rule? question is stored once and its buttons sent once, so one request gives one set of proposals", async () => {
+      const answerer = retrying();
+      const thought = { kind: "answer" as const, answer: { ...offer("vote"), treasuryId } };
+      await expect(answerer.deliver(job, thought, { requestKey: "step_01" })).rejects.toThrow("database blip");
+      await answerer.deliver(job, thought, { requestKey: "step_01" });
+
+      expect(await rows()).toHaveLength(1);
+      expect(api.choices).toHaveLength(1);
+      expect((await rows())[0].pickerMessageId).toBe(api.choices[0].messageId);
+
+      await handleCallback(tap(api.choices[0].choices[2].data, ADMIN, { messageId: api.choices[0].messageId }));
+      await handleCallback(tap(api.choices[0].choices[0].data, MEMBER, { id: "again", messageId: api.choices[0].messageId }));
+      expect(api.buttons).toHaveLength(2);
+    });
+
+    it("another request key is another question", async () => {
+      const answerer = retrying();
+      const thought = { kind: "answer" as const, answer: { ...offer("vote"), treasuryId } };
+      await answerer.deliver(job, thought, { requestKey: "step_01" }).catch(() => {});
+      await answerer.deliver(job, thought, { requestKey: "step_02" });
+      expect(await rows()).toHaveLength(2);
+    });
+
+    it("if the message id was never recorded, the one stored question is still claimed once", async () => {
+      const answerer = retrying();
+      vi.spyOn(database.telegram, "setChoiceMessage").mockRejectedValueOnce(new Error("database blip"));
+      const thought = { kind: "answer" as const, answer: { ...offer("vote"), treasuryId } };
+      // The first attempt fails recording the message id; the second sends again, then fails marking delivered; the third is clean.
+      await expect(answerer.deliver(job, thought, { requestKey: "step_01" })).rejects.toThrow("database blip");
+      await expect(answerer.deliver(job, thought, { requestKey: "step_01" })).rejects.toThrow("database blip");
+      await answerer.deliver(job, thought, { requestKey: "step_01" });
+      expect(await rows()).toHaveLength(1);
+      // A second message with the same buttons can exist, but they share the one question: the first tap wins.
+      expect(api.choices).toHaveLength(2);
+      expect(api.choices[1].choices.map((c) => c.data)).toEqual(api.choices[0].choices.map((c) => c.data));
+      await handleCallback(tap(api.choices[0].choices[2].data, ADMIN));
+      await handleCallback(tap(api.choices[1].choices[2].data, ADMIN, { id: "other-copy" }));
+      expect(api.buttons).toHaveLength(2);
+    });
+
+    it("the Which treasury? question is stored once and sent once too", async () => {
+      const answerer = retrying();
+      const thought = { kind: "choose" as const, ids: [treasuryId] };
+      await expect(answerer.deliver(job, thought, { requestKey: "step_01" })).rejects.toThrow("database blip");
+      await answerer.deliver(job, thought, { requestKey: "step_01" });
+      expect(await rows()).toHaveLength(1);
+      expect(api.choices).toHaveLength(1);
+    });
+
+    it("without a request key (the polling bot) every delivery is its own question, as before", async () => {
+      const answerer = retrying();
+      const thought = { kind: "choose" as const, ids: [treasuryId] };
+      await answerer.deliver(job, thought).catch(() => {});
+      await answerer.deliver(job, thought);
+      expect(await rows()).toHaveLength(2);
+    });
   });
 });

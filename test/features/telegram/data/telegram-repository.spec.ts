@@ -246,6 +246,23 @@ describe("TelegramRepository (in-process Postgres, real migration files)", () =>
         expect(await repo.getChoice(made.id)).toBeNull();
       });
 
+      it("with a request key it is stored once: a retried step gets the same question back, picker message included", async () => {
+        const first = await repo.createRuleChoice({ chatId: SUPERGROUP, askedBy: 501, messageId: 42, text: "draft a vote", treasuryId: pyth, choice: { action: "vote", network: "devnet", rules }, expiresAt: at(10), now: at(0), requestKey: "step_01:picker" });
+        expect(first.pickerMessageId).toBeNull();
+        await repo.setChoiceMessage(first.id, 901);
+        const again = await repo.createRuleChoice({ chatId: SUPERGROUP, askedBy: 501, messageId: 42, text: "draft a vote", treasuryId: pyth, choice: { action: "vote", network: "devnet", rules }, expiresAt: at(10), now: at(0), requestKey: "step_01:picker" });
+        expect(again).toMatchObject({ id: first.id, pickerMessageId: 901 });
+        const other = await repo.createRuleChoice({ chatId: SUPERGROUP, askedBy: 501, messageId: 42, text: "draft a vote", treasuryId: pyth, choice: { action: "vote", network: "devnet", rules }, expiresAt: at(10), now: at(0), requestKey: "step_02:picker" });
+        expect(other.id).not.toBe(first.id);
+        expect(await db.select().from(telegramChoices).where(eq(telegramChoices.requestKey, "step_01:picker"))).toHaveLength(1);
+      });
+
+      it("a treasury question is keyed the same way; without a key every call is a new question", async () => {
+        const first = await ask({ requestKey: "step_01:picker" });
+        expect((await ask({ requestKey: "step_01:picker" })).id).toBe(first.id);
+        expect((await ask()).id).not.toBe((await ask()).id);
+      });
+
       it("a treasury question has no rule part and keeps reading as one", async () => {
         const made = await ask();
         expect(made.kind).toBe("treasury");

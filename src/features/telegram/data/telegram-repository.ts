@@ -168,21 +168,19 @@ export class TelegramRepository {
     treasuryIds: readonly string[];
     expiresAt: Date;
     now: Date;
+    /** A workflow step's id: a retried step gets back the question its first attempt made (see insertChoice). */
+    requestKey?: string;
   }): Promise<TreasuryChoiceRequest> {
-    await this.sweepChoices(input.chatId, input.now);
-    const [row] = await this.db
-      .insert(telegramChoices)
-      .values({
-        chatId: input.chatId,
-        askedBy: input.askedBy,
-        messageId: input.messageId,
-        text: input.text,
-        replyToText: input.replyTo?.text ?? null,
-        replyToMessageId: input.replyTo?.messageId ?? null,
-        treasuryIds: [...input.treasuryIds],
-        expiresAt: input.expiresAt,
-      })
-      .returning();
+    const row = await this.insertChoice(input.chatId, input.now, input.requestKey, {
+      chatId: input.chatId,
+      askedBy: input.askedBy,
+      messageId: input.messageId,
+      text: input.text,
+      replyToText: input.replyTo?.text ?? null,
+      replyToMessageId: input.replyTo?.messageId ?? null,
+      treasuryIds: [...input.treasuryIds],
+      expiresAt: input.expiresAt,
+    });
     return toChoice(row) as TreasuryChoiceRequest;
   }
 
@@ -190,29 +188,52 @@ export class TelegramRepository {
    * Stores a "Which rule?" question, waiting for a tap: the rules it offers (our ids and words) and what
    * was asked for, so the tap makes the proposals without asking the model again. Sweeps like createChoice.
    */
-  async createRuleChoice(input: { chatId: number; askedBy: number; messageId: number; text: string; treasuryId: string; choice: RuleChoice; expiresAt: Date; now: Date }): Promise<RuleChoiceRequest> {
-    await this.sweepChoices(input.chatId, input.now);
+  async createRuleChoice(input: {
+    chatId: number;
+    askedBy: number;
+    messageId: number;
+    text: string;
+    treasuryId: string;
+    choice: RuleChoice;
+    expiresAt: Date;
+    now: Date;
+    requestKey?: string;
+  }): Promise<RuleChoiceRequest> {
     const { action, network, rules } = input.choice;
-    const [row] = await this.db
-      .insert(telegramChoices)
-      .values({
-        chatId: input.chatId,
-        askedBy: input.askedBy,
-        messageId: input.messageId,
-        text: input.text,
-        treasuryIds: [input.treasuryId],
-        kind: choiceKindOf(action),
-        ruleChoice: { network, change: action === "vote" ? null : action, rules },
-        expiresAt: input.expiresAt,
-      })
-      .returning();
+    const row = await this.insertChoice(input.chatId, input.now, input.requestKey, {
+      chatId: input.chatId,
+      askedBy: input.askedBy,
+      messageId: input.messageId,
+      text: input.text,
+      treasuryIds: [input.treasuryId],
+      kind: choiceKindOf(action),
+      ruleChoice: { network, change: action === "vote" ? null : action, rules },
+      expiresAt: input.expiresAt,
+    });
     const stored = toChoice(row);
     if (stored?.kind === "treasury" || !stored) throw new Error("the rule question could not be stored");
     return stored;
   }
 
-  private async sweepChoices(chatId: number, now: Date): Promise<void> {
+  /**
+   * Stores a question after sweeping the chat's expired ones. With a request key it is stored once: a retried
+   * step gets back the row its first attempt made (picker message and all), so one request never has two
+   * usable questions. One statement each, as everywhere here (no transactions on the Neon HTTP driver).
+   */
+  private async insertChoice(chatId: number, now: Date, requestKey: string | undefined, values: Omit<typeof telegramChoices.$inferInsert, "requestKey">) {
     await this.db.delete(telegramChoices).where(and(eq(telegramChoices.chatId, chatId), lte(telegramChoices.expiresAt, now)));
+    if (requestKey === undefined) return (await this.db.insert(telegramChoices).values(values).returning())[0];
+    const [row] = await this.db
+      .insert(telegramChoices)
+      .values({ ...values, requestKey })
+      .onConflictDoNothing({ target: telegramChoices.requestKey, where: isNotNull(telegramChoices.requestKey) })
+      .returning();
+    return row ?? (await this.db.select().from(telegramChoices).where(eq(telegramChoices.requestKey, requestKey)))[0];
+  }
+
+  /** Remembers the bot message the buttons are on, so a retried step does not send them again. */
+  async setChoiceMessage(id: string, pickerMessageId: number): Promise<void> {
+    await this.db.update(telegramChoices).set({ pickerMessageId }).where(eq(telegramChoices.id, id));
   }
 
   /** Null when unknown (or swept), or when a rule question's stored part cannot be read. Expired and picked ones are returned: the caller says which. */
@@ -253,7 +274,7 @@ function toChoice(row: typeof telegramChoices.$inferSelect): StoredChoice | null
     const { network, change, rules } = stored.data;
     const action = row.kind === "vote_rule" ? "vote" : change;
     if (action === null) return null;
-    return { kind: row.kind, id: row.id, chatId: row.chatId, askedBy: row.askedBy, messageId: row.messageId, treasuryId: ids[0], network, action, rules, status: row.status, expiresAt: row.expiresAt };
+    return { kind: row.kind, id: row.id, chatId: row.chatId, askedBy: row.askedBy, messageId: row.messageId, treasuryId: ids[0], network, action, rules, pickerMessageId: row.pickerMessageId, status: row.status, expiresAt: row.expiresAt };
   }
   return {
     kind: "treasury",
@@ -264,6 +285,7 @@ function toChoice(row: typeof telegramChoices.$inferSelect): StoredChoice | null
     text: row.text,
     replyTo: row.replyToText !== null && row.replyToMessageId !== null ? { text: row.replyToText, messageId: row.replyToMessageId } : null,
     treasuryIds: ids,
+    pickerMessageId: row.pickerMessageId,
     status: row.status,
     expiresAt: row.expiresAt,
   };

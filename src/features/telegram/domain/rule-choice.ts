@@ -19,6 +19,8 @@ export type RuleChoiceRequest = {
   network: SolanaNetwork;
   action: RuleChoiceAction;
   rules: ChoiceRule[];
+  /** The bot message the buttons are on; null until it is sent. */
+  pickerMessageId: number | null;
   status: ChoiceStatus;
   expiresAt: Date;
 };

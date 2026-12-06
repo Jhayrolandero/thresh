@@ -719,10 +719,11 @@ async function groupTurn(c: GroupCase): Promise<GroupSeen & { reply: string }> {
         throw new Error("not used");
       },
       listByChat: async () => followed.map((t) => ({ treasuryId: t.id, chatId: GROUP_CHAT, chatTitle: "Eval group", linkedAt: new Date() })),
-      createChoice: async (input) => ({ kind: "treasury" as const, id: "44444444-4444-4444-8444-444444444444", ...input, replyTo: input.replyTo, treasuryIds: [...input.treasuryIds], status: "pending" as const }),
+      createChoice: async (input) => ({ kind: "treasury" as const, id: "44444444-4444-4444-8444-444444444444", ...input, replyTo: input.replyTo, treasuryIds: [...input.treasuryIds], pickerMessageId: null, status: "pending" as const }),
       createRuleChoice: async () => {
         throw new Error("not used");
       },
+      setChoiceMessage: async () => {},
       createAction: async (input) => {
         seen.stored.push(input.action);
         seen.storedFor.push(input.treasuryId);
