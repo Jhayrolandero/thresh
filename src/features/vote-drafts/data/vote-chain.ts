@@ -42,8 +42,23 @@ const COMPUTE_BUDGET_PROGRAM_ID = ComputeBudgetProgram.programId.toBase58();
  * Confirmed on a mainnet Approve, 2026-12-06 (the wallet's version added this program).
  */
 const LIGHTHOUSE_PROGRAM_ID = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
-/** Programs a wallet may add or change without the vote counting as different. */
-const WALLET_ADDED_PROGRAMS = new Set([COMPUTE_BUDGET_PROGRAM_ID, LIGHTHOUSE_PROGRAM_ID]);
+/**
+ * The Lighthouse instructions that only assert (its Borsh enum index, the first data byte):
+ * 2 AssertAccountData … 15 AssertSysvarClock. Never 0 MemoryWrite / 1 MemoryClose (they pay rent from the
+ * signer through the System Program) nor 16-17 (they call other programs). Source: Jac0xb/lighthouse
+ * programs/lighthouse/src/instruction.rs, read 2026-12-06 (Codex review).
+ */
+const LIGHTHOUSE_ASSERTIONS = { first: 2, last: 15 };
+
+/** A wallet's own addition: a compute budget instruction, or a read-only Lighthouse assertion. */
+function isWalletAdded(ix: TransactionInstruction): boolean {
+  const program = ix.programId.toBase58();
+  if (program === COMPUTE_BUDGET_PROGRAM_ID) return true;
+  if (program !== LIGHTHOUSE_PROGRAM_ID) return false;
+  const variant = ix.data[0];
+  const asserts = variant !== undefined && variant >= LIGHTHOUSE_ASSERTIONS.first && variant <= LIGHTHOUSE_ASSERTIONS.last;
+  return asserts && ix.keys.every((k) => !k.isSigner && !k.isWritable);
+}
 /** SystemProgram Transfer: u32 instruction index 2, then u64 lamports. */
 const TRANSFER_INDEX = 2;
 
@@ -161,5 +176,5 @@ function programDiff(signed: { program: string }[], reference: { program: string
 
 const withoutBudget = (instructions: TransactionInstruction[]) =>
   instructions
-    .filter((ix) => !WALLET_ADDED_PROGRAMS.has(ix.programId.toBase58()))
+    .filter((ix) => !isWalletAdded(ix))
     .map((ix) => ({ program: ix.programId.toBase58(), keys: ix.keys.map((k) => [k.pubkey.toBase58(), k.isSigner, k.isWritable]), data: Buffer.from(ix.data).toString("base64") }));
